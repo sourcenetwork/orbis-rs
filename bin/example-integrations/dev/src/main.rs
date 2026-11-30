@@ -16,11 +16,10 @@
 //! `revoke` are subcommands of this same binary instead — the ACP relation
 //! shape is otherwise identical.
 
-mod native_admin;
-
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
-use native_admin::DEPLOYMENT;
+use orbis_dev_cluster::native_admin;
+use orbis_dev_cluster::native_admin::DEPLOYMENT;
 use proto::v0::dkg::{dkg_service_client::DkgServiceClient, StartDkgRequest};
 use std::time::Duration;
 use test_support::node_readiness::wait_for_nodes_ready;
@@ -460,6 +459,15 @@ fn print_summary(
     );
     println!(
         "  cargo run -p email-decrypt -- --orbis-endpoint {} --chain-id {chain_id}",
+        nodes[0].grpc_endpoint
+    );
+    // Not `-p defra-orbis-jwt`: that crate is deliberately excluded from
+    // this workspace (see its own Cargo.toml) and built from its own
+    // directory instead.
+    println!(
+        "  (cd bin/example-integrations/defra-orbis-jwt && cargo run -- \\\n    \
+         --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
+         --ring-id {ring_id} --ring-pk {ring_pk})",
         nodes[0].grpc_endpoint
     );
     println!();
