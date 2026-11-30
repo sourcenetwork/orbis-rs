@@ -79,6 +79,27 @@ immediately, even though the JWT itself is still unexpired. That's the
 whole point: Orbis authorizes minting the credential; defra decides, live,
 every time, what it's actually allowed to do.
 
+## Revocation: two levers, not one
+
+`/api/revoke` and `/api/defra/revoke` both exist, and they do *not* do the
+same thing:
+
+- **`/api/revoke`** (Orbis side) deletes the `signer` tuple on the
+  `KeyDerivation`'s ACP object. It only blocks *future* signing — a JWT
+  already minted before the revoke is a self-contained bearer token with no
+  further Orbis round trip, so it keeps working, unaffected, until its
+  `exp`.
+- **`/api/defra/revoke`** (defra side) deletes the `reader` tuple on the
+  shared `Account` object. Defra re-evaluates this tuple store on *every*
+  read, so this is what actually revokes an already-issued, still-unexpired
+  JWT in real time.
+
+If you only care about stopping someone from getting *new* tokens, the
+Orbis-side revoke is enough. If you care about cutting off access *right
+now*, including tokens already handed out, you need the defra-side revoke —
+that's the one with real teeth, and it's why this demo provisions ACP on
+defra at all instead of only relying on Orbis's own grant/revoke.
+
 ## The mechanism
 
 A `KeyDerivation` is not just an ACP label — it produces a cryptographically

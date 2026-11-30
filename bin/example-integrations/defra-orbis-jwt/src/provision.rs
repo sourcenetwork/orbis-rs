@@ -18,6 +18,20 @@ pub const NOTE_COLLECTION: &str = "Note";
 /// per-document grant. `update`/`delete` are declared but unused by this
 /// demo — a resource linked to a collection via `@policy` must declare
 /// them regardless (`go.acp.dac.link.bad-policy`).
+///
+/// Underneath, DAC is a plain Zanzibar tuple store: rows of
+/// `(object, relation, subject)`. This policy only fixes the *rule* for
+/// turning rows into a verdict (`note.read = reader + parent->read`); the
+/// rows themselves are what `add_relationship`/`delete_relationship` in
+/// `defra.rs` mutate. Provisioning below writes one row,
+/// `(note:N, parent, account:A)`, and never touches it again. Granting
+/// adds `(account:A, reader, actor:<did>)`; revoking deletes it. Checking
+/// `note:N#read` for an actor evaluates: is there a `(note:N, reader,
+/// actor)` row? (no — we never grant on the note itself) — if not, follow
+/// `parent` to `account:A` and re-check `account:A#read` instead, i.e.
+/// look for `(account:A, reader, actor)`. So one row, always on
+/// `account:A`, decides readability for every `Note` pointing at it — the
+/// rule never changes, only that one row does.
 const POLICY_YAML: &str = r#"
 name: defra-orbis-jwt-demo
 resources:
