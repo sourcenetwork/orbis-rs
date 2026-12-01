@@ -18,12 +18,13 @@ use crate::sign::v0::error::{Result, SignError};
 use crate::sign::v0::helpers::{
     check_policy_access, decode_ring_pk_bytes, deserialize_commitments,
     fetch_bulletin_payloads_for_version, load_dist_key_share, refresh_health_check_context_key,
-    ring_reshare_update_context_key, validate_refresh_health_check_statement,
-    validate_ring_reshare_update_statement, verify_message_and_get_info_for_version,
+    ring_reshare_update_context_key, ring_state_update_context_key,
+    validate_refresh_health_check_statement, validate_ring_reshare_update_statement,
+    validate_ring_state_update_statement, verify_message_and_get_info_for_version,
 };
 use crate::sign::v0::messages::{
-    NonceRequest, PolicyContext, RefreshHealthCheckContext, RingReshareUpdateContext, SignContext,
-    SignMessage, SignRequest,
+    NonceRequest, PolicyContext, RefreshHealthCheckContext, RingReshareUpdateContext,
+    RingStateUpdateContext, SignContext, SignMessage, SignRequest,
 };
 use crate::sign::v0::response_state::NonceStoreOutcome;
 use authn::endpoints::sign::SignClaims;
@@ -411,6 +412,18 @@ where
                 staged_sign_bundle = bundle;
                 Some(ring_pk_hex)
             }
+            // Current (not staged/new) committee signing -- no bundle promotion
+            // involved, so `staged_sign_bundle` is left `None` here, same as
+            // every other non-reshare context.
+            SignContext::RingStateUpdate(ctx) => Some(
+                validate_ring_state_update_statement(
+                    &*self.app_state.bulletin,
+                    &self.app_state.governance_base_path,
+                    &ctx.statement,
+                    None,
+                )
+                .await?,
+            ),
             SignContext::RefreshHealthCheck(ctx) => {
                 let (ring_pk_hex, bundle) = validate_refresh_health_check_statement(
                     &self.app_state.dkg_session_state,
@@ -511,6 +524,9 @@ where
             SignContext::Policy(ctx) => ctx.derivation_id.clone(),
             SignContext::RingReshareUpdate(ctx) => {
                 ring_reshare_update_context_key(&*self.app_state.bulletin, &ctx.statement)?
+            }
+            SignContext::RingStateUpdate(ctx) => {
+                ring_state_update_context_key(&*self.app_state.bulletin, &ctx.statement)?
             }
             SignContext::RefreshHealthCheck(ctx) => {
                 refresh_health_check_context_key(&ctx.statement)?
@@ -764,6 +780,40 @@ where
         })
     }
 
+    /// Authorize a self-governed administrative ring update sign request:
+    /// validate the statement against current ring state and this node's own
+    /// local governance-approval manifest. Signs from the current committee's
+    /// shares, unlike reshare finalization's staged new-committee material.
+    async fn authorize_ring_state_update_sign_request(
+        &self,
+        message: &[u8],
+        ctx: &RingStateUpdateContext,
+    ) -> Result<SignRequestAuthorization> {
+        let ring_pk_hex = validate_ring_state_update_statement(
+            &*self.app_state.bulletin,
+            &self.app_state.governance_base_path,
+            &ctx.statement,
+            Some(message),
+        )
+        .await?;
+        let ring_payload = self
+            .read_ring_payload_unchecked(&ctx.statement.ring_id)
+            .await?;
+        let report_binding = SignResponseReportBinding::from_ring(
+            ctx.statement.ring_id.clone(),
+            &ring_payload,
+            "ring_governance",
+            CommitteeScope::Current,
+            CommitteeScope::Current,
+        );
+        Ok(SignRequestAuthorization {
+            ring_pk_hex,
+            derivation: None,
+            metadata: None,
+            report_binding: Some(report_binding),
+        })
+    }
+
     /// Authorize a post-refresh health-check sign request: validate the canonical
     /// statement against this node's staged refreshed bundle.
     async fn authorize_refresh_health_check_sign_request(
@@ -900,6 +950,10 @@ where
                 self.authorize_ring_reshare_update_sign_request(&message, ctx)
                     .await?
             }
+            SignContext::RingStateUpdate(ctx) => {
+                self.authorize_ring_state_update_sign_request(&message, ctx)
+                    .await?
+            }
             SignContext::RefreshHealthCheck(ctx) => {
                 self.authorize_refresh_health_check_sign_request(&message, ctx)
                     .await?
@@ -974,6 +1028,9 @@ where
                 SignContext::Policy(ctx) => ctx.derivation_id.clone(),
                 SignContext::RingReshareUpdate(ctx) => {
                     ring_reshare_update_context_key(&*self.app_state.bulletin, &ctx.statement)?
+                }
+                SignContext::RingStateUpdate(ctx) => {
+                    ring_state_update_context_key(&*self.app_state.bulletin, &ctx.statement)?
                 }
                 SignContext::RefreshHealthCheck(ctx) => {
                     refresh_health_check_context_key(&ctx.statement)?

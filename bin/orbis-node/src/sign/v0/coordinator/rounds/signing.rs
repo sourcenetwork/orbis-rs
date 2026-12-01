@@ -432,6 +432,25 @@ where
                     metadata,
                 )))
             }
+            SignContext::RingStateUpdate(ctx) => {
+                let ring = self
+                    .read_ring_payload_unchecked_for_sign_report(&ctx.statement.ring_id)
+                    .await?;
+                Ok(Some(SignResponseReportContextBase::from_ring(
+                    chain_id,
+                    ctx.statement.ring_id.clone(),
+                    &ring,
+                    version,
+                    request_id,
+                    "ring_governance",
+                    CommitteeScope::Current,
+                    CommitteeScope::Current,
+                    message,
+                    signing_commitments,
+                    derivation,
+                    metadata,
+                )))
+            }
             SignContext::Report(ctx) => {
                 let signing_scope =
                     Self::report_signing_scope_from_envelope_for_sign_report(&ctx.envelope)?;
@@ -853,6 +872,7 @@ where
                 (derivation, meta)
             }
             SignContext::RingReshareUpdate(_) => (None, None),
+            SignContext::RingStateUpdate(_) => (None, None),
             SignContext::RefreshHealthCheck(_) => (None, None),
             SignContext::Report(_) => (None, None),
         };

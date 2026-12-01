@@ -8,16 +8,19 @@ use crate::dkg::v0::transport::{AttemptId, AttemptKey, CeremonyId};
 use crate::helpers::protocol_version::{
     ensure_ring_protocol_route, resolve_ring_protocol_decision,
 };
+use crate::governance::v0::manifest::load_local_approval;
 use crate::helpers::response_manager::ResponseStoreOutcome;
 use crate::ring_state::{PendingReshareBundle, RingPolyState, RingShareBundle};
 use crate::sign::v0::{
     error::{Result, SignError},
     messages::{
-        RefreshHealthCheckStatement, RingReshareUpdateStatement, SignMessage,
-        REFRESH_HEALTH_CHECK_DOMAIN, RING_RESHARE_UPDATE_DOMAIN,
+        RefreshHealthCheckStatement, RingReshareUpdateStatement, RingStateUpdateStatement,
+        SignMessage, REFRESH_HEALTH_CHECK_DOMAIN, RING_RESHARE_UPDATE_DOMAIN,
+        RING_STATE_UPDATE_DOMAIN,
     },
     response_state::SignResponseManager,
 };
+use std::path::Path;
 use authz::r#trait::Authz;
 use authz::request::{AccessCheckRequest, ValidWindow};
 use bulletin::r#trait::{
@@ -160,6 +163,36 @@ pub fn ring_reshare_update_context_key(
 ) -> Result<String> {
     let bytes = ring_reshare_update_message(bulletin, statement)?;
     Ok(format!("ring-reshare-update:{}", sha256_hex(&bytes)))
+}
+
+/// Serialize the canonical ring state (governance) update statement.
+pub fn ring_state_update_message(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    statement: &RingStateUpdateStatement,
+) -> Result<Vec<u8>> {
+    bulletin
+        .ring_governance_update_sign_bytes(
+            &statement.chain_id,
+            &statement.ring_id,
+            &statement.ring_pk,
+            &statement.update,
+            statement.block_number_nonce,
+            statement.expires_at,
+        )
+        .map_err(|e| {
+            SignError::Serialization(format!(
+                "Failed to serialize ring governance update sign document: {e}"
+            ))
+        })
+}
+
+/// Context key used to bind FROST nonces to one exact ring state update statement.
+pub fn ring_state_update_context_key(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    statement: &RingStateUpdateStatement,
+) -> Result<String> {
+    let bytes = ring_state_update_message(bulletin, statement)?;
+    Ok(format!("ring-state-update:{}", sha256_hex(&bytes)))
 }
 
 fn write_len_prefixed_str(out: &mut Vec<u8>, value: &str) {
@@ -367,6 +400,119 @@ pub async fn validate_ring_reshare_update_statement(
     };
 
     Ok((statement.ring_pk.clone(), staged_bundle))
+}
+
+/// Validate a ring state (self-governance) update statement before signing it.
+///
+/// Two deliberate differences from [`validate_ring_reshare_update_statement`]:
+/// this binds the ring's *current* committee (membership isn't changing),
+/// and it additionally requires this node's own local approval manifest for
+/// `(ring_id, proposal_id)` to match the statement byte-for-byte -- read
+/// fresh from disk on every call, never cached, so a manifest an operator
+/// just removed stops this node's future contributions immediately.
+/// Missing or mismatched approval is this node abstaining
+/// ([`SignError::GovernanceApprovalMissing`]), never reportable misconduct.
+pub async fn validate_ring_state_update_statement(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    governance_base_path: &Path,
+    statement: &RingStateUpdateStatement,
+    expected_message: Option<&[u8]>,
+) -> Result<String> {
+    if statement.domain != RING_STATE_UPDATE_DOMAIN {
+        return Err(SignError::Unauthorized(format!(
+            "Invalid ring state update domain '{}'",
+            statement.domain
+        )));
+    }
+    if statement.chain_id != bulletin.chain_id() {
+        return Err(SignError::Unauthorized(format!(
+            "Ring state update chain_id '{}' does not match bulletin chain_id '{}'",
+            statement.chain_id,
+            bulletin.chain_id()
+        )));
+    }
+    let canonical_message = ring_state_update_message(bulletin, statement)?;
+    if let Some(expected) = expected_message {
+        if expected != canonical_message.as_slice() {
+            return Err(SignError::Unauthorized(
+                "Ring state update message does not match context statement".to_string(),
+            ));
+        }
+    }
+
+    if statement.ring_id.is_empty() {
+        return Err(SignError::InvalidInput(
+            "Ring state update ring_id cannot be empty".to_string(),
+        ));
+    }
+    if statement.proposal_id.is_empty() {
+        return Err(SignError::InvalidInput(
+            "Ring state update proposal_id cannot be empty".to_string(),
+        ));
+    }
+    let statement_storage_key = storage_key_from_ring_pk_hex(&statement.ring_pk)?;
+
+    let current_post = bulletin
+        .read(statement.ring_id.clone(), BulletinKind::Ring)
+        .await
+        .map_err(|e| {
+            SignError::VerificationFailed(format!(
+                "Failed to read ring bulletin post '{}': {}",
+                statement.ring_id, e
+            ))
+        })?;
+    let current_payload: RingPayload =
+        serde_json::from_slice(&current_post.payload).map_err(|e| {
+            SignError::Deserialization(format!("Failed to parse current ring payload: {}", e))
+        })?;
+
+    if current_payload.block_number_nonce != statement.block_number_nonce {
+        return Err(SignError::Unauthorized(format!(
+            "Ring state update sequence {} does not match current ring sequence {}",
+            statement.block_number_nonce, current_payload.block_number_nonce
+        )));
+    }
+    if !payload_ring_pk_matches(
+        &current_payload.ring_pk,
+        &statement.ring_pk,
+        &statement_storage_key,
+    ) {
+        return Err(SignError::Unauthorized(
+            "Ring state update statement ring_pk does not match current payload".to_string(),
+        ));
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| SignError::Generic(format!("Failed to get timestamp: {e}")))?
+        .as_secs();
+    if now_secs >= statement.expires_at {
+        return Err(SignError::Unauthorized(
+            "Ring state update statement has expired".to_string(),
+        ));
+    }
+
+    let manifest = load_local_approval(
+        governance_base_path,
+        &statement.ring_id,
+        &statement.proposal_id,
+    )
+    .map_err(|e| SignError::Storage(format!("Failed to read governance approval manifest: {e}")))?
+    .ok_or(SignError::GovernanceApprovalMissing)?;
+
+    let statement_update: serde_json::Value =
+        serde_json::from_slice(&statement.update).map_err(|e| {
+            SignError::Deserialization(format!("Failed to parse ring state update payload: {e}"))
+        })?;
+    if manifest.ring_id != statement.ring_id
+        || manifest.expected_sequence != statement.block_number_nonce
+        || manifest.expires_at != statement.expires_at
+        || manifest.update != statement_update
+    {
+        return Err(SignError::GovernanceApprovalMissing);
+    }
+
+    Ok(statement.ring_pk.clone())
 }
 
 /// Validate a PSS refresh health-check statement before signing it.

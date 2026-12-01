@@ -376,6 +376,10 @@ where
     /// default — resolves every email-authorized request's key over live
     /// DNS instead.
     pub email_dns_cache: Option<Arc<orbis_email::PinnedDnsCache>>,
+    /// Where operators place local ring-governance approval manifests
+    /// (`<governance_base_path>/<ring-id>/<proposal-id>.json`), read fresh
+    /// from disk on every signing attempt -- see `governance::v0::manifest`.
+    pub governance_base_path: std::path::PathBuf,
 }
 
 impl<D> AppState<D>
@@ -392,6 +396,7 @@ where
         webauthn_origin: Option<String>,
         email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
         email_dns_cache: Option<Arc<orbis_email::PinnedDnsCache>>,
+        governance_base_path: std::path::PathBuf,
     ) -> Self {
         Self {
             node_key,
@@ -413,6 +418,7 @@ where
             webauthn_origin,
             email_authenticator,
             email_dns_cache,
+            governance_base_path,
         }
     }
 }

@@ -370,6 +370,7 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
         non_empty(config.args.webauthn_origin.clone()),
         email_authenticator,
         email_dns_cache,
+        resolve_runtime_base_path(config.args.runtime_base_path.as_deref()).join("governance"),
     );
     let app_state_arc = Arc::new(app_state);
 

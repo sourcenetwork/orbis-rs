@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     error::{BulletinError, Result},
     r#trait::{
-        Bulletin, BulletinKind, BulletinWriteKind, RingCancellationPayload, RingFinalizationPayload,
+        Bulletin, BulletinGovernanceUpdateSubmission, BulletinKind, BulletinWriteKind,
+        RingCancellationPayload, RingFinalizationPayload,
     },
 };
 use async_trait::async_trait;
@@ -420,6 +421,55 @@ impl Bulletin for VeraBulletin {
         })?
     }
 
+    async fn apply_governance_update(
+        &self,
+        submission: BulletinGovernanceUpdateSubmission,
+    ) -> Result<()> {
+        tokio::time::timeout(self.timeout, async {
+            let mut writer = self.writer.lock().await;
+            let scheme = serde_json::from_value(serde_json::Value::String(
+                submission.signature_scheme,
+            ))
+            .map_err(error)?;
+            let signature_hex = hex::encode(&submission.signature);
+            if let Some(call) = writer.pending_call().map_err(error)? {
+                if let Some(previous) =
+                    vera_client::rings::decode_ring_governance_update(&call).map_err(error)?
+                {
+                    if previous.ring_id == submission.ring_id
+                        && previous.expected_sequence == submission.expected_sequence
+                        && previous.expires_at == submission.expires_at
+                        && previous.scheme == scheme
+                        && previous.signature == signature_hex
+                        && serde_json::to_vec(&previous.update).map_err(error)? == submission.update
+                    {
+                        return self.finish_retained(&writer).await;
+                    }
+                }
+            }
+            self.settle(&mut writer).await?;
+            let record = self.ring(&submission.ring_id).await?;
+            let update: RingUpdate =
+                serde_json::from_slice(&submission.update).map_err(error)?;
+            writer
+                .prepare_ring_governance_update(
+                    &record,
+                    update,
+                    submission.expires_at,
+                    scheme,
+                    &submission.signature,
+                )
+                .map_err(error)?;
+            self.finish_retained(&writer).await
+        })
+        .await
+        .map_err(|_| {
+            error(
+                "native governance update deadline exceeded; any pending submission remains durable",
+            )
+        })?
+    }
+
     async fn submit_report(&self, report: BulletinReportSubmission) -> Result<()> {
         tokio::time::timeout(self.timeout, async {
             if report.chain_id != self.namespace {
@@ -563,5 +613,27 @@ impl Bulletin for VeraBulletin {
             sequence,
         )
         .map_err(error)
+    }
+
+    fn ring_governance_update_sign_bytes(
+        &self,
+        chain_id: &str,
+        ring_id: &str,
+        ring_pk: &str,
+        update: &[u8],
+        expected_sequence: u64,
+        expires_at: u64,
+    ) -> Result<Vec<u8>> {
+        if chain_id != self.namespace {
+            return Err(error("governance update deployment mismatch"));
+        }
+        Ok(common::blockchain::orbis::ring_governance_update_sign_bytes(
+            chain_id,
+            ring_id,
+            ring_pk,
+            update,
+            expected_sequence,
+            expires_at,
+        ))
     }
 }
