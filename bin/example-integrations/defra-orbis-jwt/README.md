@@ -32,16 +32,20 @@ enforce access itself — no Orbis round trip on that path at all.
 
 ## Run it
 
-This crate is **not** a member of the root workspace (see its own
-`Cargo.toml` for why: it depends on a sibling `defradb.rs` checkout via an
-absolute host path, which would break `cargo metadata` for the whole
-workspace if it were a member) — build and run it from inside its own
-directory, not with `-p` from the repo root.
+This crate depends on `defradb.rs`'s `identity`/`crypto` crates straight
+from its `jesse/bls-authn-addition` branch on GitHub (see its own
+`Cargo.toml`) rather than a local checkout, so it's an ordinary member of
+the root workspace — run it with `-p` from the repo root like the other
+examples.
 
-Build the `defradb` binary once, from the sibling `defradb.rs` checkout:
+At runtime, though, this app also spawns a real `defradb` *server* binary
+as a child process (see below) — that's a separate concern from the
+library crates above and still needs a sibling `defradb.rs` checkout, on
+the same `jesse/bls-authn-addition` branch, built once:
 
 ```sh
 cd /Users/jesse/Desktop/source/defradb.rs
+git checkout jesse/bls-authn-addition
 cargo build -p cli
 ```
 
@@ -52,8 +56,7 @@ Then:
 cargo run -p orbis-dev-cluster -- up
 
 # Terminal 2: point this app at it
-cd bin/example-integrations/defra-orbis-jwt
-cargo run -- \
+cargo run -p defra-orbis-jwt -- \
   --orbis-endpoint <node0 endpoint> \
   --rpc-url <chain RPC URL> \
   --policy-id <policy id> \

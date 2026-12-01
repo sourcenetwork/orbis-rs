@@ -36,6 +36,10 @@ mod concurrent_simultaneous_dkg;
 mod defra_documents;
 #[cfg(all(feature = "vera", feature = "bls12-381"))]
 mod defra_peers;
+// Real Defra container verifying an Orbis-minted BLS JWT — see this
+// module's own doc comment for why its test is `#[ignore]`d.
+#[cfg(feature = "bls12-381")]
+mod defra_jwt_scenario;
 mod email_pre_scenario;
 mod email_sign_scenario;
 mod fault_dkg_unreachable;

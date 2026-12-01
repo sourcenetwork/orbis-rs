@@ -1,58 +1,45 @@
-# Deliberately NOT a member of orbis-rs's root workspace — the empty
-# `[workspace]` table below makes this directory its own self-contained
-# workspace root, stopping Cargo's upward search before it reaches the
-# ancestor orbis-rs workspace (also excluded there, in the root
-# `Cargo.toml`'s own `workspace.exclude`). This crate depends on a sibling
-# `defradb.rs` checkout via an absolute host path (see the `identity`
-# dependency below), which does not exist inside, e.g., the Docker build
-# context `orbis-dev-cluster -- up` uses to build the Vera/orbis-node
-# images. Making it a workspace member broke exactly that: `cargo chef
-# prepare`/`cargo metadata` over the *whole* workspace had to resolve every
-# member's manifest, including this one's path dependency, even for an
-# image build with nothing to do with this example. Standalone, this crate
-# gets its own `Cargo.lock` and is built by `cd`-ing into this directory —
-# see README.md.
-[workspace]
-
 [package]
 name = "defra-orbis-jwt"
 description = "Orbis-authorized, defra-verified JWT reference application"
-version = "0.0.1"
-edition = "2021"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 publish = false
 readme = "README.md"
 
 [dependencies]
 orbis-dev-cluster = { path = "../dev" }
-orbis-sdk = { path = "../../orbis-sdk", default-features = false, features = ["bls12-381"] }
+orbis-sdk = { workspace = true, features = ["bls12-381"] }
 crypto = { path = "../../../crates/crypto", default-features = false, features = ["bls12-381"] }
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-# Sibling-repo checkout, assumed present at this exact path on the same
-# machine — see this crate's README. Not a published dependency; this is a
-# local, same-machine demo wiring two independently-versioned repos
-# together on purpose, to prove the minted JWT verifies with defradb.rs's
-# real (patched) code, not a reimplementation.
-identity = { path = "/Users/jesse/Desktop/source/defradb.rs/crates/building-blocks/identity" }
+vera-client = { workspace = true }
+# Sibling-repo dependency, pulled from the `jesse/bls-authn-addition`
+# branch rather than a local checkout — this is what let this crate join
+# the root workspace (see `defradb.rs`'s own `crypto`/`identity` crates
+# below): `cargo metadata`/`cargo chef prepare` can resolve a git
+# dependency without a same-machine checkout, which is what broke
+# Docker image builds when this pointed at an absolute host path. Not a
+# published dependency; this is a demo wiring two independently-versioned
+# repos together on purpose, to prove the minted JWT verifies with
+# defradb.rs's real (patched) code, not a reimplementation.
+identity = { git = "https://github.com/sourcenetwork/defradb.rs", branch = "jesse/bls-authn-addition" }
 # Same sibling-repo situation as `identity` above, aliased under a distinct
 # name since orbis-rs already has its own crate named `crypto` (used for
 # the BLS derivation math) — this one is defradb.rs's, needed only to mint
 # a plain Ed25519 identity for the "defra owner" that provisions the demo
 # policy/schema/documents and manages the Account object's relationships.
-defra-crypto = { package = "crypto", path = "/Users/jesse/Desktop/source/defradb.rs/crates/foundation/crypto" }
+defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", branch = "jesse/bls-authn-addition" }
 axum = "0.8"
-tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
-tonic = "0.14.2"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-base64 = "0.22"
-hex = "0.4"
+tokio = { workspace = true }
+tonic = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
 bs58 = "0.5"
-anyhow = "1.0"
+anyhow = { workspace = true }
 clap = { version = "4.5", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tempfile = "3"
+tempfile = { workspace = true }
 
-[lints.clippy]
-too_many_arguments = "allow"
-type_complexity = "allow"
+[lints]
+workspace = true

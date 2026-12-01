@@ -461,13 +461,10 @@ fn print_summary(
         "  cargo run -p email-decrypt -- --orbis-endpoint {} --chain-id {chain_id}",
         nodes[0].grpc_endpoint
     );
-    // Not `-p defra-orbis-jwt`: that crate is deliberately excluded from
-    // this workspace (see its own Cargo.toml) and built from its own
-    // directory instead.
     println!(
-        "  (cd bin/example-integrations/defra-orbis-jwt && cargo run -- \\\n    \
+        "  cargo run -p defra-orbis-jwt -- \\\n    \
          --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
-         --ring-id {ring_id} --ring-pk {ring_pk})",
+         --ring-id {ring_id} --ring-pk {ring_pk}",
         nodes[0].grpc_endpoint
     );
     println!();

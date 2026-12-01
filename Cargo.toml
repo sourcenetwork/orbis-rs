@@ -24,14 +24,8 @@ members = [
     "bin/example-integrations/yubikey-sign",
     "bin/example-integrations/email-decrypt",
     "bin/example-integrations/dev",
+    "bin/example-integrations/defra-orbis-jwt",
 ]
-# Not a member: it depends on a sibling `defradb.rs` checkout via an
-# absolute host path, which breaks `cargo metadata` for anything that
-# needs to resolve the whole workspace (e.g. `orbis-dev-cluster -- up`'s
-# own Docker image builds) if it's pulled in as one. It's its own
-# self-contained workspace (own `[workspace]` table, own `Cargo.lock`) —
-# see its own `Cargo.toml` and README for how to build it.
-exclude = ["bin/example-integrations/defra-orbis-jwt"]
 
 [workspace.lints.clippy]
 too_many_arguments = "allow"

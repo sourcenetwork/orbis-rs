@@ -15,9 +15,9 @@ source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb
 dependencies = [
  "async-trait",
  "datastore",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "kovan",
  "rapidhash",
  "regolith",
@@ -1511,8 +1511,8 @@ dependencies = [
  "async-trait",
  "bytes",
  "cid",
- "crypto 0.5.0",
- "defra-core",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "multihash",
  "multihash-codetable",
  "sha2 0.10.9",
@@ -2646,7 +2646,7 @@ version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "ciborium",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "rapidhash",
  "schema",
@@ -2812,12 +2812,39 @@ dependencies = [
 [[package]]
 name = "crypto"
 version = "0.5.0"
+source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "blst",
+ "cid",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "ed25519-dalek 3.0.0",
+ "hex",
+ "hkdf",
+ "hmac 0.12.1",
+ "k256 0.14.0",
+ "multibase",
+ "p256 0.14.0",
+ "rand 0.10.3",
+ "serde",
+ "serde_bytes",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "unsigned-varint",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "crypto"
+version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "aes-gcm 0.11.1",
  "blst",
  "cid",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "ed25519-dalek 3.0.0",
  "hex",
  "hkdf",
@@ -3100,7 +3127,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "cid",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "storage",
  "thiserror 2.0.21",
  "tracing",
@@ -3121,15 +3148,15 @@ dependencies = [
  "ciborium",
  "cid",
  "crdt",
- "crypto 0.5.0",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "datastore",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "edge",
  "events",
  "futures",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "inputs",
  "kms",
  "kovan",
@@ -3177,6 +3204,34 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 [[package]]
 name = "defra-core"
 version = "0.5.0"
+source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "ciborium",
+ "cid",
+ "ipld-core",
+ "kovan-map",
+ "kovan-queue",
+ "multibase",
+ "multihash",
+ "rand 0.10.3",
+ "rapidhash",
+ "regolith",
+ "serde",
+ "serde_bytes",
+ "serde_ipld_dagcbor",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "defra-core"
+version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "async-trait",
@@ -3211,14 +3266,14 @@ dependencies = [
  "async-trait",
  "blockstore",
  "crdt",
- "crypto 0.5.0",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "db",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "defra-p2p-adapter",
  "edge",
  "events",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "keyring",
  "kms",
  "kovan-queue",
@@ -3243,6 +3298,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "defra-orbis-jwt"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "bs58",
+ "clap",
+ "crypto 0.0.1",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "hex",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "orbis-dev-cluster",
+ "orbis-sdk",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "vera-client",
+]
+
+[[package]]
 name = "defra-p2p-adapter"
 version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
@@ -3254,13 +3333,13 @@ dependencies = [
  "chrono",
  "cid",
  "db",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "edge",
  "events",
  "futures-lite",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "kms",
  "kovan",
  "kovan-map",
@@ -3520,7 +3599,7 @@ dependencies = [
  "chrono",
  "ciborium",
  "cid",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "multibase",
  "rapidhash",
  "schema",
@@ -3654,7 +3733,7 @@ version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "async-compat",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "futures",
  "futures-lite",
  "futures-timer",
@@ -3891,7 +3970,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "cid",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "kovan",
  "rapidhash",
  "thiserror 2.0.21",
@@ -4801,6 +4880,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4974,11 +5054,28 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity"
 version = "0.5.0"
+source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+dependencies = [
+ "base64 0.23.1",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "hex",
+ "k256 0.14.0",
+ "p256 0.14.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
+name = "identity"
+version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "base64 0.23.1",
- "crypto 0.5.0",
- "defra-core",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "hex",
  "k256 0.14.0",
  "p256 0.14.0",
@@ -5137,7 +5234,7 @@ name = "inputs"
 version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "edge",
  "futures",
  "futures-lite",
@@ -5908,12 +6005,12 @@ dependencies = [
  "bytes",
  "ciborium",
  "cid",
- "crypto 0.5.0",
- "defra-core",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "edge",
  "futures",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "inputs",
  "kovan",
  "kovan-map",
@@ -7316,11 +7413,11 @@ version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "base64 0.23.1",
- "crypto 0.5.0",
- "defra-core",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "edge",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "net",
  "prost 0.14.4",
  "serde_json",
@@ -7436,9 +7533,9 @@ dependencies = [
  "common",
  "commonware-codec",
  "crypto 0.0.1",
- "crypto 0.5.0",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "db",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "defra-node",
  "dirs",
  "document",
@@ -7449,7 +7546,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "iroh",
  "k256 0.14.0",
  "lazy_static",
@@ -7470,6 +7567,7 @@ dependencies = [
  "query",
  "rand 0.9.5",
  "rand_core 0.6.4",
+ "reqwest 0.12.28",
  "rmp-serde",
  "rpassword",
  "schema",
@@ -7608,16 +7706,16 @@ dependencies = [
  "chrono",
  "ciborium",
  "cid",
- "crypto 0.5.0",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "datastore",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "edge",
  "futures",
  "futures-lite",
  "getrandom 0.3.4",
  "hex",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "ipld-core",
  "iroh",
  "iroh-gossip 0.102.0",
@@ -8572,11 +8670,11 @@ dependencies = [
  "cid",
  "crdt",
  "cursor",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "futures",
  "graphql-parser",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "inputs",
  "kovan",
  "kovan-map",
@@ -9049,6 +9147,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -9498,7 +9597,7 @@ version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "cid",
- "defra-core",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "multihash",
  "rapidhash",
  "serde",
@@ -10315,8 +10414,8 @@ dependencies = [
  "chrono",
  "cid",
  "crdt",
- "crypto 0.5.0",
- "defra-core",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "document",
  "futures",
  "hex",
@@ -12793,7 +12892,7 @@ version = "0.5.0"
 source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "async-trait",
- "identity",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "kovan-map",
  "rapidhash",
  "serde",

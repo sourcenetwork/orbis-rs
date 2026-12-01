@@ -1,7 +1,7 @@
 # Integration examples
 
 Small reference applications demonstrating user-facing Orbis integrations.
-All three binaries are members of the root Cargo workspace.
+All four binaries are members of the root Cargo workspace.
 
 | Directory / package | Status | Intended experience |
 | --- | --- | --- |
@@ -23,20 +23,13 @@ Reusable protocol code belongs in
 Run these commands from the repository root:
 
 ```sh
-cargo check -p passkey-sign -p yubikey-sign -p email-decrypt --all-targets
-cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -- --check
+cargo check -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt --all-targets
+cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -- --check
 cargo run -p passkey-sign
 cargo run -p yubikey-sign
 cargo run -p email-decrypt
+cargo run -p defra-orbis-jwt
 ```
-
-`defra-orbis-jwt` is **not** a member of this workspace, so it's not in the
-commands above — it depends on a sibling `defradb.rs` checkout at a fixed
-local path (see its own `Cargo.toml`), which would break `cargo metadata`
-for the whole workspace (including `orbis-dev-cluster -- up`'s own Docker
-image builds) if it were. It has its own `[workspace]`/`Cargo.lock` and is
-built by `cd`-ing into its own directory — see
-[`defra-orbis-jwt/README.md`](defra-orbis-jwt/README.md).
 
 The examples share the root workspace dependencies, lockfile, and Rust toolchain.
 Start with the passkey example, then the FIDO2 YubiKey variation and email flow.
