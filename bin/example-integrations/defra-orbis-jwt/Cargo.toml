@@ -8,9 +8,9 @@ publish = false
 readme = "README.md"
 
 [dependencies]
-orbis-dev-cluster = { path = "../dev" }
-orbis-sdk = { workspace = true, features = ["bls12-381"] }
-crypto = { path = "../../../crates/crypto", default-features = false, features = ["bls12-381"] }
+orbis-dev-cluster = { path = "../dev", default-features = false }
+orbis-sdk = { workspace = true, default-features = false }
+crypto = { path = "../../../crates/crypto", default-features = false }
 vera-client = { workspace = true }
 # Sibling-repo dependency, pulled from a commit on the unmerged
 # `jesse/bls-authn-addition` branch rather than a local checkout — this is
@@ -47,6 +47,18 @@ anyhow = { workspace = true }
 clap = { version = "4.5", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tempfile = { workspace = true }
+
+[features]
+default = ["bls12-381"]
+# Forwards to `orbis-sdk`/`crypto`'s matching curve backend — same
+# convention as `passkey-sign`/`email-decrypt`'s identical comment:
+# hardcoding one here unconditionally (instead of forwarding) would force
+# that backend on for any whole-workspace build, breaking the other
+# backend's build via `crypto`'s own "mutually exclusive" guard. Confirmed
+# by reproducing the break this caused in the `clippy` (jubjub) CI job
+# before this crate forwarded instead of hardcoding.
+bls12-381 = ["orbis-sdk/bls12-381", "crypto/bls12-381", "orbis-dev-cluster/bls12-381"]
+jubjub = ["orbis-sdk/jubjub", "crypto/jubjub", "orbis-dev-cluster/jubjub"]
 
 [lints]
 workspace = true
