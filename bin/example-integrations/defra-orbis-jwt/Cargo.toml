@@ -12,22 +12,29 @@ orbis-dev-cluster = { path = "../dev" }
 orbis-sdk = { workspace = true, features = ["bls12-381"] }
 crypto = { path = "../../../crates/crypto", default-features = false, features = ["bls12-381"] }
 vera-client = { workspace = true }
-# Sibling-repo dependency, pulled from the `jesse/bls-authn-addition`
-# branch rather than a local checkout — this is what let this crate join
-# the root workspace (see `defradb.rs`'s own `crypto`/`identity` crates
-# below): `cargo metadata`/`cargo chef prepare` can resolve a git
-# dependency without a same-machine checkout, which is what broke
-# Docker image builds when this pointed at an absolute host path. Not a
-# published dependency; this is a demo wiring two independently-versioned
-# repos together on purpose, to prove the minted JWT verifies with
-# defradb.rs's real (patched) code, not a reimplementation.
-identity = { git = "https://github.com/sourcenetwork/defradb.rs", branch = "jesse/bls-authn-addition" }
+# Sibling-repo dependency, pulled from a commit on the unmerged
+# `jesse/bls-authn-addition` branch rather than a local checkout — this is
+# what let this crate join the root workspace (see `defradb.rs`'s own
+# `crypto`/`identity` crates below): `cargo metadata`/`cargo chef prepare`
+# can resolve a git dependency without a same-machine checkout, which is
+# what broke Docker image builds when this pointed at an absolute host
+# path. Pinned by `rev`, not `branch`: a `branch` key here crashes `cargo
+# deny check`'s `krates` dependency-graph builder outright (`internal
+# error: entered unreachable code ... not specified by the crate`, krates
+# 0.21.2) once a `package`-renamed dependency (`defra-crypto` below) is
+# also on a `branch` source — confirmed by reproducing locally and fixing
+# by switching to `rev`. Bump this `rev` to pick up new branch commits.
+# Not a published dependency; this is a demo wiring two
+# independently-versioned repos together on purpose, to prove the minted
+# JWT verifies with defradb.rs's real (patched) code, not a
+# reimplementation.
+identity = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
 # Same sibling-repo situation as `identity` above, aliased under a distinct
 # name since orbis-rs already has its own crate named `crypto` (used for
 # the BLS derivation math) — this one is defradb.rs's, needed only to mint
 # a plain Ed25519 identity for the "defra owner" that provisions the demo
 # policy/schema/documents and manages the Account object's relationships.
-defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", branch = "jesse/bls-authn-addition" }
+defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
 axum = "0.8"
 tokio = { workspace = true }
 tonic = { workspace = true }

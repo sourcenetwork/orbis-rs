@@ -2812,12 +2812,12 @@ dependencies = [
 [[package]]
 name = "crypto"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "aes-gcm 0.11.1",
  "blst",
  "cid",
- "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "ed25519-dalek 3.0.0",
  "hex",
  "hkdf",
@@ -2839,12 +2839,12 @@ dependencies = [
 [[package]]
 name = "crypto"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6#59825393f023773c47ff725f9069705a4f0639b6"
 dependencies = [
  "aes-gcm 0.11.1",
  "blst",
  "cid",
- "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "ed25519-dalek 3.0.0",
  "hex",
  "hkdf",
@@ -3204,7 +3204,7 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 [[package]]
 name = "defra-core"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3232,7 +3232,7 @@ dependencies = [
 [[package]]
 name = "defra-core"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6#59825393f023773c47ff725f9069705a4f0639b6"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3307,9 +3307,9 @@ dependencies = [
  "bs58",
  "clap",
  "crypto 0.0.1",
- "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
- "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "orbis-dev-cluster",
  "orbis-sdk",
  "reqwest 0.12.28",
@@ -5054,11 +5054,11 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition#cb196982094b0f6d72e11bddd7950f8953a868f7"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
 dependencies = [
  "base64 0.23.1",
- "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
- "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?branch=jesse%2Fbls-authn-addition)",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "hex",
  "k256 0.14.0",
  "p256 0.14.0",
@@ -5071,11 +5071,11 @@ dependencies = [
 [[package]]
 name = "identity"
 version = "0.5.0"
-source = "git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606#2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606"
+source = "git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6#59825393f023773c47ff725f9069705a4f0639b6"
 dependencies = [
  "base64 0.23.1",
- "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
- "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
+ "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
+ "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "k256 0.14.0",
  "p256 0.14.0",

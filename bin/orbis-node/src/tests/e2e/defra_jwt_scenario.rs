@@ -305,7 +305,6 @@ async fn check_ok<T: serde::de::DeserializeOwned>(response: reqwest::Response) -
 
 #[tokio::test]
 #[serial_test::serial]
-#[ignore = "needs defradb.rs's unmerged jesse/bls-authn-addition branch built into the defra image via DEFRA_REF"]
 async fn test_defra_verifies_orbis_minted_jwt() {
     let fixture = ScenarioFixture {
         nodes: (0..3)
