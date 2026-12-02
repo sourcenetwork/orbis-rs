@@ -16,25 +16,25 @@ fn manifest() -> GovernanceApprovalManifest {
 
 #[test]
 fn proposal_id_is_canonical_hex_and_deterministic() {
-    let id = governance_proposal_id(&manifest()).unwrap();
+    let id = manifest().proposal_id().unwrap();
     assert!(is_canonical_hex_id(&id));
-    assert_eq!(id, governance_proposal_id(&manifest()).unwrap());
+    assert_eq!(id, manifest().proposal_id().unwrap());
 }
 
 #[test]
 fn proposal_id_changes_with_any_defining_field() {
-    let base = governance_proposal_id(&manifest()).unwrap();
+    let base = manifest().proposal_id().unwrap();
     let mut changed = manifest();
     changed.expected_sequence += 1;
-    assert_ne!(base, governance_proposal_id(&changed).unwrap());
+    assert_ne!(base, changed.proposal_id().unwrap());
 
     let mut changed = manifest();
     changed.expires_at += 1;
-    assert_ne!(base, governance_proposal_id(&changed).unwrap());
+    assert_ne!(base, changed.proposal_id().unwrap());
 
     let mut changed = manifest();
     changed.update = serde_json::json!({"SetPssInterval": 90001});
-    assert_ne!(base, governance_proposal_id(&changed).unwrap());
+    assert_ne!(base, changed.proposal_id().unwrap());
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn install_derives_the_filename_from_content_not_the_source_filename() {
 
     governance_install(&manifest_path, &governance_base).unwrap();
 
-    let expected_id = governance_proposal_id(&manifest).unwrap();
+    let expected_id = manifest.proposal_id().unwrap();
     let installed = governance_base
         .join(&manifest.ring_id)
         .join(format!("{expected_id}.json"));

@@ -3,6 +3,7 @@ use bulletin::vera::decode_node_signing_key;
 use clap::{Parser, Subcommand};
 use common::blockchain::vera::{open_vera_worker, VeraConfig};
 use local_storage::{r#trait::LocalStorage, redb::RedbStorage};
+use orbis_sdk::{GovernanceApprovalManifest, GOVERNANCE_MANIFEST_SCHEMA_VERSION};
 use serde_json::json;
 use std::{
     fs,
@@ -105,52 +106,6 @@ enum Command {
     },
 }
 
-/// Mirrors `orbis-node`'s `governance::v0::manifest::GovernanceApprovalManifest`
-/// -- duplicated rather than shared across the crate boundary, matching
-/// this codebase's existing convention of each side carrying its own copy
-/// of an identically-shaped message (see `store_secret_service.proto`'s
-/// `WebAuthnAssertion` doc comment).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GovernanceApprovalManifest {
-    schema_version: u32,
-    deployment_id: u64,
-    deployment_root: String,
-    ring_id: String,
-    expected_sequence: u64,
-    expires_at: u64,
-    update: serde_json::Value,
-}
-
-const GOVERNANCE_MANIFEST_SCHEMA_VERSION: u32 = 1;
-const GOVERNANCE_PROPOSAL_ID_DOMAIN: &[u8] = b"orbis/governance-proposal/v1";
-
-fn write_len_prefixed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
-    use sha2::Digest as _;
-    hasher.update((bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
-}
-
-/// Canonical proposal ID: a SHA-256 over the manifest's defining fields,
-/// length-prefixed and domain-separated -- deterministic regardless of the
-/// manifest JSON's own formatting, so two operators who independently
-/// propose the identical change arrive at the identical ID.
-fn governance_proposal_id(manifest: &GovernanceApprovalManifest) -> Result<String> {
-    use sha2::Digest as _;
-    let update_bytes = serde_json::to_vec(&manifest.update)?;
-    let deployment_root =
-        hex::decode(&manifest.deployment_root).context("deployment_root must be hex-encoded")?;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(GOVERNANCE_PROPOSAL_ID_DOMAIN);
-    write_len_prefixed(&mut hasher, &manifest.deployment_id.to_le_bytes());
-    write_len_prefixed(&mut hasher, &deployment_root);
-    write_len_prefixed(&mut hasher, manifest.ring_id.as_bytes());
-    write_len_prefixed(&mut hasher, &manifest.expected_sequence.to_le_bytes());
-    write_len_prefixed(&mut hasher, &manifest.expires_at.to_le_bytes());
-    write_len_prefixed(&mut hasher, &update_bytes);
-    Ok(hex::encode(hasher.finalize()))
-}
-
 /// `ring_id`/`proposal_id` are canonical lowercase-hex SHA-256 ids; this is
 /// the same check `orbis-node`'s manifest loader applies before ever
 /// joining either into a filesystem path.
@@ -173,7 +128,7 @@ fn governance_install(manifest_path: &Path, governance_base_path: &Path) -> Resu
         is_canonical_hex_id(&manifest.ring_id),
         "manifest ring_id is not a canonical hex id"
     );
-    let proposal_id = governance_proposal_id(&manifest)?;
+    let proposal_id = manifest.proposal_id()?;
     let ring_dir = governance_base_path.join(&manifest.ring_id);
     fs::create_dir_all(&ring_dir).with_context(|| format!("create {}", ring_dir.display()))?;
     let final_path = ring_dir.join(format!("{proposal_id}.json"));
@@ -371,7 +326,7 @@ async fn run(args: &Args, config: &VeraConfig) -> Result<()> {
             expires_at: *expires_at,
             update: serde_json::to_value(&update)?,
         };
-        let proposal_id = governance_proposal_id(&manifest)?;
+        let proposal_id = manifest.proposal_id()?;
         return print(json!({
             "proposal_id": proposal_id,
             "manifest": manifest,
