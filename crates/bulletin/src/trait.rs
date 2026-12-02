@@ -488,12 +488,13 @@ pub trait Bulletin {
     }
 
     /// Apply an administrative ring update authorized by the ring's own
-    /// current threshold signature, once the ring governs itself. Backends
-    /// without ring self-governance return an error.
+    /// current threshold signature, once the ring governs itself. Returns
+    /// the confirmed transaction hash. Backends without ring
+    /// self-governance return an error.
     async fn apply_governance_update(
         &self,
         submission: BulletinGovernanceUpdateSubmission,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let _ = submission;
         Err(BulletinError::ChainError(
             "ring self-governance is not supported on this backend".into(),

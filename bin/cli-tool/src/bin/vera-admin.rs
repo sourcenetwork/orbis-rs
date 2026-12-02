@@ -13,7 +13,7 @@ use std::{
 use vera_client::{
     nodes::{encode_node_request, sign_node_request, NodeCommand, NodeRequest, SignedNodeRequest},
     rings::encode_ring_command,
-    rings::RingCommand,
+    rings::{RingCommand, RingUpdate},
     NativeWorker, VeraClient, VERA_ADDRESS,
 };
 use vera_domain::NativeTx;
@@ -78,6 +78,109 @@ enum Command {
     Submit,
     /// Release a completed request after recording its result.
     Acknowledge { submission_id: String },
+    /// Read certified ring state and print a governance proposal manifest
+    /// (and its canonical proposal ID) authorizing one administrative
+    /// update, once the ring governs itself. `update` is a JSON file in
+    /// `RingUpdate`'s own shape, e.g. `{"SetPssInterval":90000}`.
+    GovernancePropose {
+        ring_id: String,
+        #[arg(long)]
+        update: PathBuf,
+        /// Unix seconds after which the proposal is no longer valid.
+        #[arg(long)]
+        expires_at: u64,
+        #[arg(long, default_value_t = 1)]
+        minimum_revision: u64,
+    },
+    /// Atomically install a governance proposal manifest so this node can
+    /// contribute a signature share toward it. Recomputes the manifest's
+    /// canonical proposal ID rather than trusting a caller-supplied one --
+    /// the installed filename always matches its own content.
+    GovernanceApprove {
+        manifest: PathBuf,
+        /// `<runtime-base-path>/governance` on the node that will sign --
+        /// the same path orbis-node resolves `--runtime-base-path` into.
+        #[arg(long)]
+        governance_base_path: PathBuf,
+    },
+}
+
+/// Mirrors `orbis-node`'s `governance::v0::manifest::GovernanceApprovalManifest`
+/// -- duplicated rather than shared across the crate boundary, matching
+/// this codebase's existing convention of each side carrying its own copy
+/// of an identically-shaped message (see `store_secret_service.proto`'s
+/// `WebAuthnAssertion` doc comment).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GovernanceApprovalManifest {
+    schema_version: u32,
+    deployment_id: u64,
+    deployment_root: String,
+    ring_id: String,
+    expected_sequence: u64,
+    expires_at: u64,
+    update: serde_json::Value,
+}
+
+const GOVERNANCE_MANIFEST_SCHEMA_VERSION: u32 = 1;
+const GOVERNANCE_PROPOSAL_ID_DOMAIN: &[u8] = b"orbis/governance-proposal/v1";
+
+fn write_len_prefixed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
+    use sha2::Digest as _;
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+/// Canonical proposal ID: a SHA-256 over the manifest's defining fields,
+/// length-prefixed and domain-separated -- deterministic regardless of the
+/// manifest JSON's own formatting, so two operators who independently
+/// propose the identical change arrive at the identical ID.
+fn governance_proposal_id(manifest: &GovernanceApprovalManifest) -> Result<String> {
+    use sha2::Digest as _;
+    let update_bytes = serde_json::to_vec(&manifest.update)?;
+    let deployment_root = hex::decode(&manifest.deployment_root)
+        .context("deployment_root must be hex-encoded")?;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(GOVERNANCE_PROPOSAL_ID_DOMAIN);
+    write_len_prefixed(&mut hasher, &manifest.deployment_id.to_le_bytes());
+    write_len_prefixed(&mut hasher, &deployment_root);
+    write_len_prefixed(&mut hasher, manifest.ring_id.as_bytes());
+    write_len_prefixed(&mut hasher, &manifest.expected_sequence.to_le_bytes());
+    write_len_prefixed(&mut hasher, &manifest.expires_at.to_le_bytes());
+    write_len_prefixed(&mut hasher, &update_bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// `ring_id`/`proposal_id` are canonical lowercase-hex SHA-256 ids; this is
+/// the same check `orbis-node`'s manifest loader applies before ever
+/// joining either into a filesystem path.
+fn is_canonical_hex_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn governance_install(manifest_path: &Path, governance_base_path: &Path) -> Result<()> {
+    let manifest: GovernanceApprovalManifest =
+        serde_json::from_slice(&read_bounded(manifest_path, 64 * 1024)?)?;
+    ensure!(
+        manifest.schema_version == GOVERNANCE_MANIFEST_SCHEMA_VERSION,
+        "unsupported governance manifest schema version {}",
+        manifest.schema_version
+    );
+    ensure!(
+        is_canonical_hex_id(&manifest.ring_id),
+        "manifest ring_id is not a canonical hex id"
+    );
+    let proposal_id = governance_proposal_id(&manifest)?;
+    let ring_dir = governance_base_path.join(&manifest.ring_id);
+    fs::create_dir_all(&ring_dir)
+        .with_context(|| format!("create {}", ring_dir.display()))?;
+    let final_path = ring_dir.join(format!("{proposal_id}.json"));
+    let tmp_path = ring_dir.join(format!("{proposal_id}.json.tmp"));
+    fs::write(&tmp_path, serde_json::to_vec(&manifest)?)
+        .with_context(|| format!("write {}", tmp_path.display()))?;
+    fs::rename(&tmp_path, &final_path)
+        .with_context(|| format!("rename {} to {}", tmp_path.display(), final_path.display()))?;
+    print(json!({"ring_id": manifest.ring_id, "proposal_id": proposal_id, "installed_at": final_path.display().to_string()}))
 }
 
 fn read_bounded(path: &Path, maximum: u64) -> Result<Zeroizing<Vec<u8>>> {
@@ -192,6 +295,13 @@ async fn main() -> Result<()> {
         )?;
         return print(serde_json::to_value(signed)?);
     }
+    if let Command::GovernanceApprove {
+        manifest,
+        governance_base_path,
+    } = &args.command
+    {
+        return governance_install(manifest, governance_base_path);
+    }
     tokio::time::timeout(config.timeout, run(&args, &config))
         .await
         .context("request deadline exceeded; any pending submission remains journaled")?
@@ -229,6 +339,39 @@ async fn run(args: &Args, config: &VeraConfig) -> Result<()> {
         return print(
             json!({"revision": read.revision, "timestamp": read.timestamp, "node": read.record}),
         );
+    }
+    if let Command::GovernancePropose {
+        ring_id,
+        update,
+        expires_at,
+        minimum_revision,
+    } = &args.command
+    {
+        let read = client
+            .read_threshold_ring(ring_id, *minimum_revision, &config.trusted)
+            .await?;
+        observe(read.timestamp, config)?;
+        let record = read.record.context("ring not found in certified state")?;
+        // Round-trip through the real `RingUpdate` type: catches a typo'd
+        // variant name or field shape here, at propose time, rather than
+        // handing operators a manifest they'd only discover was malformed
+        // once some signer rejected it. The canonicalized value (not the
+        // caller's raw JSON formatting) is what gets hashed and stored.
+        let update: RingUpdate = serde_json::from_slice(&read_bounded(update, 16 * 1024)?)?;
+        let manifest = GovernanceApprovalManifest {
+            schema_version: GOVERNANCE_MANIFEST_SCHEMA_VERSION,
+            deployment_id: config.deployment_id,
+            deployment_root: hex::encode(config.root),
+            ring_id: ring_id.clone(),
+            expected_sequence: record.sequence,
+            expires_at: *expires_at,
+            update: serde_json::to_value(&update)?,
+        };
+        let proposal_id = governance_proposal_id(&manifest)?;
+        return print(json!({
+            "proposal_id": proposal_id,
+            "manifest": manifest,
+        }));
     }
     let mut worker = open_worker(args, config)?;
     match &args.command {
@@ -294,7 +437,9 @@ async fn run(args: &Args, config: &VeraConfig) -> Result<()> {
         Command::Ring { .. }
         | Command::RingId { .. }
         | Command::Node { .. }
-        | Command::SignNode { .. } => unreachable!(),
+        | Command::SignNode { .. }
+        | Command::GovernancePropose { .. }
+        | Command::GovernanceApprove { .. } => unreachable!(),
     }
 }
 

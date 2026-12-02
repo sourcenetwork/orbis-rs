@@ -10,9 +10,7 @@
 use anyhow::{anyhow, Context, Result};
 use orbis_sdk::{InMemoryEd25519Signer, OrbisClient};
 
-pub use orbis_sdk::{
-    DkgResult, NodeInfoResult, PendingPreRetrieval, SignResult, StoreSecretResult,
-};
+pub use orbis_sdk::{DkgResult, NodeInfoResult, PendingPreRetrieval, SignResult, StoreSecretResult};
 
 /// A caller-supplied `--reader-did-pk` seed string, or the long-standing
 /// `"test_jwt"` default, hashed into a JWT-signing identity — cli-tool's
@@ -564,6 +562,47 @@ pub async fn query_pet_ring_state(endpoint: String, ring_id: String) -> Result<(
     let client = OrbisClient::connect(endpoint).await.context("connect")?;
     client
         .query_pet_ring_state(ring_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// The fields `trigger_ring_update` needs out of a governance proposal
+/// manifest (the same file `vera-admin governance-propose` prints and
+/// `governance-approve` installs) -- read loosely here, since this is just
+/// the trigger side; the node's own signers are the authoritative check.
+#[derive(serde::Deserialize)]
+struct ManifestContent {
+    expected_sequence: u64,
+    expires_at: u64,
+    update: serde_json::Value,
+}
+
+/// Collect a threshold signature for an already-approved ring governance
+/// proposal and submit it on-chain. `manifest_path` supplies the
+/// proposal's content -- see `OrbisClient::start_ring_update`'s own doc
+/// comment for why sending that content (rather than requiring the node to
+/// already hold it) is safe to expose with no authentication. Returns the
+/// confirmed transaction hash.
+pub async fn trigger_ring_update(
+    endpoint: String,
+    ring_id: String,
+    proposal_id: String,
+    manifest_path: &std::path::Path,
+) -> Result<String> {
+    let bytes = std::fs::read(manifest_path)
+        .with_context(|| format!("read {}", manifest_path.display()))?;
+    let manifest: ManifestContent =
+        serde_json::from_slice(&bytes).context("parse governance proposal manifest")?;
+    let update = serde_json::to_vec(&manifest.update).context("encode update")?;
+    let client = OrbisClient::connect(endpoint).await.context("connect")?;
+    client
+        .start_ring_update(
+            ring_id,
+            proposal_id,
+            manifest.expected_sequence,
+            manifest.expires_at,
+            update,
+        )
         .await
         .map_err(Into::into)
 }

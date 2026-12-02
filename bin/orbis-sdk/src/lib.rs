@@ -30,6 +30,7 @@ mod dkg;
 mod error;
 #[cfg(any(feature = "webauthn", feature = "email"))]
 mod evidence;
+mod governance;
 mod identity;
 mod jwt;
 mod pre;

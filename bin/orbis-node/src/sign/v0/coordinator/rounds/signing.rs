@@ -24,7 +24,7 @@ use crate::sign::v0::coordinator::{SignCoordinator, SignResponse, SigningOptions
 use crate::sign::v0::error::{Result, SignError};
 use crate::sign::v0::helpers::{
     serialize_commitments, validate_refresh_health_check_statement,
-    validate_ring_reshare_update_statement,
+    validate_ring_reshare_update_statement, validate_ring_state_update_statement,
 };
 use crate::sign::v0::messages::{SignContext, SignMessage, SignRequest};
 use bulletin::r#trait::{BulletinKind, DocumentPayload, RingPayload};
@@ -740,6 +740,11 @@ where
         self_in_list: bool,
         actual_peer_count: usize,
     ) -> Result<SigningMaterial<D>> {
+        // Overridden below only for `RingStateUpdate`, when this node is a
+        // ring member but its own local approval doesn't hold up -- that's
+        // this node's own abstention, so it must not count toward
+        // `potential_shares` even though it's a ring member.
+        let mut effective_self_in_list = self_in_list;
         let (pub_poly, local_dist_key_share) = if let SignContext::RefreshHealthCheck(ctx) = context
         {
             let (_, bundle) = validate_refresh_health_check_statement(
@@ -824,6 +829,44 @@ where
                     (poly, dks)
                 }
             }
+        } else if let SignContext::RingStateUpdate(ctx) = context {
+            // Unlike other contexts, this node's own contribution (when
+            // it's also a ring member) must earn the exact same
+            // manifest-gated approval a remote peer's would get via
+            // handle_nonce_request/handle_share_request — without this, a
+            // coordinator that happens to be a ring member would sign
+            // unconditionally while every remote peer stays gated. Failing
+            // this check is this node's own abstention, not a reason to
+            // fail the whole ceremony (which may still reach threshold
+            // from other, validly-approving signers), so it zeroes the
+            // local contribution instead of propagating an error.
+            let locally_approved = self_in_list
+                && validate_ring_state_update_statement(
+                    &*self.app_state.bulletin,
+                    &self.app_state.governance_base_path,
+                    &ctx.statement,
+                    Some(message),
+                )
+                .await
+                .is_ok();
+            effective_self_in_list = locally_approved;
+            let (poly, bundle, _) = load_ring_pub_poly_and_bundle::<D>(
+                &self.app_state.local_storage,
+                ring,
+                self_in_list,
+            )
+            .map_err(SignError::Deserialization)?;
+            let dks = if locally_approved {
+                match bundle {
+                    Some(bundle) => Some(DistKeyShare {
+                        pri_share: bundle.pri_share().map_err(SignError::Deserialization)?,
+                    }),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            (poly, dks)
         } else {
             let (poly, bundle, _) = load_ring_pub_poly_and_bundle::<D>(
                 &self.app_state.local_storage,
@@ -841,7 +884,7 @@ where
         };
 
         // Validate we have enough potential shares to meet threshold
-        let potential_shares = if self_in_list {
+        let potential_shares = if effective_self_in_list {
             actual_peer_count + 1
         } else {
             actual_peer_count

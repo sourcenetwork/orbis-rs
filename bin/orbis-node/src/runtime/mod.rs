@@ -14,6 +14,7 @@ use crate::helpers::launch::{
     db_path, derive_secret_key_bytes, get_network_key_secret, get_password, network_peer_address,
     registration_from_network, resolve_runtime_base_path, Args, CorsPolicy,
 };
+use crate::governance::v0::service::GovernanceServiceImpl;
 use crate::info::InfoServiceImpl;
 use crate::store_secret::StoreSecretServiceImpl;
 use crate::{dkg, metrics, pre, pss, sign};
@@ -33,6 +34,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use proto::info_service::info_service_server::InfoServiceServer;
 
 use proto::v0::dkg::dkg_service_server::DkgServiceServer;
+use proto::v0::governance::governance_service_server::GovernanceServiceServer;
 use proto::v0::pre::pre_service_server::PreServiceServer;
 use proto::v0::sign::sign_service_server::SignServiceServer;
 use proto::v0::store_secret::store_secret_service_server::StoreSecretServiceServer;
@@ -564,6 +566,11 @@ async fn run_server(
                         node.app_state.clone(),
                         protocol_routes,
                     );
+                let governance_service =
+                    GovernanceServiceImpl::<DkgImpl, SignImpl>::with_routes(
+                        node.app_state.clone(),
+                        protocol_routes,
+                    );
                 grpc_server = grpc_server
                     .add_service(
                         DkgServiceServer::new(dkg_service)
@@ -580,6 +587,10 @@ async fn run_server(
                     .add_service(
                         SignServiceServer::new(sign_service)
                             .max_decoding_message_size(constants::MAX_SIGN_REQUEST_BYTES),
+                    )
+                    .add_service(
+                        GovernanceServiceServer::new(governance_service)
+                            .max_decoding_message_size(constants::MAX_SMALL_GRPC_REQUEST_BYTES),
                     );
             }
             _ => {}

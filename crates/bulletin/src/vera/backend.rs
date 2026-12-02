@@ -424,7 +424,7 @@ impl Bulletin for VeraBulletin {
     async fn apply_governance_update(
         &self,
         submission: BulletinGovernanceUpdateSubmission,
-    ) -> Result<()> {
+    ) -> Result<String> {
         tokio::time::timeout(self.timeout, async {
             let mut writer = self.writer.lock().await;
             let scheme = serde_json::from_value(serde_json::Value::String(
@@ -443,7 +443,12 @@ impl Bulletin for VeraBulletin {
                         && previous.signature == signature_hex
                         && serde_json::to_vec(&previous.update).map_err(error)? == submission.update
                     {
-                        return self.finish_retained(&writer).await;
+                        let tx_id = writer
+                            .pending_id()
+                            .map_err(error)?
+                            .ok_or_else(|| error("native bulletin command is missing"))?;
+                        self.finish_retained(&writer).await?;
+                        return Ok(hex::encode(tx_id.0));
                     }
                 }
             }
@@ -451,7 +456,7 @@ impl Bulletin for VeraBulletin {
             let record = self.ring(&submission.ring_id).await?;
             let update: RingUpdate =
                 serde_json::from_slice(&submission.update).map_err(error)?;
-            writer
+            let tx_id = writer
                 .prepare_ring_governance_update(
                     &record,
                     update,
@@ -460,7 +465,8 @@ impl Bulletin for VeraBulletin {
                     &submission.signature,
                 )
                 .map_err(error)?;
-            self.finish_retained(&writer).await
+            self.finish_retained(&writer).await?;
+            Ok(hex::encode(tx_id.0))
         })
         .await
         .map_err(|_| {
