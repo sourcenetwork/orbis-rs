@@ -10,7 +10,9 @@
 use anyhow::{anyhow, Context, Result};
 use orbis_sdk::{InMemoryEd25519Signer, OrbisClient};
 
-pub use orbis_sdk::{DkgResult, NodeInfoResult, PendingPreRetrieval, SignResult, StoreSecretResult};
+pub use orbis_sdk::{
+    DkgResult, NodeInfoResult, PendingPreRetrieval, SignResult, StoreSecretResult,
+};
 
 /// A caller-supplied `--reader-did-pk` seed string, or the long-standing
 /// `"test_jwt"` default, hashed into a JWT-signing identity — cli-tool's

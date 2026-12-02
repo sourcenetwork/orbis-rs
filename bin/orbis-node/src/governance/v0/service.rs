@@ -111,9 +111,10 @@ where
             return Err(GovernanceError::InvalidInput("proposal has expired".into()).into());
         }
 
-        let ring_payload = read_ring_for_route(&*self.state.bulletin, &req.ring_id, self.routes.version)
-            .await
-            .map_err(GovernanceError::ProtocolError)?;
+        let ring_payload =
+            read_ring_for_route(&*self.state.bulletin, &req.ring_id, self.routes.version)
+                .await
+                .map_err(GovernanceError::ProtocolError)?;
 
         let statement = RingStateUpdateStatement {
             domain: RING_STATE_UPDATE_DOMAIN.to_string(),

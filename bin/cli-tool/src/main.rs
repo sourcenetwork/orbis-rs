@@ -10,11 +10,11 @@ pub use commands::{
     do_retrieve_pre, do_sign, do_sign_with_passkey, do_store_secret, fund_with_signer,
     get_account_sequence, get_latest_ring, list_bulletin_posts, post_key_derivation,
     prepare_secret, query_node_info, query_pet_ring_state, query_ring_state,
-    read_bulletin_post_with_config, register_bulletin_namespace,
-    register_object_to_chain, remove_node_from_whitelist, schedule_ring_upgrade_by_acp,
-    set_relationship_on_chain, set_ring_pss_interval_by_acp, start_ring_reshare_by_acp,
-    store_prepared_secret, transfer_node_controller, trigger_ring_update, update_node_peer_id,
-    PendingPreRetrieval, PreparedSecret, SignResult,
+    read_bulletin_post_with_config, register_bulletin_namespace, register_object_to_chain,
+    remove_node_from_whitelist, schedule_ring_upgrade_by_acp, set_relationship_on_chain,
+    set_ring_pss_interval_by_acp, start_ring_reshare_by_acp, store_prepared_secret,
+    transfer_node_controller, trigger_ring_update, update_node_peer_id, PendingPreRetrieval,
+    PreparedSecret, SignResult,
 };
 use commands::{reader_did_from_seed, secp256k1_pubkey_to_did};
 use common::blockchain::{orbis::WhitelistTarget, ChainConfig};

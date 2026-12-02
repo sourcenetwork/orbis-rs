@@ -481,7 +481,14 @@ pub trait Bulletin {
         expected_sequence: u64,
         expires_at: u64,
     ) -> Result<Vec<u8>> {
-        let _ = (chain_id, ring_id, ring_pk, update, expected_sequence, expires_at);
+        let _ = (
+            chain_id,
+            ring_id,
+            ring_pk,
+            update,
+            expected_sequence,
+            expires_at,
+        );
         Err(BulletinError::ChainError(
             "ring self-governance is not supported on this backend".into(),
         ))

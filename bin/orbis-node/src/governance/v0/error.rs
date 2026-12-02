@@ -52,7 +52,9 @@ impl GrpcServiceError for GovernanceError {
             GovernanceError::SystemTime(_) => {
                 GrpcErrorClassification::new(Code::Internal, Level::ERROR, false)
             }
-            GovernanceError::Storage(_) | GovernanceError::Signing(_) | GovernanceError::Chain(_) => {
+            GovernanceError::Storage(_)
+            | GovernanceError::Signing(_)
+            | GovernanceError::Chain(_) => {
                 GrpcErrorClassification::new(Code::Internal, Level::ERROR, true)
             }
         }

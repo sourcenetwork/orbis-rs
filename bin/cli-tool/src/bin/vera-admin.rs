@@ -138,8 +138,8 @@ fn write_len_prefixed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
 fn governance_proposal_id(manifest: &GovernanceApprovalManifest) -> Result<String> {
     use sha2::Digest as _;
     let update_bytes = serde_json::to_vec(&manifest.update)?;
-    let deployment_root = hex::decode(&manifest.deployment_root)
-        .context("deployment_root must be hex-encoded")?;
+    let deployment_root =
+        hex::decode(&manifest.deployment_root).context("deployment_root must be hex-encoded")?;
     let mut hasher = sha2::Sha256::new();
     hasher.update(GOVERNANCE_PROPOSAL_ID_DOMAIN);
     write_len_prefixed(&mut hasher, &manifest.deployment_id.to_le_bytes());
@@ -155,7 +155,10 @@ fn governance_proposal_id(manifest: &GovernanceApprovalManifest) -> Result<Strin
 /// the same check `orbis-node`'s manifest loader applies before ever
 /// joining either into a filesystem path.
 fn is_canonical_hex_id(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn governance_install(manifest_path: &Path, governance_base_path: &Path) -> Result<()> {
@@ -172,15 +175,16 @@ fn governance_install(manifest_path: &Path, governance_base_path: &Path) -> Resu
     );
     let proposal_id = governance_proposal_id(&manifest)?;
     let ring_dir = governance_base_path.join(&manifest.ring_id);
-    fs::create_dir_all(&ring_dir)
-        .with_context(|| format!("create {}", ring_dir.display()))?;
+    fs::create_dir_all(&ring_dir).with_context(|| format!("create {}", ring_dir.display()))?;
     let final_path = ring_dir.join(format!("{proposal_id}.json"));
     let tmp_path = ring_dir.join(format!("{proposal_id}.json.tmp"));
     fs::write(&tmp_path, serde_json::to_vec(&manifest)?)
         .with_context(|| format!("write {}", tmp_path.display()))?;
     fs::rename(&tmp_path, &final_path)
         .with_context(|| format!("rename {} to {}", tmp_path.display(), final_path.display()))?;
-    print(json!({"ring_id": manifest.ring_id, "proposal_id": proposal_id, "installed_at": final_path.display().to_string()}))
+    print(
+        json!({"ring_id": manifest.ring_id, "proposal_id": proposal_id, "installed_at": final_path.display().to_string()}),
+    )
 }
 
 fn read_bounded(path: &Path, maximum: u64) -> Result<Zeroizing<Vec<u8>>> {

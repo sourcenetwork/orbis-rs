@@ -633,13 +633,15 @@ impl Bulletin for VeraBulletin {
         if chain_id != self.namespace {
             return Err(error("governance update deployment mismatch"));
         }
-        Ok(common::blockchain::orbis::ring_governance_update_sign_bytes(
-            chain_id,
-            ring_id,
-            ring_pk,
-            update,
-            expected_sequence,
-            expires_at,
-        ))
+        Ok(
+            common::blockchain::orbis::ring_governance_update_sign_bytes(
+                chain_id,
+                ring_id,
+                ring_pk,
+                update,
+                expected_sequence,
+                expires_at,
+            ),
+        )
     }
 }

@@ -43,7 +43,10 @@ pub struct GovernanceApprovalManifest {
 /// keeps a caller-supplied `proposal_id` (this is reached from the publicly
 /// callable `StartRingUpdate` RPC) from escaping `governance_base_path`.
 fn is_canonical_hex_id(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Load this node's approval for one exact `(ring_id, proposal_id)`, if any.

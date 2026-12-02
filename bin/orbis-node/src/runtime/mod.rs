@@ -8,13 +8,13 @@ use crate::app_state::AppState;
 use crate::constants;
 use crate::dkg::v0::coordinator::reporting::spawn_pss_stall_reporter;
 use crate::dkg::v0::coordinator::soft_stall::spawn_dkg_soft_stall_worker;
+use crate::governance::v0::service::GovernanceServiceImpl;
 use crate::helpers::authorized_peers::{spawn_authorized_peer_refresh, RingAuthorizedPeers};
 use crate::helpers::create_routers::create_router_with_all_handlers;
 use crate::helpers::launch::{
     db_path, derive_secret_key_bytes, get_network_key_secret, get_password, network_peer_address,
     registration_from_network, resolve_runtime_base_path, Args, CorsPolicy,
 };
-use crate::governance::v0::service::GovernanceServiceImpl;
 use crate::info::InfoServiceImpl;
 use crate::store_secret::StoreSecretServiceImpl;
 use crate::{dkg, metrics, pre, pss, sign};
@@ -566,11 +566,10 @@ async fn run_server(
                         node.app_state.clone(),
                         protocol_routes,
                     );
-                let governance_service =
-                    GovernanceServiceImpl::<DkgImpl, SignImpl>::with_routes(
-                        node.app_state.clone(),
-                        protocol_routes,
-                    );
+                let governance_service = GovernanceServiceImpl::<DkgImpl, SignImpl>::with_routes(
+                    node.app_state.clone(),
+                    protocol_routes,
+                );
                 grpc_server = grpc_server
                     .add_service(
                         DkgServiceServer::new(dkg_service)
