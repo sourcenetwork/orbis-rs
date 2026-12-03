@@ -23,7 +23,7 @@ pub use commands::{
     set_relationship_on_chain, set_relationship_on_chain_with_config, set_ring_pss_interval_by_acp,
     set_ring_pss_interval_by_acp_with_config, start_ring_reshare_by_acp,
     start_ring_reshare_by_acp_with_config, store_prepared_secret, transfer_node_controller,
-    transfer_node_controller_with_config, update_node_peer_id, update_node_peer_id_with_config,
-    DkgResult, NodeInfoResult, PendingPreRetrieval, PreparedPetTag, PreparedSecret, SignResult,
-    StoreSecretResult,
+    transfer_node_controller_with_config, trigger_ring_update, update_node_peer_id,
+    update_node_peer_id_with_config, DkgResult, NodeInfoResult, PendingPreRetrieval,
+    PreparedPetTag, PreparedSecret, SignResult, StoreSecretResult,
 };

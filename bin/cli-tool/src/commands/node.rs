@@ -567,3 +567,38 @@ pub async fn query_pet_ring_state(endpoint: String, ring_id: String) -> Result<(
         .await
         .map_err(Into::into)
 }
+
+/// Collect a threshold signature for an already-approved ring governance
+/// proposal and submit it on-chain. `manifest_path` is the same file
+/// `vera-admin governance-propose` prints and `governance-approve`
+/// installs; its `ring_id`/`expected_sequence`/`expires_at`/`update` are
+/// the proposal's content -- see `OrbisClient::trigger_ring_update`'s own
+/// doc comment for why sending that content (rather than requiring the
+/// node to already hold it) is safe to expose with no authentication.
+/// Returns the confirmed transaction hash.
+pub async fn trigger_ring_update(
+    endpoint: String,
+    ring_id: String,
+    proposal_id: String,
+    manifest_path: &std::path::Path,
+) -> Result<String> {
+    let bytes = std::fs::read(manifest_path)
+        .with_context(|| format!("read {}", manifest_path.display()))?;
+    let manifest: orbis_sdk::GovernanceApprovalManifest =
+        serde_json::from_slice(&bytes).context("parse governance proposal manifest")?;
+    anyhow::ensure!(
+        manifest.ring_id == ring_id,
+        "manifest ring_id '{}' does not match --ring-id '{ring_id}'",
+        manifest.ring_id
+    );
+    let expected_proposal_id = manifest.proposal_id()?;
+    anyhow::ensure!(
+        expected_proposal_id == proposal_id,
+        "manifest's canonical proposal id '{expected_proposal_id}' does not match --proposal-id '{proposal_id}'"
+    );
+    let client = OrbisClient::connect(endpoint).await.context("connect")?;
+    client
+        .trigger_ring_update(proposal_id, &manifest)
+        .await
+        .map_err(Into::into)
+}

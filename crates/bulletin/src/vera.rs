@@ -35,9 +35,9 @@ use crate::r#trait::{
 pub use vera_client::nodes::{NodeCommand, NodeTarget};
 use vera_client::rings::{encode_ring_report, RingRecord, RingState};
 pub use vera_client::rings::{
-    ReshareTarget, RingCommand, RingConfig, RingParticipantCommand, RingParticipantRequest,
-    RingPublicKeys, RingReshareRequest, RingSettings, RingUpdate, ScheduledUpgrade,
-    ThresholdScheme,
+    ReshareTarget, RingCommand, RingConfig, RingGovernanceUpdateRequest, RingParticipantCommand,
+    RingParticipantRequest, RingPublicKeys, RingReshareRequest, RingSettings, RingUpdate,
+    ScheduledUpgrade, ThresholdScheme,
 };
 pub use vera_client::threshold_objects::ObjectKind;
 

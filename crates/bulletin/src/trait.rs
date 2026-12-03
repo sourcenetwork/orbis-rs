@@ -384,6 +384,23 @@ impl TryFrom<NodeInfo> for Vec<u8> {
     }
 }
 
+/// All fields required to apply a self-governed administrative ring update,
+/// authorized by the ring's own current threshold signature. Bundled the
+/// same way as `BulletinReportSubmission` below: both carry a signature
+/// produced externally (a FROST threshold signature, not this node's own
+/// key) alongside the payload it covers, rather than as loose parameters.
+#[derive(Clone, Debug)]
+pub struct BulletinGovernanceUpdateSubmission {
+    pub ring_id: String,
+    /// The administrative change being authorized, canonically JSON-encoded
+    /// (kept as opaque bytes so this trait stays backend-agnostic).
+    pub update: Vec<u8>,
+    pub expected_sequence: u64,
+    pub expires_at: u64,
+    pub signature_scheme: String,
+    pub signature: Vec<u8>,
+}
+
 /// All fields required to submit a threshold-signed MPC fault report to the chain.
 /// Signature must be raw bytes (hex-decoded by the caller before constructing this).
 #[derive(Clone, Debug)]
@@ -451,4 +468,43 @@ pub trait Bulletin {
         finalized_ring_sha256: Vec<u8>,
         block_number_nonce: u64,
     ) -> Result<Vec<u8>>;
+
+    /// Serialize the canonical sign bytes for a self-governed administrative
+    /// ring update. `update` is the canonically-encoded (JSON) `RingUpdate`
+    /// being authorized. Backends without ring self-governance return an error.
+    fn ring_governance_update_sign_bytes(
+        &self,
+        chain_id: &str,
+        ring_id: &str,
+        ring_pk: &str,
+        update: &[u8],
+        expected_sequence: u64,
+        expires_at: u64,
+    ) -> Result<Vec<u8>> {
+        let _ = (
+            chain_id,
+            ring_id,
+            ring_pk,
+            update,
+            expected_sequence,
+            expires_at,
+        );
+        Err(BulletinError::ChainError(
+            "ring self-governance is not supported on this backend".into(),
+        ))
+    }
+
+    /// Apply an administrative ring update authorized by the ring's own
+    /// current threshold signature, once the ring governs itself. Returns
+    /// the confirmed transaction hash. Backends without ring
+    /// self-governance return an error.
+    async fn apply_governance_update(
+        &self,
+        submission: BulletinGovernanceUpdateSubmission,
+    ) -> Result<String> {
+        let _ = submission;
+        Err(BulletinError::ChainError(
+            "ring self-governance is not supported on this backend".into(),
+        ))
+    }
 }

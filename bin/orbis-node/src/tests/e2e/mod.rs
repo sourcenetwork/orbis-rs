@@ -94,6 +94,8 @@ use test_support::CosmosTestEnvironment as TestEnvironmentImpl;
 #[cfg(feature = "vera")]
 mod policy_generations;
 #[cfg(feature = "vera")]
+mod ring_governance;
+#[cfg(feature = "vera")]
 mod vera_confirmation;
 #[cfg(feature = "vera")]
 mod vera_environment;

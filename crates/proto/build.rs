@@ -5,6 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/orbis/v0/info_service/info_service.proto",
         "proto/orbis/v0/store_secret/store_secret_service.proto",
         "proto/orbis/v0/sign/sign_service.proto",
+        "proto/orbis/v0/governance/governance_service.proto",
     ];
 
     if std::env::var_os("CARGO_FEATURE_UNSAFE_TESTING").is_some() {
