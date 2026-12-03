@@ -256,7 +256,7 @@ mod tests {
         let key = SigningKey::from_bytes((&scalar).into()).expect("small nonzero scalar is valid");
         let compressed: [u8; 33] = key
             .verifying_key()
-            .to_sec1_point(true)
+            .to_encoded_point(true)
             .as_bytes()
             .try_into()
             .unwrap();

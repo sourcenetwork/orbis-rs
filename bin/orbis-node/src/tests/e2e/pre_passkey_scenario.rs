@@ -50,7 +50,7 @@ fn unauthorized_key() -> SigningKey {
 fn did_for(key: &SigningKey) -> String {
     let compressed: [u8; 33] = key
         .verifying_key()
-        .to_sec1_point(true)
+        .to_encoded_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");

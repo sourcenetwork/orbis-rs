@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   upgrade:
-    name: ${{ matrix.crypto == 'jubjub' && 'jubjub fresh deployment' || 'bls12-381 upgrade' }}
+    name: ${{ matrix.crypto }} upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -53,7 +53,7 @@ jobs:
       - name: Configure Docker Hub cache
         uses: ./.github/actions/docker-builder
 
-      - name: Run deployment compatibility gate
+      - name: Run cross-commit upgrade gate
         shell: bash
         working-directory: upgrade-target
         # Pin the network launch revision so every target is checked against
@@ -63,13 +63,7 @@ jobs:
         # chain otherwise cannot verify the target's threshold signatures).
         run: |
           scripts/test-upgrade-unit.sh
-          args=()
-          # Jubjub's Poseidon proof profile requires a fresh deployment. Do not
-          # claim compatibility with the baseline's SHA-based documents.
-          if [[ "${{ matrix.crypto }}" == jubjub ]]; then
-            args+=(--fresh-target-chain)
-          fi
-          scripts/test-upgrade.sh "${args[@]}" \
+          scripts/test-upgrade.sh \
             --from 995382a3b1be3e9c123290399b3162e8a9a9c70c \
             --to HEAD \
             --crypto "${{ matrix.crypto }}" \

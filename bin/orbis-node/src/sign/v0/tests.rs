@@ -1532,7 +1532,7 @@ async fn test_sign_policy_fails_forged_webauthn_assertion() {
         .expect("small nonzero scalar is a valid P-256 key");
     let claimed_compressed_pubkey: [u8; 33] = claimed_key
         .verifying_key()
-        .to_sec1_point(true)
+        .to_encoded_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");

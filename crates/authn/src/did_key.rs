@@ -117,7 +117,7 @@ fn p256_roundtrip_encodes_and_decodes() {
         let signing_key = p256::ecdsa::SigningKey::from_bytes((&scalar).into())
             .expect("small nonzero scalar is a valid P-256 key");
         let verifying_key = p256::ecdsa::VerifyingKey::from(&signing_key);
-        let encoded_point = verifying_key.to_sec1_point(true);
+        let encoded_point = verifying_key.to_encoded_point(true);
         let compressed: [u8; 33] = encoded_point
             .as_bytes()
             .try_into()

@@ -11,7 +11,7 @@ readme = "README.md"
 orbis-integration-core.workspace = true
 authn = { path = "../../authn" }
 webauthn-rs-core = "0.5"
-p256.workspace = true
+p256 = { version = "0.13", features = ["ecdsa"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
