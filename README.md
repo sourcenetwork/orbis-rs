@@ -451,7 +451,7 @@ the target chain with `--to-vera-go-ref <git-ref>`.
 The **Upgrade Compatibility** workflow uses a pinned launch baseline and the
 PR head (or manually selected target). BLS12-381 exercises the existing upgrade
 path. Jubjub explicitly uses `--fresh-target-chain`: its Poseidon opening/tag
-proof profile and canonical scalar PET targets are incompatible with the
+proof profile and PET owner fingerprints are incompatible with the
 baseline's SHA-based documents. The job exercises target DKG, PRE, signing and
 resharing; it does not claim old-document or chain-state continuity. Both
 revisions must support the selected curve.

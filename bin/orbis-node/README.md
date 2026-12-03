@@ -387,6 +387,14 @@ transcripts. All participants must run the same fresh proof suite; native docume
 fields and IDs are unchanged. Native AES-GCM AAD, reader authentication, signatures
 and distributed PET proof hashes retain their existing hashes. BLS12-381 is unchanged.
 
+For Jubjub PET, hash the ASCII domain `orbis-jubjub-pet-fingerprint-v2` followed
+by the exact owner ID bytes with the Orbis Poseidon byte digest. RPC target IDs
+use their UTF-8 bytes. Interpret the digest as a little-endian integer, reduce
+modulo the Jubjub subgroup order, reject zero, and multiply the standard subgroup
+generator by that scalar. All identifiers follow this rule. Existing Jubjub
+ownership tags require reprovisioning. See the
+[interoperability vectors](../../crates/crypto/src/jubjub/tests/pet_tests.rs).
+
 PRE always verifies the document's opening proof and, when present, tag proof.
 For a PET ring, a request without an audit target may omit PET only when the actor
 has `read_all` on the same exact document, in addition to its ordinary document

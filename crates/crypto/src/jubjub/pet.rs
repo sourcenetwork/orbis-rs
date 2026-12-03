@@ -6,9 +6,8 @@ use crate::{
         PubShare, TagKnowledgeProof,
     },
 };
-use blake2::Blake2b512;
+use blake2::{Blake2b512, Digest};
 use rand_core::OsRng;
-use sha2::{Digest, Sha512};
 use std::collections::HashSet;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -17,7 +16,7 @@ const NAME: &str = "pet/jubjub";
 /// Domain separator for the PET owner-fingerprint hash-to-scalar. Distinct from
 /// `DERIVATION_DOMAIN` (capability derivation) in `jubjub::pre` so the two
 /// hash-to-scalar uses can never collide on the same input bytes.
-const FINGERPRINT_DOMAIN: &[u8] = b"orbis-jubjub-pet-fingerprint-v1";
+const FINGERPRINT_DOMAIN: &[u8] = b"orbis-jubjub-pet-fingerprint-v2";
 /// Domain separator for the tag-knowledge proof's Fiat-Shamir challenge.
 const TAG_KNOWLEDGE_PROOF_DOMAIN: &[u8] = b"orbis-tag-knowledge-poseidon-v2";
 /// Domain separator for the per-share PET-check DLEQ proof's Fiat-Shamir
@@ -48,19 +47,11 @@ impl Pet for PetNode {
     }
 
     fn owner_fingerprint(owner_id: &[u8]) -> Result<Self::PublicKey> {
-        if let Some(encoded) = owner_id.strip_prefix(b"scalar:") {
-            let mut scalar = [0; 32];
-            if encoded.iter().any(u8::is_ascii_uppercase) {
-                return Err(CryptoError::ParseError("noncanonical scalar target".into()));
-            }
-            hex::decode_to_slice(encoded, &mut scalar)
-                .map_err(|e| CryptoError::ParseError(e.to_string()))?;
-            return super::scalar_target::fingerprint(&scalar);
+        let transcript = [FINGERPRINT_DOMAIN, owner_id].concat();
+        let scalar = Fr::from_le_bytes_mod_order(&super::poseidon::digest(&transcript));
+        if scalar == Fr::zero() {
+            return Err(CryptoError::ParseError("identity owner fingerprint".into()));
         }
-        let mut hasher = Sha512::new();
-        hasher.update(FINGERPRINT_DOMAIN);
-        hasher.update(owner_id);
-        let scalar = Fr::from_le_bytes_mod_order(&hasher.finalize());
         Ok(Element::generator() * scalar)
     }
 
