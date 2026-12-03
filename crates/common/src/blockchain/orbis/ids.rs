@@ -98,6 +98,53 @@ pub fn ring_reshare_sign_state_hash(state: &RingReshareSignState) -> [u8; 32] {
     Sha256::digest(canonical.encode_to_vec()).into()
 }
 
+pub const RING_GOVERNANCE_UPDATE_SIGN_DOC_DOMAIN: &str = "orbis-ring-governance-update-v1";
+
+/// Canonical sign document for a self-governed administrative ring update.
+/// Wire tags match Vera's own `GovernanceUpdateSignDoc` exactly -- both sides
+/// must stay in lockstep, same as `RingReshareFinalizeSignDoc` already does
+/// for reshare finalization.
+#[derive(Clone, Message)]
+pub struct RingGovernanceUpdateSignDoc {
+    #[prost(string, tag = "1")]
+    pub domain: String,
+    #[prost(string, tag = "2")]
+    pub chain_id: String,
+    #[prost(string, tag = "3")]
+    pub ring_id: String,
+    #[prost(string, tag = "4")]
+    pub ring_pk: String,
+    #[prost(uint64, tag = "5")]
+    pub expected_sequence: u64,
+    #[prost(uint64, tag = "6")]
+    pub expires_at: u64,
+    #[prost(bytes = "vec", tag = "7")]
+    pub update_sha256: Vec<u8>,
+}
+
+/// Build Vera-compatible sign bytes for a self-governed administrative ring
+/// update. `update` is the canonically-encoded (JSON) `RingUpdate` being
+/// authorized -- its SHA-256 binds the exact change into the signed bytes.
+pub fn ring_governance_update_sign_bytes(
+    chain_id: &str,
+    ring_id: &str,
+    ring_pk: &str,
+    update: &[u8],
+    expected_sequence: u64,
+    expires_at: u64,
+) -> Vec<u8> {
+    RingGovernanceUpdateSignDoc {
+        domain: RING_GOVERNANCE_UPDATE_SIGN_DOC_DOMAIN.to_string(),
+        chain_id: chain_id.to_string(),
+        ring_id: ring_id.to_string(),
+        ring_pk: ring_pk.to_string(),
+        expected_sequence,
+        expires_at,
+        update_sha256: Sha256::digest(update).to_vec(),
+    }
+    .encode_to_vec()
+}
+
 /// The encrypted document, as far as the object‑id derivation is concerned: the
 /// three byte fields of the crypto `Secret`.
 ///

@@ -108,6 +108,85 @@ impl VeraTestEnvironment {
     fn policy_bytes(policy: &PolicyId) -> B256 {
         B256::from_slice(&hex::decode(&policy.0).expect("policy id is hex-encoded"))
     }
+
+    /// Host directory bind-mounted as node `index`'s `/data` -- the same
+    /// directory `--runtime-base-path` resolves to inside the container, so
+    /// `.join("governance")` is exactly `governance::v0::manifest`'s
+    /// `governance_base_path`. A live bind mount: a file written here from
+    /// the test process is visible to the running node immediately, no
+    /// restart or `docker cp` needed.
+    pub fn governance_base_path(&self, index: usize) -> std::path::PathBuf {
+        self.network.node_directory(index).join("governance")
+    }
+
+    /// The ring's current on-chain sequence -- the next ACP- or
+    /// threshold-signature-authorized update's `expected_sequence`.
+    pub async fn ring_sequence(&self, ring: &RingId) -> u64 {
+        self.client
+            .read_threshold_ring(&ring.0, 1, &self.trusted)
+            .await
+            .expect("read native ring sequence")
+            .record
+            .expect("ring must exist to read its sequence")
+            .sequence
+    }
+
+    /// `(self_governed, pss_interval)`, read straight from the chain's own
+    /// `RingSettings` -- neither is on the backend-neutral `RingView`
+    /// (Cosmos has no concept of either).
+    pub async fn ring_settings(&self, ring: &RingId) -> (bool, u64) {
+        let settings = self
+            .client
+            .read_threshold_ring(&ring.0, 1, &self.trusted)
+            .await
+            .expect("read native ring settings")
+            .record
+            .expect("ring must exist to read its settings")
+            .current_settings();
+        (settings.self_governed, settings.pss_interval)
+    }
+
+    /// One-time ACP-authorized handover into self-governance
+    /// (`RingUpdate::EnableSelfGovernance`) -- after this, every further
+    /// administrative update to `ring` needs the ring's own threshold
+    /// signature instead of ACP (`apply_ring_governance_update`); ACP can
+    /// never apply another update to this ring again.
+    pub async fn enable_self_governance(&self, ring: &RingId) {
+        let record = self
+            .client
+            .read_threshold_ring(&ring.0, 1, &self.trusted)
+            .await
+            .expect("read native ring before handover")
+            .record
+            .expect("ring must exist before handover");
+        let now = unix_now();
+        let token = create_scoped_bearer_token(
+            &self.controller,
+            self.worker.did(),
+            DEPLOYMENT,
+            now,
+            now + 300,
+            DelegationScope::ManageRings,
+        )
+        .expect("create native handover delegation");
+        submit(
+            &self.client,
+            &self.worker,
+            &self.trusted,
+            encode_ring_command(
+                &RingCommand::Update {
+                    ring_id: ring.0.clone(),
+                    expected_sequence: record.sequence,
+                    update: RingUpdate::EnableSelfGovernance,
+                },
+                &token,
+            )
+            .expect("encode native self-governance handover"),
+            "enable native ring self-governance",
+            self.network.cluster(),
+        )
+        .await;
+    }
 }
 
 impl DefraTestDriver for VeraTestEnvironment {

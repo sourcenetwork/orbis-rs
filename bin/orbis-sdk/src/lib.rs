@@ -30,6 +30,7 @@ mod dkg;
 mod error;
 #[cfg(any(feature = "webauthn", feature = "email"))]
 mod evidence;
+mod governance;
 mod identity;
 mod jwt;
 mod pre;
@@ -52,6 +53,7 @@ pub use dkg::DkgResult;
 pub use error::{Result, SdkError};
 #[cfg(any(feature = "webauthn", feature = "email"))]
 pub use evidence::{ChallengeEvidence, WireEvidence};
+pub use governance::{GovernanceApprovalManifest, GOVERNANCE_MANIFEST_SCHEMA_VERSION};
 #[cfg(feature = "email")]
 pub use identity::email_issuer_did;
 pub use identity::{

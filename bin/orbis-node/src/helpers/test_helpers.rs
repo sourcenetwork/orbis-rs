@@ -208,6 +208,7 @@ async fn create_test_app_state_with_bulletin_inner(
         None,
         None,
         None,
+        std::env::temp_dir().join(format!("orbis-test-governance-{db_name}")),
     )
 }
 

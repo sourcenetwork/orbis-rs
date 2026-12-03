@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package orbis.v0.governance;
+
+service GovernanceService {
+  // Collect a threshold signature for an already-approved ring governance
+  // proposal and submit it on-chain, synchronously. Deliberately
+  // lightweight: the caller supplies the proposal's full content below, so
+  // any node -- including one that is not itself a ring member and holds
+  // no approval manifest -- can coordinate the ceremony. That's safe
+  // because coordinating is not approving: every actual signer, this node
+  // included if it's also a ring member, independently checks the content
+  // against its own local manifest before contributing a share. This call
+  // cannot install approval files or choose filesystem paths. A failed
+  // attempt (e.g. a transient network issue) is simply retried by calling
+  // this again; a successful one that's retried anyway is harmless, since
+  // the chain's own sequence check rejects a stale resubmission.
+  rpc StartRingUpdate(StartRingUpdateRequest) returns (StartRingUpdateResponse);
+}
+
+message StartRingUpdateRequest {
+  string ring_id = 1;
+  string proposal_id = 2;
+  // The ring sequence this proposal was computed against, matching every
+  // signer's own local manifest.
+  uint64 expected_sequence = 3;
+  // Unix seconds after which the proposal is no longer valid.
+  uint64 expires_at = 4;
+  // The administrative change being authorized, canonically JSON-encoded
+  // (the same `RingUpdate` shape every local approval manifest carries).
+  bytes update = 5;
+}
+
+message StartRingUpdateResponse {
+  // The confirmed on-chain transaction hash.
+  string tx_hash = 1;
+}

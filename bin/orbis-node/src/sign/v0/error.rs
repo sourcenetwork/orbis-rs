@@ -75,6 +75,13 @@ pub enum SignError {
     #[error("Ring reshare in progress, try again shortly")]
     ReshareInProgress,
 
+    /// This node has no local governance-approval manifest for the exact
+    /// proposal being signed (or has one that doesn't match the statement
+    /// byte-for-byte). An abstention, not misconduct: the operator may not
+    /// have reviewed this proposal yet, or declined to approve it.
+    #[error("No matching local governance approval for this proposal")]
+    GovernanceApprovalMissing,
+
     /// Generic Sign error
     #[error("Sign error: {0}")]
     Generic(String),
@@ -124,6 +131,9 @@ impl GrpcServiceError for SignError {
             }
             SignError::ReshareInProgress => {
                 GrpcErrorClassification::new(Code::Unavailable, Level::TRACE, true)
+            }
+            SignError::GovernanceApprovalMissing => {
+                GrpcErrorClassification::new(Code::FailedPrecondition, Level::TRACE, true)
             }
             SignError::InsufficientShares { .. } => {
                 GrpcErrorClassification::new(Code::FailedPrecondition, Level::WARN, true)
@@ -277,6 +287,12 @@ mod tests {
             (
                 SignError::ReshareInProgress,
                 Code::Unavailable,
+                Level::TRACE,
+                true,
+            ),
+            (
+                SignError::GovernanceApprovalMissing,
+                Code::FailedPrecondition,
                 Level::TRACE,
                 true,
             ),

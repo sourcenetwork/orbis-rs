@@ -13,9 +13,10 @@ use vera_client::nodes::{
     encode_node_request, sign_node_request, NodeCommand, NodeRead, NodeRequest,
 };
 use vera_client::rings::{
-    encode_ring_command, encode_ring_participant_request, encode_ring_reshare,
-    sign_ring_participant_request, RingCommand, RingParticipantCommand, RingParticipantRequest,
-    RingRead, RingRecord, RingReshareRequest, RingState, ThresholdScheme,
+    encode_ring_command, encode_ring_governance_update, encode_ring_participant_request,
+    encode_ring_reshare, sign_ring_participant_request, RingCommand, RingGovernanceUpdateRequest,
+    RingParticipantCommand, RingParticipantRequest, RingRead, RingRecord, RingReshareRequest,
+    RingState, RingUpdate, ThresholdScheme,
 };
 use vera_client::{
     ClientError, ExecutionReceipt, NativeWorker, Secp256k1SigningKey as SigningKey,
@@ -180,6 +181,53 @@ impl VeraClient {
             scheme,
             signature: hex::encode(signature),
         })?)
+    }
+
+    /// Verify authorization against the selected ring state before journaling it.
+    /// `record.sequence` is used as the expected sequence, matching
+    /// `prepare_ring_reshare`'s treatment of `expected_sequence` -- the caller
+    /// must have read `record` fresh enough that this is still the sequence
+    /// the signature was actually produced against.
+    pub fn prepare_ring_governance_update(
+        &mut self,
+        record: &RingRecord,
+        update: RingUpdate,
+        expires_at: u64,
+        scheme: ThresholdScheme,
+        signature: &[u8],
+    ) -> Result<B256, ClientError> {
+        if record.deployment_root != self.deployment_root {
+            return Err(ClientError::Signing(
+                "governance update deployment mismatch".into(),
+            ));
+        }
+        let message = record
+            .governance_update_signing_bytes(
+                self.worker.deployment_id(),
+                &update,
+                record.sequence,
+                expires_at,
+            )
+            .map_err(|e| ClientError::Signing(e.to_string()))?;
+        let RingState::Active { keys } = &record.state else {
+            return Err(ClientError::Signing("ring is not active".into()));
+        };
+        let public_key =
+            hex::decode(&keys.public_key).map_err(|e| ClientError::Signing(e.to_string()))?;
+        vera_crypto::threshold::verify(scheme, &public_key, &message, signature)
+            .map_err(|e| ClientError::Signing(e.to_string()))?;
+        self.prepare_call(encode_ring_governance_update(
+            &RingGovernanceUpdateRequest {
+                deployment_root: self.deployment_root,
+                deployment_id: self.worker.deployment_id(),
+                ring_id: record.id.clone(),
+                expected_sequence: record.sequence,
+                expires_at,
+                update,
+                scheme,
+                signature: hex::encode(signature),
+            },
+        )?)
     }
 
     pub async fn read_ring(
