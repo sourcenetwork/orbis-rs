@@ -129,11 +129,10 @@ pub async fn run() {
         .await
         .unwrap();
     confirmed(&network.client, granted.transaction_hash, &network.trusted).await;
-    let relationship = vera_acp::Relationship::with_entity(
-        "ring_policy",
-        &network.policy,
+    let relationship = acp::domain::Relationship::new(
+        acp::domain::Object::new("ring_policy", network.policy.as_str()),
         "creator",
-        actor.parse().unwrap(),
+        acp::domain::Subject::Actor(acp::domain::Actor::new(actor.parse().unwrap())),
     );
     super::policy_generations::assert_relationship(
         &network.client,
@@ -273,16 +272,21 @@ impl GatewayNetwork {
             infos.push(nodes[index].ready(&addresses[index], &logs[index]).await);
         }
         let worker = BlsSigner::new(7u64.into(), deployment).unwrap();
+        let definition = super::policy_generations::definition(true, true);
+        let nonce = vera_client::random_policy_nonce();
+        let policy = vera_client::predict_policy_id(
+            &definition,
+            &vera_client::PolicyMarshalingType::ShortYaml,
+            &nonce,
+            worker.did(),
+        )
+        .unwrap();
         let created = client
-            .native_create_policy(
-                &worker,
-                super::policy_generations::definition(true, true).as_bytes(),
-                1,
-            )
+            .native_create_policy(&worker, definition.as_bytes(), 1, nonce)
             .await
             .unwrap();
         confirmed(&client, created.transaction_hash, &trusted).await;
-        let policy = client.get_policy_ids().await.unwrap().pop().unwrap();
+        assert!(client.get_policy_ids().await.unwrap().contains(&policy));
         let policy_bytes = B256::from_slice(&hex::decode(&policy).unwrap());
         let registered = client
             .native_register_object(&worker, policy_bytes, &policy, "ring_policy")

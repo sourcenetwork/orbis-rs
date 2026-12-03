@@ -1,5 +1,4 @@
 //! Canonical scalar PET targets supplied by an application.
-//! The application supplies the canonical scalar.
 use super::common::{Element, Fr};
 use crate::{
     error::{CryptoError, Result},

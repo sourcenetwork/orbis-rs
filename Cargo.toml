@@ -7,6 +7,7 @@ members = [
     "crates/crypto",
     "crates/local-storage",
     "bin/cli-tool",
+    "bin/orbis-sdk",
     "bin/orbis-bench",
     "crates/authn",
     "crates/authz",
@@ -16,6 +17,13 @@ members = [
     "crates/pre-share",
     "crates/test-support",
     "crates/jubjub-wasm",
+    "crates/integrations/core",
+    "crates/integrations/webauthn",
+    "crates/integrations/email",
+    "bin/example-integrations/passkey-sign",
+    "bin/example-integrations/yubikey-sign",
+    "bin/example-integrations/email-decrypt",
+    "bin/example-integrations/dev",
 ]
 
 [workspace.lints.clippy]
@@ -37,14 +45,19 @@ authors = ["Orbis Contributors"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-vera-acp = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a9ce2e431d6f43786f94946dfc5c8a3405a9a8f6" }
+orbis-integration-core = { path = "crates/integrations/core" }
+orbis-webauthn = { path = "crates/integrations/webauthn" }
+orbis-email = { path = "crates/integrations/email" }
+orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
+
+acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -80,6 +93,9 @@ base64 = "0.22"
 project-root = "0.2.2"
 bincode = "1.3"
 rmp-serde = "1"
+# `dns-hickory` makes `MessageAuthenticator::new_system_conf()` read the OS's own DNS config;
+# swapping to `dns-doh` silently redefines that *same-named* constructor to hardcode Cloudflare instead.
+mail-auth = { version = "0.16", default-features = false, features = ["rust-crypto", "dns-hickory"] }
 
 # Metrics
 prometheus = { version = "0.13", default-features = false, features = ["process"] }
