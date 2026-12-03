@@ -16,7 +16,7 @@ orbis-integration-core.workspace = true
 orbis-webauthn.workspace = true
 orbis-email.workspace = true
 mail-auth.workspace = true
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256.workspace = true
 authz = { path = "../../crates/authz", default-features = false }
 bulletin = { path = "../../crates/bulletin", default-features = false }
 pre-share = { path = "../../crates/pre-share", default-features = false }

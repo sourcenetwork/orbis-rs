@@ -279,7 +279,7 @@ pub async fn do_retrieve_pre(pending_json: String) -> Result<Vec<u8>> {
 fn passkey_issuer_did(signing_key: &p256::ecdsa::SigningKey) -> String {
     let compressed_pubkey: [u8; 33] = signing_key
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");
