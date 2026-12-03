@@ -265,7 +265,11 @@ async fn test_ring_self_governance_threshold_signed_update() {
         expires_at: unix_now() + 300,
         update: update.clone(),
     };
-    let approved_paths: Vec<PathBuf> = (0..3)
+    // Approved by exactly 2 of 3 (the threshold), not all 3 -- proves the
+    // update succeeds with precisely enough approvals, not only with
+    // unanimity. Node 0 is deliberately left without this manifest.
+    let approved_paths: Vec<PathBuf> = [1usize, 2]
+        .into_iter()
         .map(|index| write_manifest(&environment, index, &approved_manifest))
         .collect();
     let approved_path = approved_paths[0].clone();

@@ -132,10 +132,20 @@ fn governance_install(manifest_path: &Path, governance_base_path: &Path) -> Resu
     let ring_dir = governance_base_path.join(&manifest.ring_id);
     fs::create_dir_all(&ring_dir).with_context(|| format!("create {}", ring_dir.display()))?;
     let final_path = ring_dir.join(format!("{proposal_id}.json"));
-    let tmp_path = ring_dir.join(format!("{proposal_id}.json.tmp"));
+    // Unique per invocation, not just per proposal: two concurrent installs
+    // of the same manifest (a retried script, two operators at once) must
+    // never write to the same temp path, where one's partial write could
+    // interleave with the other's before either renames it into place.
+    let tmp_path = ring_dir.join(format!("{proposal_id}.json.{}.tmp", rand::random::<u64>()));
     fs::write(&tmp_path, serde_json::to_vec(&manifest)?)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+        })
         .with_context(|| format!("write {}", tmp_path.display()))?;
     fs::rename(&tmp_path, &final_path)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+        })
         .with_context(|| format!("rename {} to {}", tmp_path.display(), final_path.display()))?;
     print(
         json!({"ring_id": manifest.ring_id, "proposal_id": proposal_id, "installed_at": final_path.display().to_string()}),

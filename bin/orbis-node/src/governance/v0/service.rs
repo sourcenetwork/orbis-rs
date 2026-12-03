@@ -5,9 +5,8 @@
 //!
 //! Deliberately lightweight: the caller supplies the proposal's full
 //! content (`update`/`expected_sequence`/`expires_at` -- the same content
-//! every real signer's own local manifest holds), so *any* node can
-//! coordinate the ceremony, including one that is not itself a ring member
-//! and holds no manifest at all. That's safe because coordinating is not
+//! every real signer's own local manifest holds), so coordinating never
+//! requires a manifest of its own. That's safe because coordinating is not
 //! approving: every actual signer -- this node included, if it also
 //! happens to be a ring member -- independently loads its own manifest and
 //! checks it before contributing a share (see
@@ -17,6 +16,15 @@
 //! own local contribution). An unauthorized or malicious caller supplying
 //! bogus content just fails to collect a valid signature; it cannot forge
 //! or install an approval.
+//!
+//! The coordinator itself currently still needs to be a ring member in
+//! practice: it resolves the ring's public polynomial (needed to verify
+//! each peer's signature share as it arrives, and to derive the key FROST
+//! binds into its signature) from its own locally-cached DKG bundle, which
+//! only a current or former member has. A genuinely non-member node
+//! (a pure relay) will fail here before ever reaching the signing
+//! protocol. Fetching the polynomial from a ring member on demand instead
+//! is tracked separately, not done in this change.
 //!
 //! No dedup, no persisted status: a failed attempt (e.g. a transient
 //! network hiccup) is simply retried by calling this again, and a

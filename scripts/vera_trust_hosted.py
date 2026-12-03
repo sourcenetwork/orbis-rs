@@ -15,10 +15,10 @@ import tarfile
 import tempfile
 import time
 
-VERA = 'a84c76c7ee07cd4028a083d9c185c2d395d7c3e5'
+VERA = '10b4d9aa905299aa18f420d4fce7ed2b220d8e19'
 VERA_VERIFIER = '9de4ac3391caf3b7ac85e317177daa9b9ced8a5a'
 VERIFIER_HEADER_SHA256 = '23a08dade8e2408d567df5bbf4c894689a51e3f24f478809cff5c3a3b9502b15'
-VERA_SDK = 'a84c76c7ee07cd4028a083d9c185c2d395d7c3e5'
+VERA_SDK = '10b4d9aa905299aa18f420d4fce7ed2b220d8e19'
 DEFRA = '2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606'
 SELECTOR = 'tests::e2e::vera_lifecycle::vera_trust_gateway_ring_dkg'
 MARKER = 'native Trust phase=ring-dkg rings=2 replicas=4 paired_keys=true production_kdf=true'

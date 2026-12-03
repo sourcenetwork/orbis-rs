@@ -591,6 +591,11 @@ pub async fn trigger_ring_update(
         "manifest ring_id '{}' does not match --ring-id '{ring_id}'",
         manifest.ring_id
     );
+    let expected_proposal_id = manifest.proposal_id()?;
+    anyhow::ensure!(
+        expected_proposal_id == proposal_id,
+        "manifest's canonical proposal id '{expected_proposal_id}' does not match --proposal-id '{proposal_id}'"
+    );
     let client = OrbisClient::connect(endpoint).await.context("connect")?;
     client
         .trigger_ring_update(proposal_id, &manifest)
