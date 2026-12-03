@@ -6,21 +6,6 @@
 //! different mechanism: Defra dialing Orbis per request, rather than
 //! reusing one minted token).
 //!
-//! `#[ignore]`d: the JWT-verification code this exercises exists only on
-//! defradb.rs's unmerged `jesse/bls-authn-addition` branch, not on the
-//! `defra` Docker image's default `main` build
-//! (`docker/Dockerfile.defra-integration`'s `DEFRA_REF` build arg). Run
-//! manually with that branch built in:
-//!
-//! ```sh
-//! DEFRA_REF=jesse/bls-authn-addition cargo nextest run -p orbis-node --features vera,bls12-381,integration-test --run-ignored ignored-only test_defra_verifies_orbis_minted_jwt
-//! ```
-//!
-//! Remove `#[ignore]` once that branch merges to defradb.rs's `main` (the
-//! image's own default ref), and add this test to
-//! `scripts/check-e2e-inventory.sh`'s backend-neutral list if it also stops
-//! being bls12-381-only by then.
-//!
 //! Mints the "defra owner" identity (used only to provision ACP
 //! policy/schema/documents — not the thing under test) with the same
 //! `defra-identity`/`defra-crypto` dev-dependencies `defra_peers.rs`/
