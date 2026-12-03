@@ -33,7 +33,6 @@ use super::{pre_scenario, TestEnvironmentImpl};
 use crate::governance::v0::manifest::{
     GovernanceApprovalManifest, GOVERNANCE_MANIFEST_SCHEMA_VERSION,
 };
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use test_support::fixture::{
@@ -80,8 +79,16 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn proposal_id(label: &str) -> String {
-    hex::encode(Sha256::digest(label.as_bytes()))
+/// `crate::governance::v0::manifest::GovernanceApprovalManifest` (what a
+/// node reads off disk) and `orbis_sdk::GovernanceApprovalManifest` (which
+/// knows how to compute the real canonical proposal id) are separate types
+/// with the same shape -- this round-trips through JSON to get from one to
+/// the other, rather than duplicating the hash computation here. Using
+/// anything other than the real canonical id would now be caught by
+/// `cli_tool::trigger_ring_update`'s own cross-check against the manifest.
+fn to_sdk_manifest(manifest: &GovernanceApprovalManifest) -> orbis_sdk::GovernanceApprovalManifest {
+    serde_json::from_value(serde_json::to_value(manifest).expect("serialize manifest"))
+        .expect("GovernanceApprovalManifest shapes match across crates")
 }
 
 /// Writes `manifest` for node `node_index` at the exact path
@@ -108,14 +115,13 @@ fn write_manifest(
     path
 }
 
-/// Tests build each manifest's proposal id from the manifest's own content
-/// (sequence + expiry), so a distinct phase can never accidentally collide
-/// with another's installed file.
+/// The manifest's own canonical proposal id -- the same one
+/// `vera-admin governance-propose` would print and
+/// `cli_tool::trigger_ring_update` now requires `--proposal-id` to match.
 fn proposal_id_from_manifest(manifest: &GovernanceApprovalManifest) -> String {
-    proposal_id(&format!(
-        "ring-governance-test:{}:{}",
-        manifest.expected_sequence, manifest.expires_at
-    ))
+    to_sdk_manifest(manifest)
+        .proposal_id()
+        .expect("compute canonical governance proposal id")
 }
 
 #[tokio::test]

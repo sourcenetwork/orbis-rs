@@ -51,13 +51,13 @@ orbis-email = { path = "crates/integrations/email" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "10b4d9aa905299aa18f420d4fce7ed2b220d8e19" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
