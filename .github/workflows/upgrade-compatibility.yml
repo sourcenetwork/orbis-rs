@@ -64,7 +64,7 @@ jobs:
         run: |
           scripts/test-upgrade-unit.sh
           scripts/test-upgrade.sh \
-            --from 995382a3b1be3e9c123290399b3162e8a9a9c70c \
+            --from 677694a6454de3c211aae0789a9bf76c95956923 \
             --to HEAD \
             --crypto "${{ matrix.crypto }}" \
             --output "upgrade-results/${{ matrix.crypto }}"
