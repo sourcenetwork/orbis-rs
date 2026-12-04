@@ -395,6 +395,11 @@ mod tests {
     use super::*;
     use commonware_math::algebra::CryptoGroup;
 
+    pub(super) fn threshold_public_key(seed: u8) -> String {
+        let secret = blst::min_pk::SecretKey::key_gen(&[seed; 32], &[]).unwrap();
+        hex::encode(secret.sk_to_pk().to_bytes())
+    }
+
     #[test]
     fn native_objects_preserve_current_consumer_ids_and_payloads() {
         let document = EncryptedDocument {
@@ -658,7 +663,7 @@ mod tests {
             sequence: 2,
             state: RingState::Pending {
                 keys: Some(RingPublicKeys {
-                    public_key: "aabb".into(),
+                    public_key: threshold_public_key(1),
                     pet_public_key: None,
                 }),
                 confirmations: vec![node.clone()],
@@ -685,7 +690,7 @@ mod tests {
         assert!(payload.new_threshold.is_none());
         record.state = RingState::Active {
             keys: RingPublicKeys {
-                public_key: "aabb".into(),
+                public_key: threshold_public_key(1),
                 pet_public_key: None,
             },
         };
@@ -693,7 +698,7 @@ mod tests {
             RingPayload::try_from(ring_post(record.clone()).unwrap())
                 .unwrap()
                 .ring_pk,
-            "aabb"
+            threshold_public_key(1)
         );
         let mut settings = record.current_settings();
         settings.pss_interval = 100000;
@@ -765,11 +770,11 @@ mod tests {
         ));
         record.state = RingState::Conflict {
             first_keys: RingPublicKeys {
-                public_key: "aabb".into(),
+                public_key: threshold_public_key(1),
                 pet_public_key: None,
             },
             conflicting_keys: RingPublicKeys {
-                public_key: "ccdd".into(),
+                public_key: threshold_public_key(2),
                 pet_public_key: None,
             },
             by: record.config.peer_node_keys[0].clone(),
