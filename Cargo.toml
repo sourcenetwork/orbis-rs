@@ -24,6 +24,7 @@ members = [
     "bin/example-integrations/yubikey-sign",
     "bin/example-integrations/email-decrypt",
     "bin/example-integrations/dev",
+    "bin/example-integrations/defra-orbis-jwt",
 ]
 
 [workspace.lints.clippy]
@@ -51,13 +52,13 @@ orbis-email = { path = "crates/integrations/email" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8c903c6c20f031bbd0843d5657a3172923a33293" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -83,6 +84,7 @@ tendermint-rpc = { version = "0.40" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 bip32 = { version = "0.5", features = ["mnemonic", "bip39"] }
 k256 = { version = "0.14", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
 prost = "0.14.1"
 tonic = "0.14.2"
 tonic-prost = "0.14"

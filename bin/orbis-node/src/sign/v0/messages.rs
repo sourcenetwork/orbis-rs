@@ -6,11 +6,15 @@
 use crate::reporting::v0::types::{RelayRequestStatement, ReportSigningContext};
 use authz::request::ValidWindow;
 use bulletin::r#trait::KeyDerivation;
-use common::blockchain::orbis::RING_RESHARE_FINALIZE_SIGN_DOC_DOMAIN;
+use common::blockchain::orbis::{
+    RING_GOVERNANCE_UPDATE_SIGN_DOC_DOMAIN, RING_RESHARE_FINALIZE_SIGN_DOC_DOMAIN,
+};
 use serde::{Deserialize, Serialize};
 
 /// Domain separator for signed ring reshare bulletin updates.
 pub const RING_RESHARE_UPDATE_DOMAIN: &str = RING_RESHARE_FINALIZE_SIGN_DOC_DOMAIN;
+/// Domain separator for signed self-governed administrative ring updates.
+pub const RING_STATE_UPDATE_DOMAIN: &str = RING_GOVERNANCE_UPDATE_SIGN_DOC_DOMAIN;
 /// Domain separator for discarded post-refresh diagnostic signatures.
 pub const REFRESH_HEALTH_CHECK_DOMAIN: &str = "orbis-pss-refresh-healthcheck-v1";
 
@@ -83,6 +87,42 @@ pub struct RingReshareUpdateContext {
     pub statement: RingReshareUpdateStatement,
 }
 
+/// Canonical message signed by a ring's own current committee to authorize
+/// one administrative update, once the ring governs itself. Unlike
+/// [`RingReshareUpdateStatement`], this binds the *current* committee (ring
+/// membership is not changing) and an operator-approved proposal rather than
+/// an automatically-announced transition.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RingStateUpdateStatement {
+    /// Domain separator, must equal [`RING_STATE_UPDATE_DOMAIN`].
+    pub domain: String,
+    /// Vera chain ID that will verify the signature.
+    pub chain_id: String,
+    /// Hex-encoded ring public key.
+    pub ring_pk: String,
+    /// Ring ID of the ring being updated.
+    pub ring_id: String,
+    /// Ring sequence this update was computed against (replay/staleness
+    /// protection) -- named to match `RingPayload::block_number_nonce`,
+    /// which carries the ring's sequence on the native backend.
+    pub block_number_nonce: u64,
+    /// Unix seconds after which this statement is no longer valid.
+    pub expires_at: u64,
+    /// Operator-assigned id for the approved proposal this statement
+    /// authorizes -- binds this signing attempt to one local approval
+    /// manifest per signer.
+    pub proposal_id: String,
+    /// The administrative change being authorized, canonically JSON-encoded
+    /// (kept as opaque bytes here so this module stays backend-agnostic).
+    pub update: Vec<u8>,
+}
+
+/// Payload for self-governed administrative update signing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RingStateUpdateContext {
+    pub statement: RingStateUpdateStatement,
+}
+
 /// Canonical message signed as a post-refresh smoke test.
 ///
 /// This signature is never posted or persisted. It exists only to prove that at
@@ -130,6 +170,11 @@ pub enum SignContext {
     /// Reshare bulletin update signing. Responders validate the announced transition
     /// and sign the canonical statement from the new shares.
     RingReshareUpdate(Box<RingReshareUpdateContext>),
+    /// Self-governed administrative ring update signing. Responders
+    /// validate the statement against current ring state and their own
+    /// local governance-approval manifest before contributing, and sign
+    /// from their current (not staged/new) shares.
+    RingStateUpdate(Box<RingStateUpdateContext>),
     /// PSS refresh health check. Responders validate the canonical statement
     /// against their staged refreshed bundle and sign only this domain.
     RefreshHealthCheck(Box<RefreshHealthCheckContext>),

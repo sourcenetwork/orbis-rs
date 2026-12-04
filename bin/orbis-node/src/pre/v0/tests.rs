@@ -657,7 +657,6 @@ async fn inline_document_round_trip(with_pet: bool) {
     let mut network =
         setup_three_node_network_with_pre_and_trusted_relays(db_name, vec![relay.did_uri.clone()])
             .await;
-    let peer_ids = network.get_all_peer_ids();
 
     let node1_service =
         DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
@@ -726,8 +725,6 @@ async fn inline_document_round_trip(with_pet: bool) {
     let (bob_sk, bob_pk) = PreImpl::generate_keypair();
     let bob_pk_bytes =
         CryptoSerialize::to_bytes(&bob_pk).expect("Failed to serialize Bob's public key");
-    let ring_pk_bytes =
-        CryptoSerialize::to_bytes(&aggregate_pk).expect("Failed to serialize ring public key");
 
     let dummy_bulletin = network
         .dummy_bulletin
@@ -737,7 +734,7 @@ async fn inline_document_round_trip(with_pet: bool) {
 
     // Built the same way `setup_document_in_bulletin` would, but never posted anywhere —
     // object_id is computed locally instead of coming back from a bulletin write.
-    let (pet_tag, pet_tag_proof) = if let Some((r_tag, tag)) = tag_witness {
+    let (pet_tag, pet_tag_proof, attachment) = if let Some((r_tag, tag)) = tag_witness {
         let binding = ciphertext_context.pet_tag.as_ref().unwrap();
         let digest = crypto::pet_context::tag_proof_digest(
             &tag.ephemeral_point,
@@ -749,18 +746,25 @@ async fn inline_document_round_trip(with_pet: bool) {
             &proof,
         );
         let tag_proof = crypto::PetImpl::prove_tag_knowledge(&r_tag, &tag, &digest).unwrap();
+        let attachment = proto::v0::pre::PetTagAttachment {
+            ephemeral_point: tag.ephemeral_point.clone(),
+            masked_fingerprint: tag.masked_fingerprint.clone(),
+            knowledge_proof_challenge: tag_proof.challenge.clone(),
+            knowledge_proof_response: tag_proof.response.clone(),
+        };
         (
             Some(String::try_from(tag).unwrap()),
             Some(String::try_from(tag_proof).unwrap()),
+            Some(attachment),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
     let document = DocumentPayload {
         ring_id: ring_post.id.clone(),
         document: String::from_utf8(secret_bytes.clone())
             .unwrap_or_else(|_| hex::encode(&secret_bytes)),
-        proof: String::try_from(proof).expect("serialize EncryptionProof"),
+        proof: String::try_from(proof.clone()).expect("serialize EncryptionProof"),
         policy_id: "test-policy".to_string(),
         resource: "test-resource".to_string(),
         permission: ciphertext_context.permission.clone(),
@@ -807,18 +811,6 @@ async fn inline_document_round_trip(with_pet: bool) {
         document.pet_tag_proof.as_deref(),
     )
     .expect("generate object_id");
-    let document_evidence = ReportedDocumentEvidence {
-        document: document.document.clone(),
-        proof: document.proof.clone(),
-        policy_id: document.policy_id.clone(),
-        resource: document.resource.clone(),
-        permission: document.permission.clone(),
-        tier: document.tier.clone(),
-        pet_tag: document.pet_tag.clone(),
-        pet_tag_proof: document.pet_tag_proof.clone(),
-    };
-    let document_timestamp = document.timestamp;
-
     // Confirm this test is actually exercising the inline path: nothing was ever posted here.
     assert!(
         dummy_bulletin
@@ -826,18 +818,6 @@ async fn inline_document_round_trip(with_pet: bool) {
             .await
             .is_err(),
         "the inline document must never have been posted to the bulletin"
-    );
-
-    let pre_coordinator = PreCoordinator::<DkgImpl, PreImpl>::with_routes(
-        Arc::new(network.alice.app_state.clone()),
-        &::network::V0,
-    );
-    let request_id = format!(
-        "pre-inline-request-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
     );
 
     let pre_token = relay
@@ -853,7 +833,7 @@ async fn inline_document_round_trip(with_pet: bool) {
         )
         .expect("Failed to create PRE JWT");
 
-    let (reader_auth_context, bob_pk_signature) = sign_pre_request(
+    let (_, bob_pk_signature) = sign_pre_request(
         dummy_bulletin,
         &ring_payload,
         &pre_token,
@@ -863,69 +843,52 @@ async fn inline_document_round_trip(with_pet: bool) {
         None,
     );
 
-    let pre_response_bytes = pre_coordinator
-        .initiate_reencryption(
-            request_id,
-            RingConfig {
-                ring_id: String::new(),
-                ring_pk_bytes,
-                peer_ids: peer_ids.clone(),
-                peer_node_keys: ring_payload.peer_node_keys.clone(),
-                threshold: ring_payload.threshold as usize,
-                total_participants: ring_payload.peer_node_keys.len(),
-                public_polynomial_hex: RingPolyState::load_from_ring_pk_hex(
-                    &network.alice.app_state.local_storage,
-                    &ring_payload.ring_pk,
-                )
-                .expect("load RingPolyState")
-                .public_polynomial,
-                pre_share_endpoints: vec![],
-            },
-            secret_bytes,
-            PreRequestContext {
-                rdr_pk_bytes: bob_pk_bytes,
-                rdr_pk_signature: bob_pk_signature,
-                object_id,
-                token_string: Some(pre_token),
-                webauthn_assertion: None,
-                email_assertion: None,
-                derivation: None,
-                salt: None,
-                valid_window: None,
-                relay_statement: None,
-                relay_signature: Vec::new(),
-                document: Some(document),
-                audit_target_object_id: None,
-                pet_evidence: None,
-                // Overwritten by `initiate_reencryption_inner` before dispatch; these tests go
-                // through the real `initiate_reencryption` entry point.
-                pinned_public_polynomial: String::new(),
-            },
-            test_report_binding(
-                dummy_bulletin,
-                &ring_payload,
-                document_timestamp,
-                Some(document_evidence),
-            ),
-            reader_auth_context,
-        )
+    let request = StartPreRequest {
+        rdr_pk: bob_pk_bytes,
+        object_id,
+        rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+            challenge: bob_pk_signature.challenge,
+            response: bob_pk_signature.response,
+        }),
+        document: Some(proto::v0::pre::InlineDocument {
+            ring_id: document.ring_id,
+            encrypted_document: secret_bytes,
+            enc_cmt: encrypted_secret.enc_cmt.clone(),
+            policy_id: document.policy_id,
+            resource: document.resource,
+            permission: document.permission,
+            challenge: proof.challenge,
+            response: proof.response,
+            tier: document.tier,
+            timestamp: document.timestamp,
+            pet_tag: attachment,
+        }),
+        ..Default::default()
+    };
+    let service = PreServiceImpl::<DkgImpl, PreImpl>::with_routes(
+        network.alice.app_state.clone(),
+        &network::V0,
+    );
+    let response = service
+        .start_pre(create_authenticated_request(request, &pre_token).unwrap())
         .await
-        .expect("PRE should succeed against an inline document");
-
-    let pre_response: PreResponse =
-        serde_json::from_slice(&pre_response_bytes).expect("Failed to deserialize PRE response");
-    let PreResponse::Direct { xnc_cmt, secret } = pre_response else {
+        .expect("PRE should succeed against an inline document")
+        .into_inner();
+    use super::coordinator::PreReencryptResponse;
+    let PreReencryptResponse::Direct(reply) =
+        serde_json::from_slice(&response.encrypted_secret).unwrap()
+    else {
         panic!("expected a direct PRE response")
     };
-    let xnc_cmt_bytes = hex::decode(&xnc_cmt).expect("Failed to decode xnc_cmt hex");
+    let xnc_cmt_bytes = hex::decode(&reply.xnc_cmt).unwrap();
     let xnc_cmt = <PreImpl as ThresholdDealer>::PublicKey::from_bytes(&xnc_cmt_bytes)
         .expect("Failed to deserialize xnc_cmt");
     let decrypted_message = PreImpl::decrypt_secret(
         &aggregate_pk,
         &xnc_cmt,
         &bob_sk,
-        &secret,
-        &ciphertext_context,
+        &reply.secret,
+        &reply.context,
     )
     .expect("Decryption should succeed");
     assert_eq!(decrypted_message, secret_message);
@@ -1523,7 +1486,7 @@ async fn test_pre_fails_with_forged_webauthn_assertion() {
         .expect("small nonzero scalar is a valid P-256 key");
     let claimed_compressed_pubkey: [u8; 33] = claimed_key
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");

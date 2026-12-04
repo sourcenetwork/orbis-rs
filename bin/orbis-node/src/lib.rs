@@ -2,6 +2,7 @@ mod app_state;
 mod constants;
 mod dkg;
 mod error;
+mod governance;
 #[cfg(feature = "harness")]
 pub mod harness;
 mod helpers;

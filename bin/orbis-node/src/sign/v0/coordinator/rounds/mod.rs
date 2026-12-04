@@ -119,6 +119,11 @@ fn sign_reporting_scopes(
             CommitteeScope::PendingNew,
             CommitteeScope::PendingNew,
         )),
+        SignContext::RingStateUpdate(_) => Some((
+            "ring_governance",
+            CommitteeScope::Current,
+            CommitteeScope::Current,
+        )),
         SignContext::Bulletin { .. } | SignContext::Policy(_) => {
             Some(("sign", CommitteeScope::Current, CommitteeScope::Current))
         }

@@ -23,11 +23,15 @@ pub mod v0 {
     pub mod store_secret {
         tonic::include_proto!("orbis.v0.store_secret");
     }
+
+    pub mod governance {
+        tonic::include_proto!("orbis.v0.governance");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::v0::{dkg, pre, sign, store_secret};
+    use super::v0::{dkg, governance, pre, sign, store_secret};
     use tonic::server::NamedService;
 
     struct Services;
@@ -79,6 +83,16 @@ mod tests {
         }
     }
 
+    #[tonic::async_trait]
+    impl governance::governance_service_server::GovernanceService for Services {
+        async fn start_ring_update(
+            &self,
+            _: tonic::Request<governance::StartRingUpdateRequest>,
+        ) -> Result<tonic::Response<governance::StartRingUpdateResponse>, tonic::Status> {
+            unreachable!()
+        }
+    }
+
     #[test]
     fn v0_service_names_are_versioned() {
         assert_eq!(
@@ -98,6 +112,12 @@ mod tests {
                 Services,
             > as NamedService>::NAME,
             "orbis.v0.store_secret.StoreSecretService"
+        );
+        assert_eq!(
+            <governance::governance_service_server::GovernanceServiceServer<
+                Services,
+            > as NamedService>::NAME,
+            "orbis.v0.governance.GovernanceService"
         );
     }
 }

@@ -443,47 +443,14 @@ where
                 &document_payload,
             )?;
         }
-        // PET may take several rounds. Recheck live permissions immediately before
-        // producing a share; a revoked general grant cannot reuse an earlier exemption.
-        check_policy_access(
+        crate::pre::v0::helpers::check_share_access(
             &*self.app_state.authz,
+            &ring_payload,
             &document_payload,
-            &ctx.object_id,
+            &ctx,
             &actor_id,
-            ctx.valid_window.clone(),
         )
         .await?;
-        if !pet_required
-            && crate::pre::v0::helpers::requires_pet(
-                &*self.app_state.authz,
-                &ring_payload,
-                &document_payload,
-                &ctx.object_id,
-                &actor_id,
-                ctx.valid_window.clone(),
-                ctx.audit_target_object_id.as_deref(),
-            )
-            .await?
-        {
-            return Err(PreError::Unauthorized(
-                "PET exemption is no longer authorized".into(),
-            ));
-        }
-        if let Some(target) = ctx
-            .audit_target_object_id
-            .as_deref()
-            .filter(|_| pet_required)
-        {
-            crate::pet::v0::coordinator::verification::check_pet_permission(
-                &*self.app_state.authz,
-                &document_payload,
-                target,
-                &actor_id,
-                ctx.valid_window.clone(),
-            )
-            .await
-            .map_err(PreError::from)?;
-        }
         let reply = dealer
             .reencrypt(
                 &dist_key_share,

@@ -8,6 +8,7 @@ use crate::app_state::AppState;
 use crate::constants;
 use crate::dkg::v0::coordinator::reporting::spawn_pss_stall_reporter;
 use crate::dkg::v0::coordinator::soft_stall::spawn_dkg_soft_stall_worker;
+use crate::governance::v0::service::GovernanceServiceImpl;
 use crate::helpers::authorized_peers::{spawn_authorized_peer_refresh, RingAuthorizedPeers};
 use crate::helpers::create_routers::create_router_with_all_handlers;
 use crate::helpers::launch::{
@@ -33,6 +34,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use proto::info_service::info_service_server::InfoServiceServer;
 
 use proto::v0::dkg::dkg_service_server::DkgServiceServer;
+use proto::v0::governance::governance_service_server::GovernanceServiceServer;
 use proto::v0::pre::pre_service_server::PreServiceServer;
 use proto::v0::sign::sign_service_server::SignServiceServer;
 use proto::v0::store_secret::store_secret_service_server::StoreSecretServiceServer;
@@ -370,6 +372,7 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
         non_empty(config.args.webauthn_origin.clone()),
         email_authenticator,
         email_dns_cache,
+        resolve_runtime_base_path(config.args.runtime_base_path.as_deref()).join("governance"),
     );
     let app_state_arc = Arc::new(app_state);
 
@@ -563,6 +566,10 @@ async fn run_server(
                         node.app_state.clone(),
                         protocol_routes,
                     );
+                let governance_service = GovernanceServiceImpl::<DkgImpl, SignImpl>::with_routes(
+                    node.app_state.clone(),
+                    protocol_routes,
+                );
                 grpc_server = grpc_server
                     .add_service(
                         DkgServiceServer::new(dkg_service)
@@ -579,6 +586,10 @@ async fn run_server(
                     .add_service(
                         SignServiceServer::new(sign_service)
                             .max_decoding_message_size(constants::MAX_SIGN_REQUEST_BYTES),
+                    )
+                    .add_service(
+                        GovernanceServiceServer::new(governance_service)
+                            .max_decoding_message_size(constants::MAX_SMALL_GRPC_REQUEST_BYTES),
                     );
             }
             _ => {}

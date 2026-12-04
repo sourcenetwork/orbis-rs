@@ -90,3 +90,9 @@ glue, trimmed to what an interactive tool needs: no light-client header-sync
 rigor, no fixture/scenario machinery, one ring shape, one caller. See
 `src/native_admin.rs`'s own doc comment for the exact admin-key derivation and
 why it's safe to reproduce outside a test.
+
+`native_admin` is also exposed as a library (`src/lib.rs`), so another
+example app can reuse these same admin operations directly instead of
+duplicating them — see
+[`../defra-orbis-jwt`](../defra-orbis-jwt/README.md), which grants/revokes
+through it in-process rather than via this binary's own CLI subcommands.

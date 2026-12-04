@@ -18,13 +18,14 @@ authn = { path = "../../crates/authn" }
 orbis-webauthn.workspace = true
 orbis-email.workspace = true
 orbis-sdk = { workspace = true, features = ["webauthn", "email"] }
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256.workspace = true
 authz = { path = "../../crates/authz" }
 common = { path = "../../crates/common", features = ["funding"] }
 bulletin = { path = "../../crates/bulletin", default-features = false, features = ["vera-go"] }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 rand = { workspace = true }
 rpassword = "7.3"
 bs58 = "0.5"

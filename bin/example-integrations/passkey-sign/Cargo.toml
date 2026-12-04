@@ -11,7 +11,7 @@ readme = "README.md"
 orbis-webauthn.workspace = true
 authn = { path = "../../../crates/authn" }
 orbis-sdk = { workspace = true, features = ["webauthn"] }
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { workspace = true, features = ["pkcs8"] }
 axum = "0.8"
 tokio = { workspace = true }
 tonic = { workspace = true }

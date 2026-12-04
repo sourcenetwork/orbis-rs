@@ -12,7 +12,7 @@ fn signing_key() -> SigningKey {
 
 fn compressed_public_key(key: &SigningKey) -> [u8; 33] {
     key.verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes")

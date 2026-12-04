@@ -13,7 +13,8 @@ pub use commands::{
     read_bulletin_post_with_config, register_bulletin_namespace, register_object_to_chain,
     remove_node_from_whitelist, schedule_ring_upgrade_by_acp, set_relationship_on_chain,
     set_ring_pss_interval_by_acp, start_ring_reshare_by_acp, store_prepared_secret,
-    transfer_node_controller, update_node_peer_id, PendingPreRetrieval, PreparedSecret, SignResult,
+    transfer_node_controller, trigger_ring_update, update_node_peer_id, PendingPreRetrieval,
+    PreparedSecret, SignResult,
 };
 use commands::{reader_did_from_seed, secp256k1_pubkey_to_did};
 use common::blockchain::{orbis::WhitelistTarget, ChainConfig};
@@ -533,6 +534,19 @@ pub enum SubCommands {
         /// Ring ID (the PET key has no public key of its own to query by)
         #[clap(long)]
         ring_id: String,
+    },
+    /// Collect a threshold signature for an already-approved ring
+    /// governance proposal on a node and submit it on-chain. `manifest`
+    /// supplies the proposal's content (the same file `vera-admin
+    /// governance-propose` prints), so the target node doesn't need to
+    /// hold its own copy to coordinate. Prints the confirmed TX_HASH.
+    TriggerRingUpdate {
+        #[clap(long)]
+        ring_id: String,
+        #[clap(long)]
+        proposal_id: String,
+        #[clap(long)]
+        manifest: std::path::PathBuf,
     },
     /// Fetch a ring from the orbis module by ring_id. Prints RING_ID and RING_PK for sourcing in scripts.
     GetLatestRing {
@@ -1091,6 +1105,16 @@ async fn main() -> Result<()> {
             let (poly, last_pss) = query_pet_ring_state(network.endpoint.clone(), ring_id).await?;
             println!("PUBLIC_POLYNOMIAL={}", poly);
             println!("LAST_PSS={}", last_pss);
+        }
+        SubCommands::TriggerRingUpdate {
+            ring_id,
+            proposal_id,
+            manifest,
+        } => {
+            let tx_hash =
+                trigger_ring_update(network.endpoint.clone(), ring_id, proposal_id, &manifest)
+                    .await?;
+            println!("TX_HASH={}", tx_hash);
         }
         SubCommands::GetLatestRing { ring_id } => {
             let (ring_id, ring_pk) = get_latest_ring(ring_id, network.chain_config()).await?;

@@ -72,6 +72,18 @@ ignore = [
     # with a real key in a path we call, or bumps to `rsa` 0.10+ (which
     # would make this moot anyway).
     "RUSTSEC-2023-0071",
+    # Incorrect scalar-multiplication output on curve25519-dalek's AVX-512
+    # backend only (an attacker-chosen Edwards/Ristretto point can trigger
+    # it on that backend specifically; `serial`/`fiat`/`simd` (AVX2) are
+    # unaffected per the advisory itself). Reached via x25519-dalek 3.0.0 ->
+    # commonware-cryptography, and via defradb.rs's own `crypto` crate (two
+    # pinned revs) -> kms. Not exploitable here: nothing in this workspace
+    # sets `--cfg curve25519_dalek_backend="avx512"`, requests the
+    # `target_feature`s that backend needs, or passes `-C target-cpu=native`
+    # (confirmed by grepping every Cargo.toml/CI workflow/Dockerfile; CI's
+    # own `RUSTFLAGS` only sets the linker). Revisit if this workspace, or
+    # a dependency's own build script, ever opts into that backend.
+    "RUSTSEC-2026-0620",
 ]
 
 # ---------------------------------------------------------------------------

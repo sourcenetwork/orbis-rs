@@ -151,7 +151,7 @@ async fn register(Json(req): Json<RegisterRequest>) -> Result<Json<RegisterRespo
     let verifying_key = p256::ecdsa::VerifyingKey::from_public_key_der(&spki)
         .map_err(|e| ApiError::bad_request(format!("invalid P-256 SPKI public key: {e}")))?;
     let compressed: [u8; 33] = verifying_key
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .map_err(|_| ApiError::internal("compressed P-256 point is not 33 bytes"))?;

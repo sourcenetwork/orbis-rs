@@ -352,6 +352,54 @@ pub(crate) async fn requires_pet(
         .map_err(|e| PreError::AuthZ(e.to_string()))?)
 }
 
+/// Recheck the grant for this release mode and the document permission before computing a share.
+pub(super) async fn check_share_access(
+    authz: &(dyn Authz + Send + Sync),
+    ring: &RingPayload,
+    document: &DocumentPayload,
+    ctx: &super::messages::PreRequestContext,
+    actor: &str,
+) -> Result<()> {
+    if ring.requires_pet {
+        if let Some(target) = ctx.audit_target_object_id.as_deref() {
+            if ctx.pet_evidence.is_none() {
+                return Err(PreError::Unauthorized("missing PET evidence".into()));
+            }
+            crate::pet::v0::coordinator::verification::check_pet_permission(
+                authz,
+                document,
+                target,
+                actor,
+                ctx.valid_window.clone(),
+            )
+            .await
+            .map_err(PreError::from)?;
+        } else if requires_pet(
+            authz,
+            ring,
+            document,
+            &ctx.object_id,
+            actor,
+            ctx.valid_window.clone(),
+            None,
+        )
+        .await?
+        {
+            return Err(PreError::Unauthorized(
+                "PET exemption is no longer authorized".into(),
+            ));
+        }
+    }
+    check_policy_access(
+        authz,
+        document,
+        &ctx.object_id,
+        actor,
+        ctx.valid_window.clone(),
+    )
+    .await
+}
+
 /// PET exemption never exempts the document's tag-knowledge proof.
 pub(crate) fn verify_tag_binding(
     context: &CiphertextContext,

@@ -415,7 +415,7 @@ pub fn build_test_assertion(
 fn decompress_p256_cose_key(compressed: &[u8; 33]) -> Result<COSEKey, VerifyError> {
     let verifying_key = p256::ecdsa::VerifyingKey::from_sec1_bytes(compressed)
         .map_err(|_| VerifyError::InvalidPublicKey)?;
-    let uncompressed = verifying_key.to_encoded_point(false);
+    let uncompressed = verifying_key.to_sec1_point(false);
     let bytes = uncompressed.as_bytes();
     if bytes.len() != 65 || bytes[0] != 0x04 {
         return Err(VerifyError::InvalidPublicKey);
