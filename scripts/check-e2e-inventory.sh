@@ -78,6 +78,11 @@ readonly -a one_of_crypto_variant_tests=(
 #     — Vera-only; `vera_trust_gateway_ring_dkg` itself is `#[ignore]`d
 #     (needs a real Vera Docker image + compiled Trust gateway contract
 #     artifacts not built in CI).
+#   - `tests::e2e::defra_jwt_scenario::test_defra_verifies_orbis_minted_jwt`
+#     — bls12-381-only (the DID/JWT encoding it exercises is curve-specific,
+#     absent from jubjub cells), and itself `#[ignore]`d: needs defradb.rs's
+#     unmerged `jesse/bls-authn-addition` branch built into the `defra`
+#     image via `DEFRA_REF` (see that file's own doc comment).
 
 cd "$repository_root"
 

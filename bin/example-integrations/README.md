@@ -1,13 +1,14 @@
 # Integration examples
 
 Small reference applications demonstrating user-facing Orbis integrations.
-All three binaries are members of the root Cargo workspace.
+All four binaries are members of the root Cargo workspace.
 
 | Directory / package | Status | Intended experience |
 | --- | --- | --- |
 | [passkey-sign](passkey-sign/README.md) | Implemented | Register a passkey, approve a message, receive and verify an Orbis threshold signature — no JWT, no password |
 | [yubikey-sign](yubikey-sign/README.md) | Scaffold only | Use a FIDO2 YubiKey with the same WebAuthn integration |
 | [email-decrypt](email-decrypt/README.md) | Scaffold only | Share an encrypted document by email and decrypt locally after threshold PRE |
+| [defra-orbis-jwt](defra-orbis-jwt/README.md) | Implemented | Create a key derivation, sign a JWT with it, grant/revoke who may do that via a separate master key — then present it to a real, auto-provisioned defradb node (spawned as a child process) and watch it verify and enforce access itself, no Orbis round trip per request |
 
 Each example owns its Rust application in `src/`, browser assets in `web/`, and
 ACP setup in `policies/`. Shared local ring configuration belongs in
@@ -22,11 +23,12 @@ Reusable protocol code belongs in
 Run these commands from the repository root:
 
 ```sh
-cargo check -p passkey-sign -p yubikey-sign -p email-decrypt --all-targets
-cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -- --check
+cargo check -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt --all-targets
+cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -- --check
 cargo run -p passkey-sign
 cargo run -p yubikey-sign
 cargo run -p email-decrypt
+cargo run -p defra-orbis-jwt
 ```
 
 The examples share the root workspace dependencies, lockfile, and Rust toolchain.
