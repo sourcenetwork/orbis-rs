@@ -12,6 +12,7 @@ pub mod protocol_handler;
 pub mod protocol_version;
 pub mod response_manager;
 pub mod ring;
+pub mod ring_poly_protocol;
 pub mod wire;
 
 #[cfg(test)]

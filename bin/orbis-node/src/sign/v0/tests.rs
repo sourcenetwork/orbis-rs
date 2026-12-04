@@ -7,8 +7,9 @@ use crate::constants::MAX_SIGN_MESSAGE_BYTES;
 use crate::dkg::v0::service::DkgServiceImpl;
 use crate::helpers::ring::RingConfig;
 use crate::helpers::test_helpers::{
-    cleanup_db, create_authenticated_request, create_test_app_state, get_test_ring_post,
-    setup_three_node_network_with_sign, setup_three_node_network_with_sign_and_trusted_relays,
+    cleanup_db, create_authenticated_request, create_test_app_state,
+    create_test_app_state_with_bulletin, get_test_ring_post, setup_three_node_network_with_sign,
+    setup_three_node_network_with_sign_and_trusted_relays,
     setup_three_node_network_with_sign_and_webauthn, test_db_path, TestKeyPair,
     TEST_FRESH_DKG_RING_ID,
 };
@@ -1350,6 +1351,129 @@ async fn test_delegated_dkg_then_sign_policy_end_to_end() {
     for path in &db_paths {
         cleanup_db(path);
     }
+}
+
+/// Regression test for the bug where a node that is not itself a ring
+/// member -- a pure relay -- could not forward a Sign request, because
+/// `prepare_sign_relay` used to load the ring's public polynomial only from
+/// this node's own local storage, which a non-member never has. This drives
+/// the real `start_sign` gRPC entrypoint from a fourth node that is not in
+/// the ring's `peer_node_keys` at all and never had any local ring state
+/// seeded for it, proving the fix (`helpers::ring::resolve_ring_poly_state`):
+/// the relay resolves the polynomial over the network instead, and the
+/// resulting signature verifies.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_relay_node_not_in_ring_can_start_sign() {
+    let db_name = "test_relay_node_not_in_ring_can_start_sign";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+    let relay_db_name = format!("{}_relay", db_name);
+
+    let mut network = setup_three_node_network_with_sign(true, true, true, db_name).await;
+
+    // Run DKG among alice/bob/charlie only -- the relay node built below is
+    // never part of this ring.
+    let node1_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let test_keys = TestKeyPair::new();
+    let dkg_token = test_keys
+        .create_dkg_jwt(TEST_FRESH_DKG_RING_ID)
+        .expect("create DKG JWT");
+    let result = node1_service
+        .start_dkg(
+            create_authenticated_request(
+                StartDkgRequest {
+                    ring_id: TEST_FRESH_DKG_RING_ID.to_string(),
+                },
+                &dkg_token,
+            )
+            .unwrap(),
+        )
+        .await;
+    assert!(
+        result.is_ok(),
+        "start_dkg should succeed: {:?}",
+        result.err()
+    );
+
+    let (ring_payload, ring_id) = wait_for_dkg_completion(&network).await;
+    let ring_pk_bytes = hex::decode(&ring_payload.ring_pk).expect("decode ring_pk hex");
+    let aggregate_pk =
+        <DkgImpl as Dkg>::PublicKey::from_bytes(&ring_pk_bytes).expect("deserialize public key");
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .clone()
+        .expect("requires DummyBulletin");
+    setup_key_derivation_in_bulletin(&dummy_bulletin, &ring_id);
+
+    // Build the fourth node: its own fresh network and local storage,
+    // sharing the same bulletin as alice/bob/charlie, but registered
+    // nowhere as a ring member -- no `peer_node_keys` entry, and (checked
+    // below) no local `RingShareBundle`/`RingPolyState` of its own.
+    let relay_app_state =
+        create_test_app_state_with_bulletin(true, dummy_bulletin.clone(), &relay_db_name).await;
+    assert!(
+        RingPolyState::load_from_ring_pk_hex(&relay_app_state.local_storage, &ring_payload.ring_pk)
+            .is_err(),
+        "the relay must not have any local ring state for this ring"
+    );
+    let relay_service =
+        SignServiceImpl::<DkgImpl, SignImpl>::with_routes(relay_app_state, &network::V0);
+
+    let message = b"relayed by a node that never joined this ring".to_vec();
+    let sign_token = test_keys
+        .create_sign_jwt(POLICY_TEST_DERIVATION_ID, &message)
+        .expect("create sign JWT");
+    let request = StartSignRequest {
+        derivation_id: POLICY_TEST_DERIVATION_ID.to_string(),
+        message: message.clone(),
+        valid_window: None,
+        webauthn_assertion: None,
+        email_assertion: None,
+    };
+    let tonic_request = create_authenticated_request(request, &sign_token).unwrap();
+
+    let result = relay_service.start_sign(tonic_request).await;
+    assert!(
+        result.is_ok(),
+        "a node outside the ring should be able to relay a sign request: {:?}",
+        result.err()
+    );
+
+    let signature_hex = result.unwrap().into_inner().signature;
+    let signature_bytes = hex::decode(&signature_hex).expect("decode signature hex");
+    let signature = <SignImpl as ThresholdSigner>::Signature::from_bytes(&signature_bytes)
+        .expect("deserialize signature");
+    let metadata = SignImpl::encode_metadata(
+        POLICY_TEST_POLICY_ID,
+        POLICY_TEST_RESOURCE,
+        POLICY_TEST_PERMISSION,
+    );
+    let derived_pk = SignImpl::derive_public_key(
+        &aggregate_pk,
+        POLICY_TEST_DERIVATION.as_bytes(),
+        Some(&metadata),
+    )
+    .expect("derive public key");
+    let signer = SignImpl::new();
+    assert!(
+        signer.verify(&derived_pk, &message, &signature).is_ok(),
+        "relayed signature must verify against the derived public key"
+    );
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+    cleanup_db(&test_db_path(&relay_db_name));
 }
 
 /// Policy signing should fail when the JWT token string is garbage (not a valid JWT).

@@ -1,6 +1,7 @@
 use crate::app_state::AppState;
 use crate::dkg::v0::network::{DkgControlHandler, DkgPrivateHandler};
 use crate::helpers::protocol_handler::GenericProtocolHandler;
+use crate::helpers::ring_poly_protocol::RingPolyProtocolHandler;
 use crate::pre::v0::coordinator::PreCoordinator;
 use crate::reporting::v0::health::HealthProtocolHandler;
 use crate::sign::v0::coordinator::SignCoordinator;
@@ -48,6 +49,9 @@ where
             PreCoordinator::<D, T>::with_routes(app_state.clone(), routes),
         )));
         let health_handler = Arc::new(HealthProtocolHandler);
+        let ring_poly_handler = Arc::new(RingPolyProtocolHandler::new(
+            app_state.local_storage.clone(),
+        ));
         router_builder =
             router_builder.accept(routes.dkg_control_alpn.to_vec(), dkg_control_handler);
         router_builder =
@@ -55,6 +59,7 @@ where
         router_builder = router_builder.accept(routes.reencrypt_alpn.to_vec(), pre_handler);
         router_builder =
             router_builder.accept(routes.reporting_health_alpn.to_vec(), health_handler);
+        router_builder = router_builder.accept(routes.ring_poly_alpn.to_vec(), ring_poly_handler);
     }
     router_builder.spawn()
 }
@@ -164,6 +169,9 @@ where
         )));
         let pet_handler = pet_handler(app_state.clone(), routes);
         let health_handler = Arc::new(HealthProtocolHandler);
+        let ring_poly_handler = Arc::new(RingPolyProtocolHandler::new(
+            app_state.local_storage.clone(),
+        ));
         router_builder =
             router_builder.accept(routes.dkg_control_alpn.to_vec(), dkg_control_handler);
         router_builder =
@@ -173,6 +181,7 @@ where
         router_builder = router_builder.accept(routes.pet_check_alpn.to_vec(), pet_handler);
         router_builder =
             router_builder.accept(routes.reporting_health_alpn.to_vec(), health_handler);
+        router_builder = router_builder.accept(routes.ring_poly_alpn.to_vec(), ring_poly_handler);
     }
     router_builder.spawn()
 }
