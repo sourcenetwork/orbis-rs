@@ -11,6 +11,17 @@ readme = "README.md"
 orbis-integration-core.workspace = true
 authn = { path = "../../authn" }
 mail-auth.workspace = true
+# `mail-auth`'s own `dns-hickory` feature pulls this crate in already, but
+# without DNSSEC validation compiled in at all (that's gated behind this
+# feature flag, off by default). Declaring it directly here, rather than
+# through one of `mail-auth`'s own features, keeps this independent of
+# `mail-auth`'s choice to bundle its own DNSSEC feature together with
+# DNS-over-TLS support this crate doesn't need. `ring`, not `aws-lc-rs`, to
+# match the crypto backend already dominant in this workspace (via
+# `rustls`) — confirmed in `Cargo.lock`, not assumed. See
+# `crate::LiveDnssecCache`'s own doc comment for why this crate needs real
+# DNSSEC chain validation in the first place.
+hickory-resolver = { version = "0.26", features = ["dnssec-ring"] }
 # Independent decoding pass over the same raw bytes `mail-auth` DKIM-verifies
 # — never a substitute for its own body-hash check, only for locating the
 # challenge text within whatever content-transfer-encoding (quoted-printable,

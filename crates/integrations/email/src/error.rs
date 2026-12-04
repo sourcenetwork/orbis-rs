@@ -19,6 +19,10 @@ pub enum VerifyError {
          pinned-key mode never falls back to live DNS"
     )]
     UnpinnedSigningKey,
+    #[error(
+        "DKIM signer {selector}._domainkey.{domain} did not resolve with a secure DNSSEC chain"
+    )]
+    DnssecValidationFailed { domain: String, selector: String },
 }
 
 #[derive(Debug, thiserror::Error)]

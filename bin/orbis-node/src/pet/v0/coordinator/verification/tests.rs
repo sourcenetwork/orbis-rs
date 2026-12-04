@@ -21,7 +21,7 @@ use crypto::{DkgImpl, PetImpl};
 use local_storage::r#trait::{LocalStorage, LocalStorageKeys};
 use network::PeerId;
 use orbis_email::test_support::TestSigningKey;
-use orbis_email::{EmailEvidence, PinnedDnsCache};
+use orbis_email::{EmailDnsCache, EmailEvidence, LiveDnssecCache, PinnedDnsCache};
 use orbis_integration_core::{CanonicalOperation, PreOperation};
 use orbis_webauthn::WebAuthnEvidence;
 use p256::ecdsa::SigningKey;
@@ -1154,14 +1154,15 @@ async fn verify_pet_audit_authorization_accepts_a_genuinely_matching_email_evide
     const FROM: &str = "alice@pet-audit.example.test";
     let (_signer, document, object_id) = audit_authz_fixture();
     let signing_key = TestSigningKey::generate("pet-audit.example.test", "orbistest-pet-audit");
-    let pinned_cache = PinnedDnsCache::default();
-    pinned_cache
+    let inner_pinned_cache = PinnedDnsCache::default();
+    inner_pinned_cache
         .insert_dkim_key(
             "pet-audit.example.test",
             "orbistest-pet-audit",
             signing_key.txt_record(),
         )
         .expect("valid test DKIM key record");
+    let pinned_cache = EmailDnsCache::Pinned(inner_pinned_cache);
     let authenticator = mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
     let operation = PreOperation {
         object_id: object_id.clone(),
@@ -1209,22 +1210,25 @@ async fn verify_pet_audit_authorization_accepts_a_genuinely_matching_email_evide
     );
 }
 
-/// Same dispatch, but with no pinned cache supplied — the synthetic
-/// signing key was never published to live DNS, so this must fail inside
-/// the email branch rather than silently falling through to live DNS (or
-/// to the JWT path). Mirrors
-/// `helpers::auth::tests::rejects_email_evidence_over_live_dns_when_key_is_only_pinned`;
+/// Same dispatch, but through the live, DNSSEC-validating branch — the
+/// synthetic signing key was never published anywhere real DNS can see, so
+/// this must fail inside the email branch rather than silently falling
+/// through to the JWT path. Mirrors
+/// `helpers::auth::tests::rejects_email_evidence_over_live_dnssec_when_key_was_never_published`;
 /// PET's own audit re-check needed its own copy of this guarantee since it
 /// now does its own email dispatch, not because the underlying dispatch
-/// logic is any different.
+/// logic is any different. Makes a real outbound DNS query, same as
+/// before `EmailDnsCache` existed.
 #[tokio::test]
-async fn verify_pet_audit_authorization_rejects_email_evidence_over_live_dns_when_key_is_only_pinned(
+async fn verify_pet_audit_authorization_rejects_email_evidence_over_live_dnssec_when_key_was_never_published(
 ) {
     const FROM: &str = "alice@pet-audit.example.test";
     let (_signer, document, object_id) = audit_authz_fixture();
     let signing_key =
         TestSigningKey::generate("pet-audit.example.test", "orbistest-pet-audit-live-dns");
     let authenticator = mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
+    let live_cache =
+        EmailDnsCache::Live(Box::new(LiveDnssecCache::new().expect("live DNSSEC resolver")));
     let operation = PreOperation {
         object_id: object_id.clone(),
         rdr_pk: b"email-rdr-pk".to_vec(),
@@ -1258,15 +1262,14 @@ async fn verify_pet_audit_authorization_rejects_email_evidence_over_live_dns_whe
         None,
         None,
         Some(&authenticator),
-        // No pinned cache: this must not fall through to live DNS.
-        None,
+        Some(&live_cache),
         current_unix_time(),
     )
     .await;
     assert!(
         matches!(result, Err(PetError::InvalidInput(_))),
-        "email evidence for a key that was never pinned must be rejected, not resolved over \
-             live DNS: {:?}",
+        "email evidence for a key that was never published must be rejected over live DNSSEC: \
+             {:?}",
         result
     );
 }
