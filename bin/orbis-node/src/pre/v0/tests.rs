@@ -638,6 +638,35 @@ async fn test_read_all_releases_pet_document_without_pet() {
     inline_document_round_trip(true).await;
 }
 
+/// Grants read_all at admission, then revokes it before the local committee member contributes.
+#[derive(Default)]
+struct ReadAllOnce(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl authz::r#trait::Authz for ReadAllOnce {
+    async fn check(&self, bytes: Vec<u8>, _: &str) -> authz::error::Result<bool> {
+        let request = authz::request::AccessCheckRequest::from_bytes(&bytes)?;
+        Ok(match request.permission.as_str() {
+            "read" => true,
+            "read_all" => !self.0.swap(true, std::sync::atomic::Ordering::SeqCst),
+            _ => false,
+        })
+    }
+
+    async fn capture_evidence(&self, _: Vec<u8>, _: &str) -> authz::error::Result<Vec<u8>> {
+        unreachable!()
+    }
+
+    async fn verify_evidence(
+        &self,
+        _: &[u8],
+        _: Vec<u8>,
+        _: &str,
+    ) -> authz::error::Result<authz::r#trait::VerifiedEvidence> {
+        unreachable!()
+    }
+}
+
 async fn inline_document_round_trip(with_pet: bool) {
     use crypto::context::PetTagBinding;
     use crypto::r#trait::{Pet, PetTag};
@@ -820,57 +849,71 @@ async fn inline_document_round_trip(with_pet: bool) {
         "the inline document must never have been posted to the bulletin"
     );
 
-    let pre_token = relay
-        .sign_for_actor(
-            actor_id.to_string(),
-            PreClaims {
-                rdr_pk: bob_pk_bytes.clone(),
-                object_id: object_id.clone(),
-                derivation: None,
-                salt: None,
-            },
-            Duration::from_secs(60),
-        )
-        .expect("Failed to create PRE JWT");
-
-    let (_, bob_pk_signature) = sign_pre_request(
-        dummy_bulletin,
-        &ring_payload,
-        &pre_token,
-        &object_id,
-        &bob_sk,
-        &bob_pk,
-        None,
-    );
-
-    let request = StartPreRequest {
-        rdr_pk: bob_pk_bytes,
-        object_id,
-        rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
-            challenge: bob_pk_signature.challenge,
-            response: bob_pk_signature.response,
-        }),
-        document: Some(proto::v0::pre::InlineDocument {
-            ring_id: document.ring_id,
-            encrypted_document: secret_bytes,
-            enc_cmt: encrypted_secret.enc_cmt.clone(),
-            policy_id: document.policy_id,
-            resource: document.resource,
-            permission: document.permission,
-            challenge: proof.challenge,
-            response: proof.response,
-            tier: document.tier,
-            timestamp: document.timestamp,
-            pet_tag: attachment,
-        }),
-        ..Default::default()
+    let inline = proto::v0::pre::InlineDocument {
+        ring_id: document.ring_id,
+        encrypted_document: secret_bytes,
+        enc_cmt: encrypted_secret.enc_cmt.clone(),
+        policy_id: document.policy_id,
+        resource: document.resource,
+        permission: document.permission,
+        challenge: proof.challenge,
+        response: proof.response,
+        tier: document.tier,
+        timestamp: document.timestamp,
+        pet_tag: attachment,
     };
+    let signed_request = || {
+        let pre_token = relay
+            .sign_for_actor(
+                actor_id.to_string(),
+                PreClaims {
+                    rdr_pk: bob_pk_bytes.clone(),
+                    object_id: object_id.clone(),
+                    derivation: None,
+                    salt: None,
+                },
+                Duration::from_secs(60),
+            )
+            .expect("Failed to create PRE JWT");
+
+        let (_, bob_pk_signature) = sign_pre_request(
+            dummy_bulletin,
+            &ring_payload,
+            &pre_token,
+            &object_id,
+            &bob_sk,
+            &bob_pk,
+            None,
+        );
+
+        let request = StartPreRequest {
+            rdr_pk: bob_pk_bytes.clone(),
+            object_id: object_id.clone(),
+            rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+                challenge: bob_pk_signature.challenge,
+                response: bob_pk_signature.response,
+            }),
+            document: Some(inline.clone()),
+            ..Default::default()
+        };
+        create_authenticated_request(request, &pre_token).unwrap()
+    };
+    if with_pet {
+        let mut state = network.alice.app_state.clone();
+        state.authz = Arc::new(ReadAllOnce::default());
+        let service = PreServiceImpl::<DkgImpl, PreImpl>::with_routes(state, &network::V0);
+        let err = service.start_pre(signed_request()).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Unauthenticated);
+        assert!(err
+            .message()
+            .contains("PET exemption is no longer authorized"));
+    }
     let service = PreServiceImpl::<DkgImpl, PreImpl>::with_routes(
         network.alice.app_state.clone(),
         &network::V0,
     );
     let response = service
-        .start_pre(create_authenticated_request(request, &pre_token).unwrap())
+        .start_pre(signed_request())
         .await
         .expect("PRE should succeed against an inline document")
         .into_inner();
@@ -2827,7 +2870,13 @@ async fn test_pre_with_defra_stored_delivery_end_to_end() {
 async fn test_local_pre_share_verification_failure_is_not_counted() {
     let db_name = "test_local_pre_share_verification_failure_is_not_counted";
     let db_path = test_db_path(db_name);
-    let app_state = create_test_app_state_default(db_name).await;
+    let bulletin = Arc::new(DummyBulletin::new().await.unwrap());
+    let app_state = crate::helpers::test_helpers::create_test_app_state_with_bulletin(
+        true,
+        bulletin.clone(),
+        db_name,
+    )
+    .await;
 
     let mut dkg_node = DkgImpl::new(1, 1, 1, 42, DkgRole::Standard).expect("create DKG node");
     dkg_node
@@ -2866,9 +2915,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
 
     let (bob_sk, bob_pk) = PreImpl::generate_keypair();
     let bob_pk_bytes = CryptoSerialize::to_bytes(&bob_pk).expect("serialize reader public key");
-    let (reader_auth_context, bob_pk_signature) =
-        plain_reader_auth_context_and_signature("local-verify-failure-object", &bob_sk, &bob_pk);
-    let (_, encrypted_secret, _) = PreImpl::encrypt_secret(
+    let (_, encrypted_secret, proof) = PreImpl::encrypt_secret(
         &aggregate_pk,
         b"local verification failure",
         None,
@@ -2877,6 +2924,15 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
     .expect("encrypt secret");
     let secret_bytes = serde_json::to_vec(&encrypted_secret).expect("serialize secret");
 
+    let ring_id = "local-verify-failure-ring";
+    let ring = RingPayload {
+        ring_pk: hex::encode(&ring_pk_bytes),
+        ..Default::default()
+    };
+    bulletin.set_ring(ring_id.into(), ring.clone()).unwrap();
+    let object_id = setup_document_in_bulletin(&bulletin, &secret_bytes, proof).await;
+    let (reader_auth_context, bob_pk_signature) =
+        plain_reader_auth_context_and_signature(&object_id, &bob_sk, &bob_pk);
     let request_id = "local-share-verify-failure".to_string();
     assert_eq!(
         app_state
@@ -2896,7 +2952,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
         .initiate_reencryption_inner(
             request_id.clone(),
             RingConfig {
-                ring_id: String::new(),
+                ring_id: ring_id.into(),
                 ring_pk_bytes,
                 peer_ids: vec![peer_id],
                 peer_node_keys: vec![app_state.node_key.clone()],
@@ -2912,7 +2968,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
             PreRequestContext {
                 rdr_pk_bytes: bob_pk_bytes,
                 rdr_pk_signature: bob_pk_signature,
-                object_id: "local-verify-failure-object".to_string(),
+                object_id,
                 token_string: Some("unused".to_string()),
                 webauthn_assertion: None,
                 email_assertion: None,
@@ -2928,14 +2984,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
                 // through the real `initiate_reencryption` entry point.
                 pinned_public_polynomial: String::new(),
             },
-            PreReportBinding::new(
-                "test-chain".to_string(),
-                "local-verify-failure-ring".to_string(),
-                String::new(),
-                String::new(),
-                None,
-                None,
-            ),
+            test_report_binding(&bulletin, &ring, None, None),
             reader_auth_context,
         )
         .await;
