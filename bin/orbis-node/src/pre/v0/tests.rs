@@ -5,8 +5,9 @@
 
 use crate::dkg::v0::service::DkgServiceImpl;
 use crate::helpers::test_helpers::{
-    cleanup_db, create_authenticated_request, create_test_app_state_default, get_test_ring_post,
-    setup_three_node_network_with_pre, setup_three_node_network_with_pre_and_trusted_relays,
+    cleanup_db, create_authenticated_request, create_test_app_state_default,
+    create_test_app_state_with_bulletin, get_test_ring_post, setup_three_node_network_with_pre,
+    setup_three_node_network_with_pre_and_trusted_relays,
     setup_three_node_network_with_pre_and_webauthn, test_db_path, TestKeyPair,
     TEST_FRESH_DKG_RING_ID,
 };
@@ -584,6 +585,151 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
     for path in &db_paths {
         cleanup_db(path);
     }
+}
+
+/// Regression test for the bug where a node that is not itself a ring
+/// member -- a pure relay -- could not forward a PRE request, because
+/// `prepare_pre_relay` used to load the ring's public polynomial only from
+/// this node's own local storage, which a non-member never has. This drives
+/// the real `start_pre` gRPC entrypoint from a fourth node that is not in
+/// the ring's `peer_node_keys` at all and never had any local ring state
+/// seeded for it, proving the fix (`helpers::ring::resolve_ring_poly_state`):
+/// the relay resolves the polynomial over the network instead, skips
+/// building relay-attribution evidence it has no committee seat to sign
+/// (see `prepare_pre_relay`'s doc comment), and the re-encrypted secret
+/// still decrypts correctly.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_relay_node_not_in_ring_can_start_pre() {
+    let db_name = "test_relay_node_not_in_ring_can_start_pre";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+    let relay_db_name = format!("{}_relay", db_name);
+
+    let mut network = setup_three_node_network_with_pre(true, true, true, db_name).await;
+
+    // Run DKG among alice/bob/charlie only -- the relay node built below is
+    // never part of this ring.
+    let node1_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let test_keys = TestKeyPair::new();
+    let dkg_token = test_keys
+        .create_dkg_jwt(TEST_FRESH_DKG_RING_ID)
+        .expect("Failed to create JWT");
+    let result = node1_service
+        .start_dkg(
+            create_authenticated_request(
+                StartDkgRequest {
+                    ring_id: TEST_FRESH_DKG_RING_ID.to_string(),
+                },
+                &dkg_token,
+            )
+            .unwrap(),
+        )
+        .await;
+    assert!(
+        result.is_ok(),
+        "start_dkg should succeed: {:?}",
+        result.err()
+    );
+
+    let ring_payload = wait_for_dkg_completion(&network).await;
+    let ring_pk_bytes = hex::decode(&ring_payload.ring_pk).expect("decode ring_pk hex");
+    let aggregate_pk =
+        <DkgImpl as Dkg>::PublicKey::from_bytes(&ring_pk_bytes).expect("deserialize public key");
+
+    let secret_message = b"relayed by a node that never joined this ring";
+    let ciphertext_context = generate_test_context(&ring_pk_bytes);
+    let (_, encrypted_secret, proof) =
+        PreImpl::encrypt_secret(&aggregate_pk, secret_message, None, &ciphertext_context)
+            .expect("Encryption should succeed");
+    let secret_bytes = serde_json::to_vec(&encrypted_secret).expect("serialize secret");
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .clone()
+        .expect("PRE tests require DummyBulletin");
+    let object_id = setup_document_in_bulletin(&dummy_bulletin, &secret_bytes, proof).await;
+
+    let (bob_sk, bob_pk) = PreImpl::generate_keypair();
+    let bob_pk_bytes = CryptoSerialize::to_bytes(&bob_pk).expect("serialize Bob's public key");
+
+    let (pre_token, _) = test_keys
+        .create_pre_jwt(bob_pk_bytes.clone(), &object_id, None, None)
+        .expect("create PRE JWT");
+    let (_, bob_pk_signature) = sign_pre_request(
+        &dummy_bulletin,
+        &ring_payload,
+        &pre_token,
+        &object_id,
+        &bob_sk,
+        &bob_pk,
+        None,
+    );
+
+    // Build the fourth node: its own fresh network and local storage,
+    // sharing the same bulletin as alice/bob/charlie, but registered
+    // nowhere as a ring member -- no `peer_node_keys` entry, and (checked
+    // below) no local `RingShareBundle`/`RingPolyState` of its own.
+    let relay_app_state =
+        create_test_app_state_with_bulletin(true, dummy_bulletin.clone(), &relay_db_name).await;
+    assert!(
+        RingPolyState::load_from_ring_pk_hex(&relay_app_state.local_storage, &ring_payload.ring_pk)
+            .is_err(),
+        "the relay must not have any local ring state for this ring"
+    );
+    let relay_service =
+        PreServiceImpl::<DkgImpl, PreImpl>::with_routes(relay_app_state, &network::V0);
+
+    let request = StartPreRequest {
+        rdr_pk: bob_pk_bytes.clone(),
+        object_id: object_id.clone(),
+        rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+            challenge: bob_pk_signature.challenge,
+            response: bob_pk_signature.response,
+        }),
+        ..Default::default()
+    };
+    let tonic_request = create_authenticated_request(request, &pre_token).unwrap();
+
+    let result = relay_service.start_pre(tonic_request).await;
+    assert!(
+        result.is_ok(),
+        "a node outside the ring should be able to relay a PRE request: {:?}",
+        result.err()
+    );
+
+    let response = result.unwrap().into_inner();
+    use super::coordinator::PreReencryptResponse;
+    let PreReencryptResponse::Direct(reply) =
+        serde_json::from_slice(&response.encrypted_secret).unwrap()
+    else {
+        panic!("expected a direct PRE response")
+    };
+    let xnc_cmt_bytes = hex::decode(&reply.xnc_cmt).unwrap();
+    let xnc_cmt = <PreImpl as ThresholdDealer>::PublicKey::from_bytes(&xnc_cmt_bytes)
+        .expect("deserialize xnc_cmt");
+    let decrypted_message = PreImpl::decrypt_secret(
+        &aggregate_pk,
+        &xnc_cmt,
+        &bob_sk,
+        &reply.secret,
+        &reply.context,
+    )
+    .expect("decryption should succeed");
+    assert_eq!(decrypted_message, secret_message);
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+    cleanup_db(&test_db_path(&relay_db_name));
 }
 
 /// Helper function to wait for DKG completion and return the RingPayload

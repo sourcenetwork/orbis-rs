@@ -610,25 +610,43 @@ where
         // was supplied inline) tells the report verifier to expect the document
         // out-of-band rather than read it from the bulletin; the ciphertext itself is
         // never signed into the statement.
-        let (relay_statement, relay_signature) = build_signed_relay_statement(
-            RelayStatementInputs {
-                ring: authorized.ring_payload.clone(),
-                ring_id: authorized.document_payload.ring_id.clone(),
-                protocol_version: self.routes.version,
-                chain_id: self.state.bulletin.chain_id(),
-                request_id: request_id.clone(),
-                origin_protocol: "pre".to_string(),
-                relayer_node_key: self.state.node_key.clone(),
-                actor_id: authorized.actor_id,
-                object_id: authorized.object_id.clone(),
-                user_signed_at: authorized.token.issued_time,
-                acp_timestamp: authorized.document_payload.timestamp,
-                valid_window: authorized.valid_window.clone(),
-                document_inline: authorized.is_inline,
-            },
-            &self.state.local_storage,
-        )
-        .map_err(|e| PreError::Generic(format!("Failed to build relay statement: {}", e)))?;
+        //
+        // Only attempted when this node is itself a ring member -- see the matching
+        // comment in `sign::v0::service::stages::prepare_sign_relay` for why a pure,
+        // never-joined relay has no committee seat to sign such a statement about, and
+        // why leaving `relay_statement`/`relay_signature` as `None`/empty here (already
+        // their wire-level default) is safe: `pre::v0::coordinator::handlers`'
+        // `report_relay_if_bound` already treats a missing statement as best-effort
+        // "nothing to attribute", not an error.
+        let is_ring_member = authorized
+            .ring_payload
+            .peer_node_keys
+            .iter()
+            .any(|key| key == &self.state.node_key);
+        let (relay_statement, relay_signature) = if is_ring_member {
+            let (statement, signature) = build_signed_relay_statement(
+                RelayStatementInputs {
+                    ring: authorized.ring_payload.clone(),
+                    ring_id: authorized.document_payload.ring_id.clone(),
+                    protocol_version: self.routes.version,
+                    chain_id: self.state.bulletin.chain_id(),
+                    request_id: request_id.clone(),
+                    origin_protocol: "pre".to_string(),
+                    relayer_node_key: self.state.node_key.clone(),
+                    actor_id: authorized.actor_id,
+                    object_id: authorized.object_id.clone(),
+                    user_signed_at: authorized.token.issued_time,
+                    acp_timestamp: authorized.document_payload.timestamp,
+                    valid_window: authorized.valid_window.clone(),
+                    document_inline: authorized.is_inline,
+                },
+                &self.state.local_storage,
+            )
+            .map_err(|e| PreError::Generic(format!("Failed to build relay statement: {}", e)))?;
+            (Some(statement), signature)
+        } else {
+            (None, Vec::new())
+        };
 
         let ctx_document = authorized
             .is_inline
@@ -654,7 +672,7 @@ where
             derivation: authorized.derivation,
             salt: authorized.salt,
             valid_window: authorized.valid_window,
-            relay_statement: Some(relay_statement),
+            relay_statement,
             relay_signature,
             document: ctx_document,
             audit_target_object_id: authorized.audit_target_object_id,

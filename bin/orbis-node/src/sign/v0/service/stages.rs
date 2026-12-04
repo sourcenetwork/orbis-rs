@@ -345,25 +345,48 @@ where
         // `unauthorized_request`. `relay_acp_timestamp` is the exact timestamp taken
         // during authorization, reused here so it cannot drift across a window
         // boundary.
-        let (relay_statement, relay_signature) = build_signed_relay_statement(
-            RelayStatementInputs {
-                ring: authorized.ring_payload.clone(),
-                ring_id: authorized.key_derivation.ring_id.clone(),
-                protocol_version: self.routes.version,
-                chain_id: self.state.bulletin.chain_id(),
-                request_id: request_id.clone(),
-                origin_protocol: "sign".to_string(),
-                relayer_node_key: self.state.node_key.clone(),
-                actor_id: authorized.actor_id,
-                object_id: authorized.derivation_id.clone(),
-                user_signed_at: authorized.token.issued_time,
-                acp_timestamp: authorized.relay_acp_timestamp,
-                valid_window: authorized.valid_window.clone(),
-                document_inline: false,
-            },
-            &self.state.local_storage,
-        )
-        .map_err(|e| SignError::Generic(format!("Failed to build relay statement: {}", e)))?;
+        //
+        // Only attempted when this node is itself a ring member: `unauthorized_request`
+        // attribution is inherently about a *committee member* misbehaving, encoded via
+        // that member's seat number (`determine_session_node_id`), so a pure relay that
+        // never joined this ring has no such seat to sign a statement about --
+        // `build_signed_relay_statement` would just reject it
+        // (`relay_statement_builder_rejects_relayer_key_outside_ring`). That's fine:
+        // `relay_statement`/`relay_signature` are already `Option`/empty on the wire for
+        // exactly this case, and every receiving peer's attribution attempt already
+        // treats a missing statement as "nothing to attribute" rather than an error (see
+        // `sign::v0::coordinator::handlers`' `ctx.relay_statement` checks) -- so skipping
+        // it here only means this relay can't later be blamed through this one
+        // mechanism, never that the relayed request itself is blocked.
+        let is_ring_member = authorized
+            .ring_payload
+            .peer_node_keys
+            .iter()
+            .any(|key| key == &self.state.node_key);
+        let (relay_statement, relay_signature) = if is_ring_member {
+            let (statement, signature) = build_signed_relay_statement(
+                RelayStatementInputs {
+                    ring: authorized.ring_payload.clone(),
+                    ring_id: authorized.key_derivation.ring_id.clone(),
+                    protocol_version: self.routes.version,
+                    chain_id: self.state.bulletin.chain_id(),
+                    request_id: request_id.clone(),
+                    origin_protocol: "sign".to_string(),
+                    relayer_node_key: self.state.node_key.clone(),
+                    actor_id: authorized.actor_id,
+                    object_id: authorized.derivation_id.clone(),
+                    user_signed_at: authorized.token.issued_time,
+                    acp_timestamp: authorized.relay_acp_timestamp,
+                    valid_window: authorized.valid_window.clone(),
+                    document_inline: false,
+                },
+                &self.state.local_storage,
+            )
+            .map_err(|e| SignError::Generic(format!("Failed to build relay statement: {}", e)))?;
+            (Some(statement), signature)
+        } else {
+            (None, Vec::new())
+        };
 
         let ring = RingConfig {
             ring_id: authorized.key_derivation.ring_id.clone(),
@@ -384,7 +407,7 @@ where
             derivation_id: authorized.derivation_id,
             valid_window: authorized.valid_window,
             key_derivation: authorized.key_derivation,
-            relay_statement: Some(relay_statement),
+            relay_statement,
             relay_signature,
         }));
 
