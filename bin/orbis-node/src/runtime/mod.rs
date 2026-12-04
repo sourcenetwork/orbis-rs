@@ -288,80 +288,79 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
     // absent one — so an empty value here means "not configured," the same
     // as the flag being omitted entirely, not a literal empty rp_id/origin.
     let non_empty = |value: Option<String>| value.filter(|s| !s.is_empty());
-    // Built once at startup, not per request — it owns its own live-DNS
-    // resolver config, which isn't free to rebuild on every email-evidence
-    // request. `None` (the flag unset) rejects every such request on this
-    // node, the safe default.
+    // Built once at startup, not per request — it owns its own DNS resolver
+    // config, which isn't free to rebuild on every email-evidence request.
+    // `None` (the flag unset) rejects every such request on this node, the
+    // safe default.
     //
-    // TODO(DNSSEC): `new_system_conf()`'s resolver never validates DNSSEC —
-    // confirmed from mail_auth::dns::DnssecStatus's own doc comment: "The
-    // built-in backends do not validate DNSSEC and always report
-    // DnssecStatus::Indeterminate." A spoofed/poisoned DNS answer for the
-    // sending domain's `<selector>._domainkey.<domain>` TXT record would be
-    // trusted as-is. Mitigated today only if the node's configured OS
-    // resolver happens to itself validate DNSSEC (common for enterprise/
-    // cloud DNS, e.g. 1.1.1.1 / 8.8.8.8) — an operational assumption, not
-    // something this code verifies. To actually close this: (1) supply a
-    // validating `mail_auth::DnsCache` (the seam already exists — see
-    // `crate::...::email_auth`/`orbis_email::verify_email_message_with_cache`
-    // — populated from a resolver that performs real chain validation and
-    // sets `RecordSet::dnssec_status` accordingly), and (2) `orbis-email`'s
-    // own `check_verified_results` needs to actually read that field and
-    // reject anything but `DnssecStatus::Secure` — it doesn't inspect it at
-    // all today, so step (1) alone wouldn't yet matter.
+    // DKIM key resolution for a live (non-pinned) request is DNSSEC-
+    // validated unconditionally — see `orbis_email::LiveDnssecCache`'s own
+    // doc comment for why `check_verified_results` reading
+    // `RecordSet::dnssec_status` (an earlier version of this comment's own
+    // plan) turned out not to be implementable: that field doesn't exist
+    // for TXT lookups at all, which is all DKIM key resolution ever uses.
+    // `email_authenticator` itself is now always the zero-nameserver,
+    // can't-touch-the-network authenticator described below, in both
+    // modes — the DNSSEC-sensitive lookup happens entirely inside
+    // `orbis_email::LiveDnssecCache`'s own resolver, never through
+    // `mail-auth`'s.
     // `--email-evidence-enabled` deliberately has no `env` attribute of
     // its own (see that field's own doc comment) — resolved here instead,
     // tolerating an empty `ORBIS_EMAIL_EVIDENCE_ENABLED` the same way
     // `non_empty` already does for every other flag.
     let email_evidence_enabled = config.args.email_evidence_enabled
         || std::env::var_os("ORBIS_EMAIL_EVIDENCE_ENABLED").is_some_and(|value| value == "true");
-    // Resolved before the authenticator itself, so pinned-key mode (a
-    // file is configured) can build an authenticator that can't touch the
-    // network at all, instead of merely preferring not to.
     let email_dkim_keys_file_path = non_empty(config.args.email_dkim_keys_file.clone());
     let email_authenticator = email_evidence_enabled.then(|| {
-        Arc::new(if email_dkim_keys_file_path.is_some() {
-            // Pinned-key mode: a resolver with zero configured
-            // nameservers, so *every* lookup it could ever attempt fails
-            // immediately rather than reaching the network — not just
-            // the primary `<selector>._domainkey.<domain>` lookup this
-            // crate's own `orbis_email::PinnedDnsCache`/
-            // `unpinned_signing_keys_present` pre-check covers, but also
-            // `mail-auth`'s own secondary TXT lookups (ATPS third-party-
-            // signing checks, DKIM failure-report addresses) confirmed in
-            // its source to go through that exact same cache on a path
-            // the pre-check doesn't enumerate — a hand-maintained list of
-            // "every lookup mail-auth might ever issue" is one mail-auth
-            // upgrade away from silently going stale, where "the
-            // resolver itself has nowhere to send a query" can't. (Spiked
-            // directly against this exact construction: it succeeds, and
-            // a lookup against it errors in under a millisecond — never
-            // a hang, never a socket.)
+        // A resolver with zero configured nameservers, so *every* lookup
+        // it could ever attempt fails immediately rather than reaching
+        // the network — not just the primary `<selector>._domainkey.<domain>`
+        // lookup this crate's own `orbis_email::EmailDnsCache`/
+        // `unpinned_signing_keys_present` pre-check covers, but also
+        // `mail-auth`'s own secondary TXT lookups (ATPS third-party-
+        // signing checks, DKIM failure-report addresses) confirmed in its
+        // source to go through that exact same cache on a path the
+        // pre-check doesn't enumerate — a hand-maintained list of "every
+        // lookup mail-auth might ever issue" is one mail-auth upgrade
+        // away from silently going stale, where "the resolver itself has
+        // nowhere to send a query" can't. (Spiked directly against this
+        // exact construction: it succeeds, and a lookup against it errors
+        // in under a millisecond — never a hang, never a socket.) Safe
+        // unconditionally now, not just in pinned-key mode: the live mode
+        // below never asks this authenticator to resolve anything either
+        // — its own DKIM key lookup runs entirely inside
+        // `orbis_email::LiveDnssecCache`'s own validating resolver.
+        Arc::new(
             mail_auth::MessageAuthenticator::new(
                 mail_auth::hickory_resolver::config::ResolverConfig::from_name_servers(vec![]),
                 mail_auth::hickory_resolver::config::ResolverOpts::default(),
             )
-            .expect("failed to initialize offline (pinned-key-mode) DKIM authenticator")
-        } else {
-            mail_auth::MessageAuthenticator::new_system_conf()
-                .expect("failed to initialize mail-auth DKIM authenticator")
-        })
+            .expect("failed to initialize offline DKIM authenticator"),
+        )
     });
-    // Pinned-key mode: an operator-curated file stands in for live DNS
-    // entirely (see `orbis_email::PinnedDnsCache`'s own doc comment). Only
-    // meaningful alongside `email_authenticator` above, so it's gated the
-    // same way; a present-but-empty path (the `${VAR:-}` Compose pattern
-    // this whole function already follows for `webauthn_rp_id`/`origin`)
-    // is "not configured," same as the flag being omitted entirely.
+    // Chosen once at startup: an operator-curated file
+    // (`orbis_email::PinnedDnsCache`'s own doc comment — the way to accept
+    // senders that don't deploy DNSSEC, by vetting their key out of band),
+    // or, the default, live per-message DNSSEC-validated resolution
+    // (`orbis_email::LiveDnssecCache`'s own doc comment). Always `Some`
+    // alongside `email_authenticator` above — there is no third,
+    // unvalidated-live mode to fall back to (see `orbis_email::EmailDnsCache`'s
+    // own doc comment).
     let email_dns_cache = email_evidence_enabled.then(|| {
-        email_dkim_keys_file_path.map(|path| {
-            Arc::new(
+        Arc::new(match email_dkim_keys_file_path {
+            Some(path) => orbis_email::EmailDnsCache::Pinned(
                 orbis_email::PinnedDnsCache::load_from_file(std::path::Path::new(&path))
                     .expect("failed to load pinned DKIM keys file"),
-            )
+            ),
+            None => orbis_email::EmailDnsCache::Live(Box::new(
+                orbis_email::LiveDnssecCache::new(
+                    constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                    constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+                )
+                .expect("failed to initialize DNSSEC-validating DKIM resolver"),
+            )),
         })
     });
-    let email_dns_cache = email_dns_cache.flatten();
     let app_state = AppState::<DkgImpl>::new(
         config.identity.node_key.clone(),
         config.network.clone(),

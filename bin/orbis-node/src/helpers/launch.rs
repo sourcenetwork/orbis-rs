@@ -275,8 +275,10 @@ pub struct Args {
     pub webauthn_origin: Option<String>,
     /// Accept DKIM-verified email evidence in place of a JWT (see
     /// `orbis-email`). Off by default — the safe default for a ring that
-    /// doesn't use email authentication. Key resolution uses this node's
-    /// own live DNS unless `--email-dkim-keys-file` is also set.
+    /// doesn't use email authentication. Key resolution is DNSSEC-validated
+    /// live DNS (`orbis_email::LiveDnssecCache`) unless
+    /// `--email-dkim-keys-file` is also set; there is no unvalidated-live
+    /// mode.
     ///
     /// Deliberately *not* `env = "ORBIS_EMAIL_EVIDENCE_ENABLED"` here:
     /// clap's own bool-from-env parsing requires the value to be exactly
@@ -291,10 +293,12 @@ pub struct Args {
     #[arg(long)]
     pub email_evidence_enabled: bool,
     /// Resolve DKIM keys for email-authorized requests from this fixed,
-    /// operator-curated file instead of live DNS (see
-    /// `orbis_email::PinnedDnsCache`'s own doc comment for when to prefer
-    /// this). Only takes effect when `--email-evidence-enabled` is also
-    /// set; omit to keep resolving over live DNS.
+    /// operator-curated file instead of live DNSSEC-validated DNS (see
+    /// `orbis_email::PinnedDnsCache`'s own doc comment) — the way to accept
+    /// senders whose domain doesn't deploy DNSSEC, by vetting their key out
+    /// of band instead of relying on live DNS for it. Only takes effect
+    /// when `--email-evidence-enabled` is also set; omit to resolve every
+    /// key live instead.
     #[arg(long, env = "ORBIS_EMAIL_DKIM_KEYS_FILE")]
     pub email_dkim_keys_file: Option<String>,
 }
