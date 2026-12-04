@@ -17,14 +17,17 @@
 //! bogus content just fails to collect a valid signature; it cannot forge
 //! or install an approval.
 //!
-//! The coordinator itself currently still needs to be a ring member in
-//! practice: it resolves the ring's public polynomial (needed to verify
+//! The coordinator resolves the ring's public polynomial (needed to verify
 //! each peer's signature share as it arrives, and to derive the key FROST
-//! binds into its signature) from its own locally-cached DKG bundle, which
-//! only a current or former member has. A genuinely non-member node
-//! (a pure relay) will fail here before ever reaching the signing
-//! protocol. Fetching the polynomial from a ring member on demand instead
-//! is tracked separately, not done in this change.
+//! binds into its signature) from its own locally-cached DKG bundle when
+//! it's a current or former ring member, and otherwise -- a genuinely
+//! non-member node acting as a pure relay -- by asking one of the ring's
+//! own members over the network instead
+//! (`helpers::ring::resolve_ring_poly_state`). That peer's answer is
+//! trusted only once its polynomial's constant term is checked against the
+//! chain-registered `ring_pk`, so a dishonest peer can make this one
+//! request fail but can't forge a result or get an innocent peer punished;
+//! see that function's doc comment for the full argument.
 //!
 //! No dedup, no persisted status: a failed attempt (e.g. a transient
 //! network hiccup) is simply retried by calling this again, and a
@@ -36,8 +39,7 @@ use crate::app_state::AppState;
 use crate::governance::v0::error::GovernanceError;
 use crate::helpers::node_routes::{peer_ids_from_routes, resolve_node_routes};
 use crate::helpers::protocol_version::read_ring_for_route;
-use crate::helpers::ring::RingConfig;
-use crate::ring_state::RingPolyState;
+use crate::helpers::ring::{resolve_ring_poly_state, RingConfig};
 use crate::sign::v0::coordinator::{SignCoordinator, SignResponse, SigningOptions};
 use crate::sign::v0::helpers::ring_state_update_message;
 use crate::sign::v0::messages::{
@@ -145,11 +147,18 @@ where
                 .map_err(GovernanceError::InvalidInput)?;
         let peer_ids = peer_ids_from_routes(&routes_resolved);
         let total_participants = peer_ids.len();
-        let poly_state =
-            RingPolyState::load_from_ring_pk_hex(&self.state.local_storage, &ring_payload.ring_pk)
-                .map_err(|e| {
-                    GovernanceError::Storage(format!("Failed to load ring polynomial state: {e}"))
-                })?;
+        let poly_state = resolve_ring_poly_state::<D>(
+            &self.state.local_storage,
+            &self.state.network,
+            &self.state.peer_connection_pool,
+            self.routes.ring_poly_alpn,
+            &ring_pk_bytes,
+            &peer_ids,
+        )
+        .await
+        .map_err(|e| {
+            GovernanceError::Storage(format!("Failed to resolve ring polynomial state: {e}"))
+        })?;
         let ring = RingConfig {
             ring_id: req.ring_id.clone(),
             ring_pk_bytes,

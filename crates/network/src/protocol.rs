@@ -10,6 +10,12 @@ pub struct ProtocolRoutes {
     pub sign_alpn: &'static [u8],
     pub reporting_health_alpn: &'static [u8],
     pub pet_check_alpn: &'static [u8],
+    /// Stateless, unauthenticated "what is this ring's current public
+    /// polynomial" query. Lets a node that isn't (or isn't yet) a ring
+    /// member, and so holds no local `RingShareBundle` for it, still relay
+    /// a Sign/PRE/governance request to the ring — see
+    /// `helpers::ring::resolve_ring_poly_state`.
+    pub ring_poly_alpn: &'static [u8],
 }
 
 /// Version 0 routes.
@@ -24,6 +30,7 @@ pub const V0: ProtocolRoutes = ProtocolRoutes {
     sign_alpn: b"orbis/sign/0",
     reporting_health_alpn: b"orbis/reporting/health/0",
     pet_check_alpn: b"orbis/pet-check/0",
+    ring_poly_alpn: b"orbis/ring-poly/0",
 };
 
 /// Protocol versions served by this binary.
@@ -54,6 +61,7 @@ mod tests {
             sign_alpn,
             reporting_health_alpn,
             pet_check_alpn,
+            ring_poly_alpn,
         } = V0;
         assert_eq!(dkg_control_alpn, b"orbis/dkg-control/0");
         assert_eq!(dkg_private_alpn, b"orbis/dkg-private/0");
@@ -61,6 +69,7 @@ mod tests {
         assert_eq!(sign_alpn, b"orbis/sign/0");
         assert_eq!(reporting_health_alpn, b"orbis/reporting/health/0");
         assert_eq!(pet_check_alpn, b"orbis/pet-check/0");
+        assert_eq!(ring_poly_alpn, b"orbis/ring-poly/0");
         let installed = [
             dkg_control_alpn,
             dkg_private_alpn,
@@ -68,6 +77,7 @@ mod tests {
             sign_alpn,
             reporting_health_alpn,
             pet_check_alpn,
+            ring_poly_alpn,
         ];
         assert!(!installed.contains(&b"orbis/dkg/0".as_slice()));
     }

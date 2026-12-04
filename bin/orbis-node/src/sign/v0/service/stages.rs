@@ -27,9 +27,8 @@ use crate::constants::{JWT_CLOCK_SKEW_LEEWAY_SECS, MAX_JWT_BYTES, MAX_TOKEN_LIFE
 use crate::helpers::auth::{client_valid_window, request_actor};
 use crate::helpers::jti_replay::record_client_jti_after_acp;
 use crate::helpers::node_routes::resolve_and_validate_peer_ids;
-use crate::helpers::ring::RingConfig;
+use crate::helpers::ring::{resolve_ring_poly_state, RingConfig};
 use crate::reporting::v0::{build_signed_relay_statement, RelayStatementInputs};
-use crate::ring_state::RingPolyState;
 use crate::sign::v0::coordinator::{SignCoordinator, SigningOptions};
 use crate::sign::v0::email_auth;
 use crate::sign::v0::helpers::{
@@ -328,12 +327,17 @@ where
 
         let request_id = rand::random::<u64>().to_string();
         let total_participants = peer_ids.len();
-        let poly_state = RingPolyState::load_from_ring_pk_hex(
+        let poly_state = resolve_ring_poly_state::<D>(
             &self.state.local_storage,
-            &authorized.ring_payload.ring_pk,
+            &self.state.network,
+            &self.state.peer_connection_pool,
+            self.routes.ring_poly_alpn,
+            &ring_pk_bytes,
+            &peer_ids,
         )
+        .await
         .map_err(|e| {
-            SignError::RingState(format!("Failed to load ring polynomial state: {}", e))
+            SignError::RingState(format!("Failed to resolve ring polynomial state: {}", e))
         })?;
 
         // The relayer signs a record that it forwarded this request (after passing its
