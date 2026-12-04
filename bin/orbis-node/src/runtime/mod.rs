@@ -353,8 +353,11 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
                     .expect("failed to load pinned DKIM keys file"),
             ),
             None => orbis_email::EmailDnsCache::Live(Box::new(
-                orbis_email::LiveDnssecCache::new()
-                    .expect("failed to initialize DNSSEC-validating DKIM resolver"),
+                orbis_email::LiveDnssecCache::new(
+                    constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                    constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+                )
+                .expect("failed to initialize DNSSEC-validating DKIM resolver"),
             )),
         })
     });

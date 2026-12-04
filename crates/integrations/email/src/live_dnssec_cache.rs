@@ -15,10 +15,20 @@
 //! one lookup), and only ever hands a key that chained to a trust anchor
 //! into `mail-auth` — through the same [`mail_auth::DnsCache`] seam
 //! [`crate::PinnedDnsCache`] uses for operator-pinned keys, via the same
-//! shared [`crate::dns_map_cache::MapCache`]. The difference from that type
-//! is only *when* the cache gets populated: live, per message, from a real
-//! DNSSEC-validated answer, instead of once at startup from an operator's
-//! file.
+//! [`crate::dns_map_cache::MapCache`] type.
+//!
+//! Unlike [`crate::PinnedDnsCache`], though, [`LiveDnssecCache`] itself
+//! holds no cache at all between calls: [`LiveDnssecCache::prepare`] builds
+//! a fresh, empty `MapCache` for every message, resolves only that
+//! message's own signer(s) into it, and hands it back for `verify_dkim` to
+//! read once before it's dropped. A sender who controls a DNSSEC-signed
+//! zone can invent a fresh selector for every message it sends (any
+//! wildcard `*._domainkey` record resolves all of them), so a cache that
+//! instead persisted every key it ever resolved on `self` would grow one
+//! entry per distinct selector for as long as the node ran, with no way
+//! for an operator to bound it — resolving into a scratch cache scoped to
+//! one message closes that off entirely, rather than needing eviction
+//! logic to chase it down later.
 //!
 //! A key that resolves but isn't `Secure` (most of the internet today:
 //! plenty of legitimate senders simply don't sign their zone) is rejected
@@ -32,15 +42,21 @@ use hickory_resolver::proto::dnssec::Proof;
 use hickory_resolver::proto::rr::{Name, RData, Record};
 use hickory_resolver::TokioResolver;
 use mail_auth::dkim::DomainKey;
-use mail_auth::dns::{DnsCache, NoCache, ResolverCache, TxtRecordParser};
+use mail_auth::dns::{ResolverCache, TxtRecordParser};
 use mail_auth::{AuthenticatedMessage, TxtRecord};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A DKIM key cache that resolves every lookup live, through its own
 /// DNSSEC-validating resolver — see this module's own doc comment.
+/// `max_signatures_per_message`/`resolution_budget` are the caller's own
+/// policy (`orbis-node`'s `constants::MAX_DKIM_SIGNATURES_PER_MESSAGE`/
+/// `constants::DKIM_DNSSEC_RESOLUTION_BUDGET` in production), not a value
+/// this crate picks for itself — see [`LiveDnssecCache::new`].
 pub struct LiveDnssecCache {
     resolver: TokioResolver,
-    txt: MapCache,
+    max_signatures_per_message: usize,
+    resolution_budget: Duration,
 }
 
 // `TokioResolver` has no `Debug` impl (confirmed: `Resolver<P>` only
@@ -49,30 +65,6 @@ pub struct LiveDnssecCache {
 impl std::fmt::Debug for LiveDnssecCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveDnssecCache").finish_non_exhaustive()
-    }
-}
-
-impl DnsCache for LiveDnssecCache {
-    type Txt = MapCache;
-    type Mx = NoCache;
-    type Ipv4 = NoCache;
-    type Ipv6 = NoCache;
-    type Ptr = NoCache;
-
-    fn txt(&self) -> Option<&Self::Txt> {
-        Some(&self.txt)
-    }
-    fn mx(&self) -> Option<&Self::Mx> {
-        None
-    }
-    fn ipv4(&self) -> Option<&Self::Ipv4> {
-        None
-    }
-    fn ipv6(&self) -> Option<&Self::Ipv6> {
-        None
-    }
-    fn ptr(&self) -> Option<&Self::Ptr> {
-        None
     }
 }
 
@@ -150,25 +142,32 @@ impl LiveDnssecCache {
     /// whatever this host's configured nameserver does or doesn't
     /// validate itself.
     ///
+    /// `max_signatures_per_message`/`resolution_budget` bound every
+    /// [`Self::prepare`] call made through the returned cache — see
+    /// that method's own doc comment.
+    ///
     /// # Errors
     ///
     /// Returns an error if the system DNS configuration cannot be read or
     /// the resolver cannot be built.
-    pub fn new() -> Result<Self, hickory_resolver::net::NetError> {
+    pub fn new(
+        max_signatures_per_message: usize,
+        resolution_budget: Duration,
+    ) -> Result<Self, hickory_resolver::net::NetError> {
         let mut builder = TokioResolver::builder_tokio()?;
         builder.options_mut().validate = true;
         Ok(Self {
             resolver: builder.build()?,
-            txt: MapCache::default(),
+            max_signatures_per_message,
+            resolution_budget,
         })
     }
 
     async fn resolve_dkim_key(
         &self,
-        domain: &str,
-        selector: &str,
+        fqdn: Box<str>,
+        scratch: &MapCache,
     ) -> Result<(), DnssecLookupError> {
-        let fqdn = domain_key_fqdn(domain, selector);
         let name =
             Name::from_str_relaxed(fqdn.as_ref()).map_err(|_| DnssecLookupError::NoAnswer)?;
         let lookup = self
@@ -180,33 +179,64 @@ impl LiveDnssecCache {
         let entries = proven_secure_txt(lookup.answers())?;
         let key =
             DomainKey::parse_records(&entries).map_err(|_| DnssecLookupError::InvalidRecord)?;
-        self.txt
-            .insert(fqdn, TxtRecord::DomainKey(Arc::new(key)), valid_until);
+        scratch.insert(fqdn, TxtRecord::DomainKey(Arc::new(key)), valid_until);
         Ok(())
     }
 
-    /// Resolves and caches every `(d=, s=)` pair `parsed`'s own
-    /// `DKIM-Signature` header(s) name, through this cache's validating
-    /// resolver — must run before `parsed` is handed to
-    /// [`crate::verify_email_message_with_cache`] with this cache, the
-    /// same way an operator's pinned-keys file must already be loaded
-    /// before using [`crate::PinnedDnsCache`]. Fails closed for the whole
-    /// message if even one signer's key can't be proven `Secure`.
+    /// Resolves every `(d=, s=)` pair `parsed`'s own `DKIM-Signature`
+    /// header(s) name, through this cache's validating resolver, into a
+    /// fresh [`MapCache`] scoped to just this one message — never `self`;
+    /// see this module's own doc comment for why. The caller hands the
+    /// returned cache to [`crate::verify_email_message_with_cache`] for
+    /// this one message, then drops it, the same way an operator's
+    /// pinned-keys file is already loaded before using
+    /// [`crate::PinnedDnsCache`]. Fails closed for the whole message if
+    /// even one signer's key can't be proven `Secure`, if the message
+    /// names more than this cache's own `max_signatures_per_message`
+    /// distinct signers, or if resolving them all together takes longer
+    /// than its `resolution_budget` (both set once, in [`Self::new`]).
     pub(crate) async fn prepare(
         &self,
         parsed: &AuthenticatedMessage<'_>,
-    ) -> Result<(), crate::VerifyError> {
-        for header in parsed.dkim_signatures() {
-            let domain: &str = &header.header.d;
-            let selector: &str = &header.header.s;
-            self.resolve_dkim_key(domain, selector).await.map_err(|_| {
-                crate::VerifyError::DnssecValidationFailed {
-                    domain: domain.to_string(),
-                    selector: selector.to_string(),
-                }
-            })?;
+    ) -> Result<MapCache, crate::VerifyError> {
+        let signatures = parsed.dkim_signatures();
+        if signatures.len() > self.max_signatures_per_message {
+            return Err(crate::VerifyError::TooManySignatures {
+                count: signatures.len(),
+                limit: self.max_signatures_per_message,
+            });
         }
-        Ok(())
+        let scratch = MapCache::default();
+        let resolve_all = async {
+            for header in signatures {
+                let domain: &str = &header.header.d;
+                let selector: &str = &header.header.s;
+                let fqdn = domain_key_fqdn(domain, selector);
+                // A message naming the same (domain, selector) pair more
+                // than once — whether through a literal duplicate header
+                // or two signatures that happen to share one — only ever
+                // needs one live resolution. `scratch` doubles as the
+                // "already resolved this call" check: it starts empty
+                // every call (see this module's own doc comment), so a
+                // hit here can only be from earlier in this same loop.
+                if scratch.get::<str>(&fqdn).is_some() {
+                    continue;
+                }
+                self.resolve_dkim_key(fqdn, &scratch).await.map_err(|_| {
+                    crate::VerifyError::DnssecValidationFailed {
+                        domain: domain.to_string(),
+                        selector: selector.to_string(),
+                    }
+                })?;
+            }
+            Ok(())
+        };
+        tokio::time::timeout(self.resolution_budget, resolve_all)
+            .await
+            .map_err(|_| crate::VerifyError::DnssecResolutionTimedOut {
+                limit_secs: self.resolution_budget.as_secs(),
+            })??;
+        Ok(scratch)
     }
 }
 
@@ -214,6 +244,79 @@ impl LiveDnssecCache {
 mod tests {
     use super::*;
     use hickory_resolver::proto::rr::rdata::TXT;
+
+    /// This crate no longer picks its own signature-count/time bounds (see
+    /// [`LiveDnssecCache::new`] — that's the caller's policy now, e.g.
+    /// `orbis-node`'s own constants); these are just this test module's
+    /// stand-in values, deliberately small so a "just over the limit" test
+    /// doesn't need to build a large message.
+    const TEST_MAX_SIGNATURES_PER_MESSAGE: usize = 3;
+    const TEST_RESOLUTION_BUDGET: Duration = Duration::from_secs(10);
+
+    fn test_cache() -> LiveDnssecCache {
+        LiveDnssecCache::new(TEST_MAX_SIGNATURES_PER_MESSAGE, TEST_RESOLUTION_BUDGET)
+            .expect("live DNSSEC resolver")
+    }
+
+    /// Builds a raw message carrying `count` `DKIM-Signature` headers, all
+    /// identical — a cheap way to get `AuthenticatedMessage::dkim_signatures()`
+    /// to report `count` entries without signing `count` separate messages.
+    /// Entirely offline: `prepare`'s own signature-count check runs before
+    /// any network lookup, so what the signature(s) actually say never
+    /// matters for this test.
+    fn message_with_n_identical_signatures(count: usize) -> Vec<u8> {
+        let signing_key =
+            crate::test_support::TestSigningKey::generate("example.test", "orbistest");
+        let signed = signing_key.sign_message("alice@example.test", "ring@orbis.test", "body");
+        let signed_text = String::from_utf8(signed.clone()).expect("ascii test message");
+        let message_start = signed_text
+            .find("From: ")
+            .expect("signed test message starts its own headers with From:");
+        let (dkim_header, message) = signed_text.split_at(message_start);
+        format!("{}{message}", dkim_header.repeat(count)).into_bytes()
+    }
+
+    /// Exactly `TEST_MAX_SIGNATURES_PER_MESSAGE` signatures must still be
+    /// accepted by the count check — only *more* than the limit is
+    /// rejected.
+    #[tokio::test]
+    async fn prepare_accepts_a_message_at_the_signature_limit() {
+        let raw = message_with_n_identical_signatures(TEST_MAX_SIGNATURES_PER_MESSAGE);
+        let parsed = AuthenticatedMessage::parse(&raw).expect("message parses");
+        assert_eq!(
+            parsed.dkim_signatures().len(),
+            TEST_MAX_SIGNATURES_PER_MESSAGE
+        );
+
+        let result = test_cache().prepare(&parsed).await;
+        assert!(
+            !matches!(result, Err(crate::VerifyError::TooManySignatures { .. })),
+            "a message at exactly the limit must not be rejected for carrying too many \
+             signatures: {result:?}"
+        );
+    }
+
+    /// The real gap this cap closes: a message naming more distinct
+    /// signers than any genuine deployment would must be rejected before
+    /// `prepare` ever issues a single live DNSSEC lookup for it — not
+    /// merely eventually, after resolving as many as it can.
+    #[tokio::test]
+    async fn prepare_rejects_a_message_over_the_signature_limit() {
+        let raw = message_with_n_identical_signatures(TEST_MAX_SIGNATURES_PER_MESSAGE + 1);
+        let parsed = AuthenticatedMessage::parse(&raw).expect("message parses");
+        assert_eq!(
+            parsed.dkim_signatures().len(),
+            TEST_MAX_SIGNATURES_PER_MESSAGE + 1
+        );
+
+        let result = test_cache().prepare(&parsed).await;
+        assert!(matches!(
+            result,
+            Err(crate::VerifyError::TooManySignatures { count, limit })
+                if count == TEST_MAX_SIGNATURES_PER_MESSAGE + 1
+                    && limit == TEST_MAX_SIGNATURES_PER_MESSAGE
+        ));
+    }
 
     /// Manual sanity check against real infrastructure, not run as part of
     /// the normal suite (`cargo test -- --ignored` to run it): confirms
@@ -237,7 +340,7 @@ mod tests {
         // "does chain validation work at all." A real DKIM selector's own
         // TXT answer is ordinarily just the one key record, nowhere near
         // this size.
-        let cache = LiveDnssecCache::new().expect("live DNSSEC resolver");
+        let cache = test_cache();
         let name = Name::from_str_relaxed("cloudflare.com.").expect("valid name");
         let lookup = cache
             .resolver

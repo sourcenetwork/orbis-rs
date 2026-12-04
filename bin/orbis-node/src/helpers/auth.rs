@@ -427,7 +427,11 @@ mod tests {
         let authenticator =
             mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
         let live_cache = orbis_email::EmailDnsCache::Live(Box::new(
-            orbis_email::LiveDnssecCache::new().expect("live DNSSEC resolver"),
+            orbis_email::LiveDnssecCache::new(
+                crate::constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                crate::constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+            )
+            .expect("live DNSSEC resolver"),
         ));
 
         let result = resolve_request_auth::<ToyEndpoint>(

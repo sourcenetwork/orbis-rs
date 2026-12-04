@@ -191,11 +191,14 @@ pub async fn verify_email_message_with_cache<C: mail_auth::DnsCache>(
 /// Same as [`verify_email_message_with_cache`], but takes an
 /// [`EmailDnsCache`] and prepares it first ([`EmailDnsCache::prepare`]) —
 /// the single entry point `orbis-node` uses regardless of which of this
-/// crate's two key-resolution modes is configured. See [`EmailDnsCache`]'s
-/// own doc comment for why there is no third, unvalidated-live mode to
-/// choose between here: this function's `authenticator` is expected to be
-/// the same zero-nameserver authenticator pinned-key mode already requires
-/// (see [`verify_email_message_with_cache`]'s own doc comment) — neither
+/// crate's two key-resolution modes is configured. What `prepare` hands
+/// back, not `cache` itself, is what verification actually reads from for
+/// this one message — see [`EmailDnsCache::prepare`]'s own doc comment for
+/// why. See [`EmailDnsCache`]'s own doc comment for why there is no third,
+/// unvalidated-live mode to choose between here: this function's
+/// `authenticator` is expected to be the same zero-nameserver authenticator
+/// pinned-key mode already requires (see
+/// [`verify_email_message_with_cache`]'s own doc comment) — neither
 /// `EmailDnsCache` variant ever needs `authenticator` itself to reach the
 /// network, so this is safe unconditionally, not just in pinned-key mode.
 pub async fn verify_email_message_auto(
@@ -206,10 +209,10 @@ pub async fn verify_email_message_auto(
     expected_text: &str,
 ) -> Result<String, VerifyError> {
     let parsed = AuthenticatedMessage::parse(raw_message).ok_or(VerifyError::MalformedMessage)?;
-    cache.prepare(&parsed).await?;
+    let prepared = cache.prepare(&parsed).await?;
     verify_parsed_with_cache(
         authenticator,
-        cache,
+        &prepared,
         &parsed,
         claimed_address,
         expected_text,
@@ -218,9 +221,10 @@ pub async fn verify_email_message_auto(
 }
 
 /// Shared body of [`verify_email_message_with_cache`]/[`verify_email_message_auto`]
-/// once `cache` already holds (or, for [`EmailDnsCache::Live`], has just
-/// been populated with) every key this message's `DKIM-Signature`
-/// header(s) need.
+/// once `cache` already holds every key this message's `DKIM-Signature`
+/// header(s) need — for the live branch of the latter, a scratch cache
+/// built from nothing for just this one message (see
+/// [`LiveDnssecCache`]'s own doc comment).
 async fn verify_parsed_with_cache<C: mail_auth::DnsCache>(
     authenticator: &MessageAuthenticator,
     cache: &C,

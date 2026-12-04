@@ -25,7 +25,40 @@ pub enum EmailDnsCache {
     Live(Box<LiveDnssecCache>),
 }
 
-impl DnsCache for EmailDnsCache {
+impl EmailDnsCache {
+    /// Resolves whatever this message's own `DKIM-Signature` header(s)
+    /// need, and hands back the [`PreparedEmailDnsCache`] that
+    /// verification should actually read from for *this one message* —
+    /// never `self`; see that type's own doc comment for why.
+    /// [`Self::Pinned`] does no work here: the operator's file is already
+    /// loaded.
+    pub(crate) async fn prepare<'a>(
+        &'a self,
+        parsed: &AuthenticatedMessage<'_>,
+    ) -> Result<PreparedEmailDnsCache<'a>, VerifyError> {
+        match self {
+            Self::Pinned(cache) => Ok(PreparedEmailDnsCache::Pinned(cache)),
+            Self::Live(cache) => Ok(PreparedEmailDnsCache::Live(cache.prepare(parsed).await?)),
+        }
+    }
+}
+
+/// What one [`EmailDnsCache::prepare`] call hands back, for verifying
+/// exactly one message and then dropping. [`Self::Pinned`] just borrows
+/// the operator's own persistent, bounded, file-backed cache — no copy.
+/// [`Self::Live`] owns a scratch [`MapCache`] that
+/// [`LiveDnssecCache::prepare`] built from nothing for this message's own
+/// signer(s) and nothing else, and that goes out of scope — taking every
+/// key it resolved with it — the moment the one `verify_dkim` call it was
+/// built for returns. See [`LiveDnssecCache`]'s own doc comment for why a
+/// cache that instead accumulated resolved keys across messages would
+/// grow without bound.
+pub(crate) enum PreparedEmailDnsCache<'a> {
+    Pinned(&'a PinnedDnsCache),
+    Live(MapCache),
+}
+
+impl DnsCache for PreparedEmailDnsCache<'_> {
     type Txt = MapCache;
     type Mx = NoCache;
     type Ipv4 = NoCache;
@@ -35,7 +68,7 @@ impl DnsCache for EmailDnsCache {
     fn txt(&self) -> Option<&Self::Txt> {
         match self {
             Self::Pinned(cache) => cache.txt(),
-            Self::Live(cache) => cache.txt(),
+            Self::Live(cache) => Some(cache),
         }
     }
     fn mx(&self) -> Option<&Self::Mx> {
@@ -49,22 +82,5 @@ impl DnsCache for EmailDnsCache {
     }
     fn ptr(&self) -> Option<&Self::Ptr> {
         None
-    }
-}
-
-impl EmailDnsCache {
-    /// Populates whatever this lookup needs before verification runs:
-    /// nothing for [`Self::Pinned`] (already loaded at construction, same
-    /// as today), or a live, per-signer DNSSEC-validated resolution for
-    /// [`Self::Live`] — see [`LiveDnssecCache::prepare`]'s own doc
-    /// comment.
-    pub(crate) async fn prepare(
-        &self,
-        parsed: &AuthenticatedMessage<'_>,
-    ) -> Result<(), VerifyError> {
-        match self {
-            Self::Pinned(_) => Ok(()),
-            Self::Live(cache) => cache.prepare(parsed).await,
-        }
     }
 }

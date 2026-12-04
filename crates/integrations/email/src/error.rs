@@ -23,6 +23,13 @@ pub enum VerifyError {
         "DKIM signer {selector}._domainkey.{domain} did not resolve with a secure DNSSEC chain"
     )]
     DnssecValidationFailed { domain: String, selector: String },
+    #[error(
+        "message carries {count} DKIM-Signature header(s), more than the {limit} this node \
+         will resolve per message"
+    )]
+    TooManySignatures { count: usize, limit: usize },
+    #[error("DKIM key resolution for this message exceeded its {limit_secs}s budget")]
+    DnssecResolutionTimedOut { limit_secs: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]
