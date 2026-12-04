@@ -163,7 +163,11 @@ impl LiveDnssecCache {
         })
     }
 
-    async fn resolve_dkim_key(&self, domain: &str, selector: &str) -> Result<(), DnssecLookupError> {
+    async fn resolve_dkim_key(
+        &self,
+        domain: &str,
+        selector: &str,
+    ) -> Result<(), DnssecLookupError> {
         let fqdn = domain_key_fqdn(domain, selector);
         let name =
             Name::from_str_relaxed(fqdn.as_ref()).map_err(|_| DnssecLookupError::NoAnswer)?;
@@ -174,7 +178,8 @@ impl LiveDnssecCache {
             .map_err(|_| DnssecLookupError::NoAnswer)?;
         let valid_until = lookup.valid_until();
         let entries = proven_secure_txt(lookup.answers())?;
-        let key = DomainKey::parse_records(&entries).map_err(|_| DnssecLookupError::InvalidRecord)?;
+        let key =
+            DomainKey::parse_records(&entries).map_err(|_| DnssecLookupError::InvalidRecord)?;
         self.txt
             .insert(fqdn, TxtRecord::DomainKey(Arc::new(key)), valid_until);
         Ok(())
@@ -194,12 +199,12 @@ impl LiveDnssecCache {
         for header in parsed.dkim_signatures() {
             let domain: &str = &header.header.d;
             let selector: &str = &header.header.s;
-            self.resolve_dkim_key(domain, selector)
-                .await
-                .map_err(|_| crate::VerifyError::DnssecValidationFailed {
+            self.resolve_dkim_key(domain, selector).await.map_err(|_| {
+                crate::VerifyError::DnssecValidationFailed {
                     domain: domain.to_string(),
                     selector: selector.to_string(),
-                })?;
+                }
+            })?;
         }
         Ok(())
     }
@@ -264,7 +269,11 @@ mod tests {
 
     #[test]
     fn rejects_insecure_record() {
-        let record = txt_record("s._domainkey.example.test.", &["v=DKIM1; p=abc"], Proof::Insecure);
+        let record = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Insecure,
+        );
         assert_eq!(
             proven_secure_txt(&[record]),
             Err(DnssecLookupError::NotSecure)
@@ -273,7 +282,11 @@ mod tests {
 
     #[test]
     fn rejects_bogus_record() {
-        let record = txt_record("s._domainkey.example.test.", &["v=DKIM1; p=abc"], Proof::Bogus);
+        let record = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Bogus,
+        );
         assert_eq!(
             proven_secure_txt(&[record]),
             Err(DnssecLookupError::NotSecure)
@@ -306,7 +319,11 @@ mod tests {
 
     #[test]
     fn one_insecure_record_rejects_the_whole_answer() {
-        let secure = txt_record("s._domainkey.example.test.", &["v=DKIM1; p=abc"], Proof::Secure);
+        let secure = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Secure,
+        );
         let insecure = txt_record(
             "s._domainkey.example.test.",
             &["v=DKIM1; p=def"],

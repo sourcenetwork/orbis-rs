@@ -1227,8 +1227,9 @@ async fn verify_pet_audit_authorization_rejects_email_evidence_over_live_dnssec_
     let signing_key =
         TestSigningKey::generate("pet-audit.example.test", "orbistest-pet-audit-live-dns");
     let authenticator = mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
-    let live_cache =
-        EmailDnsCache::Live(Box::new(LiveDnssecCache::new().expect("live DNSSEC resolver")));
+    let live_cache = EmailDnsCache::Live(Box::new(
+        LiveDnssecCache::new().expect("live DNSSEC resolver"),
+    ));
     let operation = PreOperation {
         object_id: object_id.clone(),
         rdr_pk: b"email-rdr-pk".to_vec(),

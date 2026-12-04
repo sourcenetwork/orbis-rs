@@ -178,7 +178,14 @@ pub async fn verify_email_message_with_cache<C: mail_auth::DnsCache>(
     expected_text: &str,
 ) -> Result<String, VerifyError> {
     let parsed = AuthenticatedMessage::parse(raw_message).ok_or(VerifyError::MalformedMessage)?;
-    verify_parsed_with_cache(authenticator, cache, &parsed, claimed_address, expected_text).await
+    verify_parsed_with_cache(
+        authenticator,
+        cache,
+        &parsed,
+        claimed_address,
+        expected_text,
+    )
+    .await
 }
 
 /// Same as [`verify_email_message_with_cache`], but takes an
@@ -200,7 +207,14 @@ pub async fn verify_email_message_auto(
 ) -> Result<String, VerifyError> {
     let parsed = AuthenticatedMessage::parse(raw_message).ok_or(VerifyError::MalformedMessage)?;
     cache.prepare(&parsed).await?;
-    verify_parsed_with_cache(authenticator, cache, &parsed, claimed_address, expected_text).await
+    verify_parsed_with_cache(
+        authenticator,
+        cache,
+        &parsed,
+        claimed_address,
+        expected_text,
+    )
+    .await
 }
 
 /// Shared body of [`verify_email_message_with_cache`]/[`verify_email_message_auto`]

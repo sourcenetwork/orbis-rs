@@ -58,7 +58,10 @@ impl EmailDnsCache {
     /// as today), or a live, per-signer DNSSEC-validated resolution for
     /// [`Self::Live`] — see [`LiveDnssecCache::prepare`]'s own doc
     /// comment.
-    pub(crate) async fn prepare(&self, parsed: &AuthenticatedMessage<'_>) -> Result<(), VerifyError> {
+    pub(crate) async fn prepare(
+        &self,
+        parsed: &AuthenticatedMessage<'_>,
+    ) -> Result<(), VerifyError> {
         match self {
             Self::Pinned(_) => Ok(()),
             Self::Live(cache) => cache.prepare(parsed).await,
