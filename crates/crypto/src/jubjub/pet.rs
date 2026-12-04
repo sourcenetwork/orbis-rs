@@ -6,9 +6,8 @@ use crate::{
         PubShare, TagKnowledgeProof,
     },
 };
-use blake2::Blake2b512;
+use blake2::{Blake2b512, Digest};
 use rand_core::OsRng;
-use sha2::{Digest, Sha512};
 use std::collections::HashSet;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -17,9 +16,9 @@ const NAME: &str = "pet/jubjub";
 /// Domain separator for the PET owner-fingerprint hash-to-scalar. Distinct from
 /// `DERIVATION_DOMAIN` (capability derivation) in `jubjub::pre` so the two
 /// hash-to-scalar uses can never collide on the same input bytes.
-const FINGERPRINT_DOMAIN: &[u8] = b"orbis-jubjub-pet-fingerprint-v1";
+const FINGERPRINT_DOMAIN: &[u8] = b"orbis-jubjub-pet-fingerprint-v2";
 /// Domain separator for the tag-knowledge proof's Fiat-Shamir challenge.
-const TAG_KNOWLEDGE_PROOF_DOMAIN: &[u8] = b"orbis-jubjub-pet-tag-knowledge-proof-v1";
+const TAG_KNOWLEDGE_PROOF_DOMAIN: &[u8] = b"orbis-tag-knowledge-poseidon-v2";
 /// Domain separator for the per-share PET-check DLEQ proof's Fiat-Shamir
 /// challenge. Distinct from `TAG_KNOWLEDGE_PROOF_DOMAIN` and from PRE's own
 /// reencryption-proof domain so a proof from one scheme can never be
@@ -48,10 +47,11 @@ impl Pet for PetNode {
     }
 
     fn owner_fingerprint(owner_id: &[u8]) -> Result<Self::PublicKey> {
-        let mut hasher = Sha512::new();
-        hasher.update(FINGERPRINT_DOMAIN);
-        hasher.update(owner_id);
-        let scalar = Fr::from_le_bytes_mod_order(&hasher.finalize());
+        let transcript = [FINGERPRINT_DOMAIN, owner_id].concat();
+        let scalar = Fr::from_le_bytes_mod_order(&super::poseidon::digest(&transcript));
+        if scalar == Fr::zero() {
+            return Err(CryptoError::ParseError("identity owner fingerprint".into()));
+        }
         Ok(Element::generator() * scalar)
     }
 
@@ -450,25 +450,20 @@ impl PetNode {
     }
 
     /// Fiat-Shamir challenge:
-    /// `Fr::from_le_bytes_mod_order(SHA512(TAG_KNOWLEDGE_PROOF_DOMAIN || compress(R)
+    /// `Fr::from_le_bytes_mod_order(Poseidon(TAG_KNOWLEDGE_PROOF_DOMAIN || compress(R)
     ///   || compress(R1) || tag_transcript_digest))`.
     fn tag_knowledge_proof_challenge(
         ephemeral_point: &Element,
         r1: &Element,
         tag_transcript_digest: &[u8; 32],
     ) -> Result<Fr> {
-        let mut hasher = Sha512::new();
-        hasher.update(TAG_KNOWLEDGE_PROOF_DOMAIN);
-
-        let mut bytes = Vec::with_capacity(ELEMENT_COMPRESSED_SIZE);
-        for point in [ephemeral_point, r1] {
-            bytes.clear();
-            point.write_bytes(&mut bytes)?;
-            hasher.update(&bytes);
-        }
-        hasher.update(tag_transcript_digest);
-
-        Ok(Fr::from_le_bytes_mod_order(&hasher.finalize()))
+        let mut transcript = TAG_KNOWLEDGE_PROOF_DOMAIN.to_vec();
+        ephemeral_point.write_bytes(&mut transcript)?;
+        r1.write_bytes(&mut transcript)?;
+        transcript.extend(tag_transcript_digest);
+        Ok(Fr::from_le_bytes_mod_order(&super::poseidon::digest(
+            &transcript,
+        )))
     }
 
     /// Fiat-Shamir challenge for the per-share PET-check DLEQ proof — see

@@ -7,6 +7,7 @@ license.workspace = true
 
 
 [dependencies]
+hex = { workspace = true, optional = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
 ark-bls12-381 = { version = "0.4", optional = true }
@@ -42,7 +43,7 @@ proptest = "1.6.0"
 default = ["bls12-381"]
 test-helpers = []
 bls12-381 = ["dep:ark-bls12-381", "dep:blstrs", "dep:group"]
-jubjub = ["dep:jubjub", "dep:ff", "dep:group-jubjub", "dep:blake2"]
+jubjub = ["dep:jubjub", "dep:ff", "dep:group-jubjub", "dep:blake2", "dep:hex"]
 
 [[bench]]
 name = "pre_benchmarks"

@@ -629,7 +629,52 @@ async fn wait_for_dkg_completion(
 #[tokio::test]
 #[serial_test::serial]
 async fn test_pre_with_inline_document_end_to_end() {
-    let db_name = "test_pre_with_inline_document_end_to_end";
+    inline_document_round_trip(false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn test_read_all_releases_pet_document_without_pet() {
+    inline_document_round_trip(true).await;
+}
+
+/// Grants read_all at admission, then revokes it before the local committee member contributes.
+#[derive(Default)]
+struct ReadAllOnce(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl authz::r#trait::Authz for ReadAllOnce {
+    async fn check(&self, bytes: Vec<u8>, _: &str) -> authz::error::Result<bool> {
+        let request = authz::request::AccessCheckRequest::from_bytes(&bytes)?;
+        Ok(match request.permission.as_str() {
+            "read" => true,
+            "read_all" => !self.0.swap(true, std::sync::atomic::Ordering::SeqCst),
+            _ => false,
+        })
+    }
+
+    async fn capture_evidence(&self, _: Vec<u8>, _: &str) -> authz::error::Result<Vec<u8>> {
+        unreachable!()
+    }
+
+    async fn verify_evidence(
+        &self,
+        _: &[u8],
+        _: Vec<u8>,
+        _: &str,
+    ) -> authz::error::Result<authz::r#trait::VerifiedEvidence> {
+        unreachable!()
+    }
+}
+
+async fn inline_document_round_trip(with_pet: bool) {
+    use crypto::context::PetTagBinding;
+    use crypto::r#trait::{Pet, PetTag};
+    let db_name = if with_pet {
+        "pre_read_all"
+    } else {
+        "pre_inline"
+    };
     let db_paths = [
         test_db_path(&format!("{}_1", db_name)),
         test_db_path(&format!("{}_2", db_name)),
@@ -641,7 +686,6 @@ async fn test_pre_with_inline_document_end_to_end() {
     let mut network =
         setup_three_node_network_with_pre_and_trusted_relays(db_name, vec![relay.did_uri.clone()])
             .await;
-    let peer_ids = network.get_all_peer_ids();
 
     let node1_service =
         DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
@@ -666,13 +710,42 @@ async fn test_pre_with_inline_document_end_to_end() {
         .await
         .expect("start_dkg should succeed");
 
-    let ring_payload = wait_for_dkg_completion(&network).await;
+    let mut ring_payload = wait_for_dkg_completion(&network).await;
     let ring_pk_bytes = hex::decode(&ring_payload.ring_pk).expect("decode ring_pk hex");
     let aggregate_pk =
         <DkgImpl as Dkg>::PublicKey::from_bytes(&ring_pk_bytes).expect("deserialize public key");
 
     let secret_message = b"Hello Bob! This one skips the bulletin entirely.";
-    let ciphertext_context = generate_test_context(&ring_pk_bytes);
+    let mut ciphertext_context = generate_test_context(&ring_pk_bytes);
+    let tag_witness = if with_pet {
+        let (_, pet_pk) = crypto::helpers::generate_keypair().unwrap();
+        let (r_tag, r_point) = crypto::helpers::generate_keypair().unwrap();
+        let fingerprint = crypto::PetImpl::owner_fingerprint(b"alice").unwrap();
+        let mask = crypto::helpers::mul_point(&pet_pk, &r_tag).unwrap();
+        let masked = crypto::helpers::add_points(&fingerprint, &mask).unwrap();
+        let pet_pk_bytes = CryptoSerialize::to_bytes(&pet_pk).unwrap();
+        let tag = PetTag {
+            ephemeral_point: CryptoSerialize::to_bytes(&r_point).unwrap(),
+            masked_fingerprint: CryptoSerialize::to_bytes(&masked).unwrap(),
+        };
+        let bulletin = network.dummy_bulletin.as_ref().unwrap();
+        let ring_id = get_test_ring_post(bulletin).id;
+        ring_payload.requires_pet = true;
+        ring_payload.pet_pk = Some(hex::encode(&pet_pk_bytes));
+        bulletin
+            .set_ring(ring_id.clone(), ring_payload.clone())
+            .unwrap();
+        ciphertext_context.permission = "read".into();
+        ciphertext_context.pet_tag = Some(PetTagBinding {
+            ring_id,
+            pet_pk: pet_pk_bytes,
+            ephemeral_point: tag.ephemeral_point.clone(),
+            masked_fingerprint: tag.masked_fingerprint.clone(),
+        });
+        Some((r_tag, tag))
+    } else {
+        None
+    };
     let (_enc_cmt, encrypted_secret, proof) =
         PreImpl::encrypt_secret(&aggregate_pk, secret_message, None, &ciphertext_context)
             .expect("Encryption should succeed");
@@ -681,8 +754,6 @@ async fn test_pre_with_inline_document_end_to_end() {
     let (bob_sk, bob_pk) = PreImpl::generate_keypair();
     let bob_pk_bytes =
         CryptoSerialize::to_bytes(&bob_pk).expect("Failed to serialize Bob's public key");
-    let ring_pk_bytes =
-        CryptoSerialize::to_bytes(&aggregate_pk).expect("Failed to serialize ring public key");
 
     let dummy_bulletin = network
         .dummy_bulletin
@@ -692,19 +763,70 @@ async fn test_pre_with_inline_document_end_to_end() {
 
     // Built the same way `setup_document_in_bulletin` would, but never posted anywhere —
     // object_id is computed locally instead of coming back from a bulletin write.
+    let (pet_tag, pet_tag_proof, attachment) = if let Some((r_tag, tag)) = tag_witness {
+        let binding = ciphertext_context.pet_tag.as_ref().unwrap();
+        let digest = crypto::pet_context::tag_proof_digest(
+            &tag.ephemeral_point,
+            &tag.masked_fingerprint,
+            &binding.pet_pk,
+            &binding.ring_id,
+            &ciphertext_context,
+            &encrypted_secret,
+            &proof,
+        );
+        let tag_proof = crypto::PetImpl::prove_tag_knowledge(&r_tag, &tag, &digest).unwrap();
+        let attachment = proto::v0::pre::PetTagAttachment {
+            ephemeral_point: tag.ephemeral_point.clone(),
+            masked_fingerprint: tag.masked_fingerprint.clone(),
+            knowledge_proof_challenge: tag_proof.challenge.clone(),
+            knowledge_proof_response: tag_proof.response.clone(),
+        };
+        (
+            Some(String::try_from(tag).unwrap()),
+            Some(String::try_from(tag_proof).unwrap()),
+            Some(attachment),
+        )
+    } else {
+        (None, None, None)
+    };
     let document = DocumentPayload {
         ring_id: ring_post.id.clone(),
         document: String::from_utf8(secret_bytes.clone())
             .unwrap_or_else(|_| hex::encode(&secret_bytes)),
-        proof: String::try_from(proof).expect("serialize EncryptionProof"),
+        proof: String::try_from(proof.clone()).expect("serialize EncryptionProof"),
         policy_id: "test-policy".to_string(),
         resource: "test-resource".to_string(),
-        permission: "test-permission".to_string(),
+        permission: ciphertext_context.permission.clone(),
         tier: None,
         timestamp: None,
-        pet_tag: None,
-        pet_tag_proof: None,
+        pet_tag,
+        pet_tag_proof,
     };
+    if with_pet {
+        use crate::pre::v0::helpers::{verify_encryption_binding, verify_tag_binding};
+        verify_encryption_binding(
+            &ciphertext_context,
+            &encrypted_secret,
+            document.proof.clone(),
+        )
+        .unwrap();
+        verify_tag_binding(&ciphertext_context, &encrypted_secret, &document).unwrap();
+        let mut untagged = ciphertext_context.clone();
+        untagged.pet_tag = None;
+        assert!(verify_tag_binding(&untagged, &encrypted_secret, &document).is_err());
+        let mut tampered = document.clone();
+        tampered.pet_tag_proof = None;
+        assert!(verify_tag_binding(&ciphertext_context, &encrypted_secret, &tampered).is_err());
+        let mut altered_secret = encrypted_secret.clone();
+        altered_secret.encrypted_data[0] ^= 1;
+        assert!(verify_encryption_binding(
+            &ciphertext_context,
+            &altered_secret,
+            document.proof.clone()
+        )
+        .is_err());
+        assert!(verify_tag_binding(&ciphertext_context, &altered_secret, &document).is_err());
+    }
     let object_id = common::blockchain::orbis::generate_document_id(
         &document.ring_id,
         &document.document,
@@ -718,18 +840,6 @@ async fn test_pre_with_inline_document_end_to_end() {
         document.pet_tag_proof.as_deref(),
     )
     .expect("generate object_id");
-    let document_evidence = ReportedDocumentEvidence {
-        document: document.document.clone(),
-        proof: document.proof.clone(),
-        policy_id: document.policy_id.clone(),
-        resource: document.resource.clone(),
-        permission: document.permission.clone(),
-        tier: document.tier.clone(),
-        pet_tag: document.pet_tag.clone(),
-        pet_tag_proof: document.pet_tag_proof.clone(),
-    };
-    let document_timestamp = document.timestamp;
-
     // Confirm this test is actually exercising the inline path: nothing was ever posted here.
     assert!(
         dummy_bulletin
@@ -739,104 +849,89 @@ async fn test_pre_with_inline_document_end_to_end() {
         "the inline document must never have been posted to the bulletin"
     );
 
-    let pre_coordinator = PreCoordinator::<DkgImpl, PreImpl>::with_routes(
-        Arc::new(network.alice.app_state.clone()),
-        &::network::V0,
-    );
-    let request_id = format!(
-        "pre-inline-request-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    );
+    let inline = proto::v0::pre::InlineDocument {
+        ring_id: document.ring_id,
+        encrypted_document: secret_bytes,
+        enc_cmt: encrypted_secret.enc_cmt.clone(),
+        policy_id: document.policy_id,
+        resource: document.resource,
+        permission: document.permission,
+        challenge: proof.challenge,
+        response: proof.response,
+        tier: document.tier,
+        timestamp: document.timestamp,
+        pet_tag: attachment,
+    };
+    let signed_request = || {
+        let pre_token = relay
+            .sign_for_actor(
+                actor_id.to_string(),
+                PreClaims {
+                    rdr_pk: bob_pk_bytes.clone(),
+                    object_id: object_id.clone(),
+                    derivation: None,
+                    salt: None,
+                },
+                Duration::from_secs(60),
+            )
+            .expect("Failed to create PRE JWT");
 
-    let pre_token = relay
-        .sign_for_actor(
-            actor_id.to_string(),
-            PreClaims {
-                rdr_pk: bob_pk_bytes.clone(),
-                object_id: object_id.clone(),
-                derivation: None,
-                salt: None,
-            },
-            Duration::from_secs(60),
-        )
-        .expect("Failed to create PRE JWT");
+        let (_, bob_pk_signature) = sign_pre_request(
+            dummy_bulletin,
+            &ring_payload,
+            &pre_token,
+            &object_id,
+            &bob_sk,
+            &bob_pk,
+            None,
+        );
 
-    let (reader_auth_context, bob_pk_signature) = sign_pre_request(
-        dummy_bulletin,
-        &ring_payload,
-        &pre_token,
-        &object_id,
-        &bob_sk,
-        &bob_pk,
-        None,
+        let request = StartPreRequest {
+            rdr_pk: bob_pk_bytes.clone(),
+            object_id: object_id.clone(),
+            rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+                challenge: bob_pk_signature.challenge,
+                response: bob_pk_signature.response,
+            }),
+            document: Some(inline.clone()),
+            ..Default::default()
+        };
+        create_authenticated_request(request, &pre_token).unwrap()
+    };
+    if with_pet {
+        let mut state = network.alice.app_state.clone();
+        state.authz = Arc::new(ReadAllOnce::default());
+        let service = PreServiceImpl::<DkgImpl, PreImpl>::with_routes(state, &network::V0);
+        let err = service.start_pre(signed_request()).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Unauthenticated);
+        assert!(err
+            .message()
+            .contains("PET exemption is no longer authorized"));
+    }
+    let service = PreServiceImpl::<DkgImpl, PreImpl>::with_routes(
+        network.alice.app_state.clone(),
+        &network::V0,
     );
-
-    let pre_response_bytes = pre_coordinator
-        .initiate_reencryption(
-            request_id,
-            RingConfig {
-                ring_id: String::new(),
-                ring_pk_bytes,
-                peer_ids: peer_ids.clone(),
-                peer_node_keys: ring_payload.peer_node_keys.clone(),
-                threshold: ring_payload.threshold as usize,
-                total_participants: ring_payload.peer_node_keys.len(),
-                public_polynomial_hex: RingPolyState::load_from_ring_pk_hex(
-                    &network.alice.app_state.local_storage,
-                    &ring_payload.ring_pk,
-                )
-                .expect("load RingPolyState")
-                .public_polynomial,
-                pre_share_endpoints: vec![],
-            },
-            secret_bytes,
-            PreRequestContext {
-                rdr_pk_bytes: bob_pk_bytes,
-                rdr_pk_signature: bob_pk_signature,
-                object_id,
-                token_string: Some(pre_token),
-                webauthn_assertion: None,
-                email_assertion: None,
-                derivation: None,
-                salt: None,
-                valid_window: None,
-                relay_statement: None,
-                relay_signature: Vec::new(),
-                document: Some(document),
-                audit_target_object_id: None,
-                pet_evidence: None,
-                // Overwritten by `initiate_reencryption_inner` before dispatch; these tests go
-                // through the real `initiate_reencryption` entry point.
-                pinned_public_polynomial: String::new(),
-            },
-            test_report_binding(
-                dummy_bulletin,
-                &ring_payload,
-                document_timestamp,
-                Some(document_evidence),
-            ),
-            reader_auth_context,
-        )
+    let response = service
+        .start_pre(signed_request())
         .await
-        .expect("PRE should succeed against an inline document");
-
-    let pre_response: PreResponse =
-        serde_json::from_slice(&pre_response_bytes).expect("Failed to deserialize PRE response");
-    let PreResponse::Direct { xnc_cmt, secret } = pre_response else {
+        .expect("PRE should succeed against an inline document")
+        .into_inner();
+    use super::coordinator::PreReencryptResponse;
+    let PreReencryptResponse::Direct(reply) =
+        serde_json::from_slice(&response.encrypted_secret).unwrap()
+    else {
         panic!("expected a direct PRE response")
     };
-    let xnc_cmt_bytes = hex::decode(&xnc_cmt).expect("Failed to decode xnc_cmt hex");
+    let xnc_cmt_bytes = hex::decode(&reply.xnc_cmt).unwrap();
     let xnc_cmt = <PreImpl as ThresholdDealer>::PublicKey::from_bytes(&xnc_cmt_bytes)
         .expect("Failed to deserialize xnc_cmt");
     let decrypted_message = PreImpl::decrypt_secret(
         &aggregate_pk,
         &xnc_cmt,
         &bob_sk,
-        &secret,
-        &ciphertext_context,
+        &reply.secret,
+        &reply.context,
     )
     .expect("Decryption should succeed");
     assert_eq!(decrypted_message, secret_message);
@@ -1434,7 +1529,7 @@ async fn test_pre_fails_with_forged_webauthn_assertion() {
         .expect("small nonzero scalar is a valid P-256 key");
     let claimed_compressed_pubkey: [u8; 33] = claimed_key
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");
@@ -2775,7 +2870,13 @@ async fn test_pre_with_defra_stored_delivery_end_to_end() {
 async fn test_local_pre_share_verification_failure_is_not_counted() {
     let db_name = "test_local_pre_share_verification_failure_is_not_counted";
     let db_path = test_db_path(db_name);
-    let app_state = create_test_app_state_default(db_name).await;
+    let bulletin = Arc::new(DummyBulletin::new().await.unwrap());
+    let app_state = crate::helpers::test_helpers::create_test_app_state_with_bulletin(
+        true,
+        bulletin.clone(),
+        db_name,
+    )
+    .await;
 
     let mut dkg_node = DkgImpl::new(1, 1, 1, 42, DkgRole::Standard).expect("create DKG node");
     dkg_node
@@ -2814,9 +2915,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
 
     let (bob_sk, bob_pk) = PreImpl::generate_keypair();
     let bob_pk_bytes = CryptoSerialize::to_bytes(&bob_pk).expect("serialize reader public key");
-    let (reader_auth_context, bob_pk_signature) =
-        plain_reader_auth_context_and_signature("local-verify-failure-object", &bob_sk, &bob_pk);
-    let (_, encrypted_secret, _) = PreImpl::encrypt_secret(
+    let (_, encrypted_secret, proof) = PreImpl::encrypt_secret(
         &aggregate_pk,
         b"local verification failure",
         None,
@@ -2825,6 +2924,15 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
     .expect("encrypt secret");
     let secret_bytes = serde_json::to_vec(&encrypted_secret).expect("serialize secret");
 
+    let ring_id = "local-verify-failure-ring";
+    let ring = RingPayload {
+        ring_pk: hex::encode(&ring_pk_bytes),
+        ..Default::default()
+    };
+    bulletin.set_ring(ring_id.into(), ring.clone()).unwrap();
+    let object_id = setup_document_in_bulletin(&bulletin, &secret_bytes, proof).await;
+    let (reader_auth_context, bob_pk_signature) =
+        plain_reader_auth_context_and_signature(&object_id, &bob_sk, &bob_pk);
     let request_id = "local-share-verify-failure".to_string();
     assert_eq!(
         app_state
@@ -2844,7 +2952,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
         .initiate_reencryption_inner(
             request_id.clone(),
             RingConfig {
-                ring_id: String::new(),
+                ring_id: ring_id.into(),
                 ring_pk_bytes,
                 peer_ids: vec![peer_id],
                 peer_node_keys: vec![app_state.node_key.clone()],
@@ -2860,7 +2968,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
             PreRequestContext {
                 rdr_pk_bytes: bob_pk_bytes,
                 rdr_pk_signature: bob_pk_signature,
-                object_id: "local-verify-failure-object".to_string(),
+                object_id,
                 token_string: Some("unused".to_string()),
                 webauthn_assertion: None,
                 email_assertion: None,
@@ -2876,14 +2984,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
                 // through the real `initiate_reencryption` entry point.
                 pinned_public_polynomial: String::new(),
             },
-            PreReportBinding::new(
-                "test-chain".to_string(),
-                "local-verify-failure-ring".to_string(),
-                String::new(),
-                String::new(),
-                None,
-                None,
-            ),
+            test_report_binding(&bulletin, &ring, None, None),
             reader_auth_context,
         )
         .await;

@@ -237,6 +237,25 @@ where
         ctx.pinned_public_polynomial = material.public_polynomial_hex.clone();
         let request_material = Self::resolve_reencryption_request(&ctx, &secret_bytes)?;
 
+        if self_in_list {
+            let (document, ring_payload) =
+                crate::pre::v0::helpers::resolve_document_and_ring_payloads(
+                    &*self.app_state.bulletin,
+                    &ctx.object_id,
+                    self.routes.version,
+                    ctx.document.clone(),
+                )
+                .await?;
+            crate::pre::v0::helpers::check_share_access(
+                &*self.app_state.authz,
+                &ring_payload,
+                &document,
+                &ctx,
+                &local_reader_auth_context.resolved_actor,
+            )
+            .await?;
+        }
+
         let dealer = T::new();
 
         // Note: Cleanup is handled by the outer initiate_reencryption function, on

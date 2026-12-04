@@ -731,7 +731,7 @@ async fn test_store_secret_succeeds_with_webauthn() {
         .expect("small nonzero scalar is a valid P-256 key");
     let compressed_pubkey: [u8; 33] = signing_key
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");

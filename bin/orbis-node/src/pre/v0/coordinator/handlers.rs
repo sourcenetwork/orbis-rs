@@ -296,15 +296,20 @@ where
             return Err(error);
         }
 
-        // Refuse to release a share for a `requires_pet` ring unless a genuine threshold
-        // PET check already passed — independently re-verified here, not trusted from the
-        // initiator's word. Without this, a compromised or simply modified initiator could
-        // skip PET entirely and still collect valid reencryption shares from every honest
-        // peer, since nothing else in this function consults `requires_pet`. See
-        // `pet::v0::coordinator::verification::verify_pet_admission`'s doc comment for why
-        // this necessarily exposes the audit target to every committee member, not just the
-        // initiator.
-        if ring_payload.requires_pet {
+        // Each responder independently requires either the existing read_all
+        // privilege or verified threshold PET evidence; a coordinator cannot
+        // choose an exemption. Named requests always run PET.
+        let pet_required = crate::pre::v0::helpers::requires_pet(
+            &*self.app_state.authz,
+            &ring_payload,
+            &document_payload,
+            &ctx.object_id,
+            &actor_id,
+            ctx.valid_window.clone(),
+            ctx.audit_target_object_id.as_deref(),
+        )
+        .await?;
+        if pet_required {
             let audit_target_object_id = ctx.audit_target_object_id.clone().ok_or_else(|| {
                 PreError::Unauthorized(
                     "ring requires PET but the request carried no audit_target_object_id"
@@ -430,7 +435,22 @@ where
         // 6. Perform reencryption
         let dealer = T::new();
         // Check permission binding - verify proof before re-encryption
-        verify_encryption_binding(&ciphertext_context, &secret, document_payload.proof)?;
+        verify_encryption_binding(&ciphertext_context, &secret, document_payload.proof.clone())?;
+        if ring_payload.requires_pet {
+            crate::pre::v0::helpers::verify_tag_binding(
+                &ciphertext_context,
+                &secret,
+                &document_payload,
+            )?;
+        }
+        crate::pre::v0::helpers::check_share_access(
+            &*self.app_state.authz,
+            &ring_payload,
+            &document_payload,
+            &ctx,
+            &actor_id,
+        )
+        .await?;
         let reply = dealer
             .reencrypt(
                 &dist_key_share,

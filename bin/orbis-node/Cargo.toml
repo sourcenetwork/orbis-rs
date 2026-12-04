@@ -16,7 +16,7 @@ orbis-integration-core.workspace = true
 orbis-webauthn.workspace = true
 orbis-email.workspace = true
 mail-auth.workspace = true
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256.workspace = true
 authz = { path = "../../crates/authz", default-features = false }
 bulletin = { path = "../../crates/bulletin", default-features = false }
 pre-share = { path = "../../crates/pre-share", default-features = false }
@@ -59,7 +59,7 @@ hyper-util = { workspace = true }
 wiremock = "0.6"
 orbis-sdk = { workspace = true }
 defra-edge = { package = "edge", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "c791a832bfb643db5042b00e9454b08c8bfad93b" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
 defra-node = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["p2p"] }
 defra-p2p = { package = "p2p", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["iroh-transport"] }
 defra-blockstore = { package = "blockstore", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }

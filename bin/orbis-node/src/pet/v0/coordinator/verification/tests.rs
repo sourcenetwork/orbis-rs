@@ -1002,7 +1002,7 @@ fn webauthn_audit_key_and_did() -> (SigningKey, String) {
     let key = SigningKey::from_bytes((&scalar).into()).expect("small nonzero scalar is valid");
     let compressed: [u8; 33] = key
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed P-256 point is 33 bytes");

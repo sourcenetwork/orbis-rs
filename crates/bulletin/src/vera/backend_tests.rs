@@ -1,4 +1,5 @@
 use super::*;
+use crate::vera::tests::threshold_public_key;
 use commonware_math::algebra::CryptoGroup;
 use serde_json::{json, Value};
 use tokio::{
@@ -274,7 +275,7 @@ async fn finalization_retries_require_the_entire_confirmed_pair() {
         let (root, backend) = read_fixture("http://127.0.0.1:1");
         let mut writer = backend.writer.lock().await;
         let keys = RingPublicKeys {
-            public_key: "aabb".into(),
+            public_key: threshold_public_key(1),
             pet_public_key,
         };
         let journal = root.path().join("worker/state.json");
@@ -304,7 +305,7 @@ async fn different_pet_key_or_missing_confirmation_is_not_acknowledged() {
         let (_root, backend) = read_fixture("http://127.0.0.1:1");
         let mut writer = backend.writer.lock().await;
         let requested = RingPublicKeys {
-            public_key: "aabb".into(),
+            public_key: threshold_public_key(1),
             pet_public_key: Some("ccdd".into()),
         };
         let stored = RingPublicKeys {
@@ -356,13 +357,16 @@ async fn invalid_finalization_pair_leaves_the_journal_unchanged() {
     let mut writer = backend.writer.lock().await;
     let journal = root.path().join("worker/state.json");
     let before = std::fs::read(&journal).unwrap();
+    let valid_key = threshold_public_key(1);
+    let uppercase_key = valid_key.to_uppercase();
     for (requires_pet, public_key, pet_public_key) in [
-        (true, "aabb", None),
-        (false, "aabb", Some("ccdd")),
-        (true, "aabb", Some("")),
-        (true, "aabb", Some("CCDD")),
-        (true, "aabb", Some("not-hex")),
-        (true, "AABB", Some("ccdd")),
+        (true, valid_key.as_str(), None),
+        (false, valid_key.as_str(), Some("ccdd")),
+        (true, valid_key.as_str(), Some("")),
+        (true, valid_key.as_str(), Some("CCDD")),
+        (true, valid_key.as_str(), Some("not-hex")),
+        (true, uppercase_key.as_str(), Some("ccdd")),
+        (true, "aabb", Some("ccdd")),
     ] {
         let record = ring_fixture(
             &writer,
@@ -387,7 +391,7 @@ async fn ring_readback_retains_pet_mode_and_only_finalized_keys() {
     let (_root, backend) = read_fixture("http://127.0.0.1:1");
     let writer = backend.writer.lock().await;
     let keys = RingPublicKeys {
-        public_key: "aabb".into(),
+        public_key: threshold_public_key(1),
         pet_public_key: Some("ccdd".into()),
     };
     let mut record = ring_fixture(

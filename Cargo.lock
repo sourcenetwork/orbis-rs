@@ -1092,10 +1092,10 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "bs58",
- "ed25519-dalek 2.2.0",
+ "ed25519-dalek",
  "hex",
  "jsonwebtoken",
- "p256 0.13.2",
+ "p256",
  "pkcs8 0.10.2",
  "rand 0.8.8",
  "ring",
@@ -1935,7 +1935,7 @@ dependencies = [
  "orbis-email",
  "orbis-sdk",
  "orbis-webauthn",
- "p256 0.13.2",
+ "p256",
  "proto",
  "rand 0.8.8",
  "rpassword",
@@ -2156,7 +2156,7 @@ dependencies = [
  "cpufeatures 0.3.1",
  "crc-fast",
  "ctutils",
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "ecdsa 0.17.0",
  "fixedbitset",
  "getrandom 0.2.17",
@@ -2165,7 +2165,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "once_cell",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.3",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
@@ -2797,6 +2797,7 @@ dependencies = [
  "ff 0.14.0",
  "group 0.13.0",
  "group 0.14.0",
+ "hex",
  "hkdf",
  "jubjub",
  "proptest",
@@ -2819,13 +2820,13 @@ dependencies = [
  "blst",
  "cid",
  "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "hex",
  "hkdf",
  "hmac 0.12.1",
  "k256 0.14.0",
  "multibase",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.3",
  "serde",
  "serde_bytes",
@@ -2846,13 +2847,13 @@ dependencies = [
  "blst",
  "cid",
  "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "hex",
  "hkdf",
  "hmac 0.12.1",
  "k256 0.14.0",
  "multibase",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.3",
  "serde",
  "serde_bytes",
@@ -2955,22 +2956,6 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "curve25519-dalek-derive",
- "digest 0.10.7",
- "fiat-crypto 0.2.9",
- "rustc_version 0.4.1",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "curve25519-dalek"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
@@ -2979,7 +2964,7 @@ dependencies = [
  "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
  "digest 0.11.3",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "rand_core 0.10.1",
  "rustc_version 0.4.1",
  "serde",
@@ -3700,25 +3685,11 @@ dependencies = [
 
 [[package]]
 name = "ed25519-dalek"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
-dependencies = [
- "curve25519-dalek 4.1.3",
- "ed25519 2.2.3",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "ed25519-dalek"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "serde",
@@ -3777,7 +3748,6 @@ dependencies = [
  "ff 0.13.1",
  "generic-array",
  "group 0.13.0",
- "pem-rfc7468 0.7.0",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
  "sec1 0.7.3",
@@ -4075,12 +4045,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "fiat-crypto"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fiat-crypto"
@@ -5071,7 +5035,7 @@ dependencies = [
  "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "hex",
  "k256 0.14.0",
- "p256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5088,7 +5052,7 @@ dependencies = [
  "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "k256 0.14.0",
- "p256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5326,7 +5290,7 @@ dependencies = [
  "ctutils",
  "data-encoding",
  "derive_more",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "http",
@@ -5369,11 +5333,11 @@ version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43b72366b16001af3a51574233df88ca6d62da0215807549a769e7de887da803"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "data-encoding",
  "data-encoding-macro",
  "derive_more",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "getrandom 0.4.3",
  "n0-error",
  "rand 0.10.3",
@@ -5844,7 +5808,7 @@ dependencies = [
 [[package]]
 name = "jsonrpsee-server"
 version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "futures-util",
  "http",
@@ -5944,7 +5908,6 @@ dependencies = [
  "elliptic-curve 0.13.8",
  "once_cell",
  "sha2 0.10.9",
- "signature 2.2.0",
 ]
 
 [[package]]
@@ -5956,7 +5919,7 @@ dependencies = [
  "cpubits",
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
- "primeorder 0.14.0",
+ "primeorder",
  "serdect",
  "sha2 0.11.1",
  "signature 3.0.0",
@@ -6326,7 +6289,7 @@ version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0dbef8e085ffe0a2c2c7c4aaf7bbb2b38c2484a2167f704e3799ef93cfe9d5fe"
 dependencies = [
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "encodify",
  "getrandom 0.2.17",
  "getrandom 0.4.3",
@@ -7585,7 +7548,7 @@ dependencies = [
  "orbis-reporting 0.0.3",
  "orbis-sdk",
  "orbis-webauthn",
- "p256 0.13.2",
+ "p256",
  "p2p",
  "pre-share",
  "project-root",
@@ -7686,24 +7649,12 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "orbis-integration-core",
- "p256 0.13.2",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
  "webauthn-rs-core",
-]
-
-[[package]]
-name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "primeorder 0.13.6",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -7715,7 +7666,7 @@ dependencies = [
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
  "primefield",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.1",
 ]
 
@@ -7872,7 +7823,7 @@ dependencies = [
  "hex",
  "orbis-sdk",
  "orbis-webauthn",
- "p256 0.13.2",
+ "p256",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -8366,15 +8317,6 @@ dependencies = [
  "rand_core 0.10.1",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve 0.13.8",
 ]
 
 [[package]]
@@ -11603,7 +11545,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vera-app"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11629,7 +11571,7 @@ dependencies = [
 [[package]]
 name = "vera-backend"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11651,7 +11593,7 @@ dependencies = [
 [[package]]
 name = "vera-cli"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "libc",
 ]
@@ -11659,7 +11601,7 @@ dependencies = [
 [[package]]
 name = "vera-client"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11670,7 +11612,7 @@ dependencies = [
  "base64 0.22.1",
  "borsh",
  "commonware-codec",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "hex",
  "k256 0.14.0",
  "rand 0.8.8",
@@ -11692,7 +11634,7 @@ dependencies = [
 [[package]]
 name = "vera-config"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -11707,7 +11649,7 @@ dependencies = [
 [[package]]
 name = "vera-consensus"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "commonware-codec",
  "parking_lot",
@@ -11718,7 +11660,7 @@ dependencies = [
 [[package]]
 name = "vera-crypto"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "ark-bls12-381",
  "ark-ec",
@@ -11728,11 +11670,11 @@ dependencies = [
  "blst",
  "borsh",
  "bs58",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "group 0.14.0",
  "jubjub",
- "k256 0.13.4",
- "p256 0.13.2",
+ "k256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -11743,7 +11685,7 @@ dependencies = [
 [[package]]
 name = "vera-domain"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11764,7 +11706,7 @@ dependencies = [
 [[package]]
 name = "vera-executor"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11786,7 +11728,7 @@ dependencies = [
 [[package]]
 name = "vera-genesis"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11804,7 +11746,7 @@ dependencies = [
 [[package]]
 name = "vera-harness"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11833,7 +11775,7 @@ dependencies = [
 [[package]]
 name = "vera-identity"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -11842,7 +11784,7 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
@@ -11854,7 +11796,7 @@ dependencies = [
 [[package]]
 name = "vera-jsonrpc"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -11878,7 +11820,7 @@ dependencies = [
 [[package]]
 name = "vera-light-client"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11901,7 +11843,7 @@ dependencies = [
 [[package]]
 name = "vera-modules"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11925,7 +11867,7 @@ dependencies = [
 [[package]]
 name = "vera-node"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11978,7 +11920,7 @@ dependencies = [
 [[package]]
 name = "vera-permission"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11996,7 +11938,7 @@ dependencies = [
 [[package]]
 name = "vera-test-infra"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=c791a832bfb643db5042b00e9454b08c8bfad93b#c791a832bfb643db5042b00e9454b08c8bfad93b"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=3c6af3a1dfc11b5d012c9803942b2483bc04bc30#3c6af3a1dfc11b5d012c9803942b2483bc04bc30"
 dependencies = [
  "eyre",
  "libc",
@@ -12799,7 +12741,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek",
  "rand_core 0.10.1",
  "zeroize",
 ]

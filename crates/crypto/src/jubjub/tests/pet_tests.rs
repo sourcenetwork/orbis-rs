@@ -7,6 +7,27 @@ use crate::test_helper::DKGCoordinator;
 use rand_core::OsRng;
 
 #[test]
+fn owner_fingerprint_vectors() {
+    for (owner_id, compressed) in [
+        (
+            "alice",
+            "265aec25df03fb4f056ff24b77ad5f886a3d5cd98e057e4363dd1a5e3c7d8286",
+        ),
+        (
+            "scalar:01",
+            "9b3e7918db5ec3f1531fa54084b29ddb8d2f029290484e314d7441b0c18c50b2",
+        ),
+        (
+            "scalar:8b785e6d31f4fee0cb048fa75fe50f19787da5c40f5b6ce03ee7e3a64c83b102",
+            "932dc6fe3a5a7df430b4f1584aa89b018aa274b03d7405ba97edde65eb227ccd",
+        ),
+    ] {
+        let point = PetNode::owner_fingerprint(owner_id.as_bytes()).unwrap();
+        assert_eq!(hex::encode(point.to_bytes().unwrap()), compressed);
+    }
+}
+
+#[test]
 fn test_all_pet() {
     crate::pet_tests::run_all_tests::<PetNode>().unwrap();
 }
