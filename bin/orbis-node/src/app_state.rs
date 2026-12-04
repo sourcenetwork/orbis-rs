@@ -367,13 +367,11 @@ where
     /// DKIM authenticator for email-authorized requests (see
     /// `sign::v0::email_auth`). `None` rejects every such request on this
     /// node — the safe default for a ring that doesn't use email
-    /// authentication. Constructed once at startup (its own live-DNS
-    /// resolver config is not free to rebuild per request), not per call.
+    /// authentication. A zero-nameserver, network-dead authenticator (see
+    /// `runtime::init_node`'s own doc comment) — it never resolves a DKIM key
+    /// itself; that happens entirely through `email_dns_cache`'s own resolver.
+    /// Constructed once at startup, not per call.
     pub email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
-    /// Where operators place local ring-governance approval manifests
-    /// (`<governance_base_path>/<ring-id>/<proposal-id>.json`), read fresh
-    /// from disk on every signing attempt -- see `governance::v0::manifest`.
-    pub governance_base_path: std::path::PathBuf,
     /// DKIM key resolution mode for email-authorized requests — either an
     /// operator-curated pinned file, or (the default) live, per-message
     /// DNSSEC-validated resolution (see `orbis_email::EmailDnsCache`'s own
@@ -381,6 +379,10 @@ where
     /// rejects every such request; always `Some` exactly when
     /// `email_authenticator` is.
     pub email_dns_cache: Option<Arc<orbis_email::EmailDnsCache>>,
+    /// Where operators place local ring-governance approval manifests
+    /// (`<governance_base_path>/<ring-id>/<proposal-id>.json`), read fresh
+    /// from disk on every signing attempt -- see `governance::v0::manifest`.
+    pub governance_base_path: std::path::PathBuf,
 }
 
 impl<D> AppState<D>
