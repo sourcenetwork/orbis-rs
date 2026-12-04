@@ -134,7 +134,7 @@ pub(crate) async fn verify_pet_audit_authorization(
     webauthn_rp_id: Option<&str>,
     webauthn_origin: Option<&str>,
     email_authenticator: Option<&mail_auth::MessageAuthenticator>,
-    email_dns_cache: Option<&orbis_email::PinnedDnsCache>,
+    email_dns_cache: Option<&orbis_email::EmailDnsCache>,
     current_time: u64,
 ) -> Result<String> {
     let fields = PreFields {

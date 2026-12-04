@@ -367,15 +367,18 @@ where
     /// DKIM authenticator for email-authorized requests (see
     /// `sign::v0::email_auth`). `None` rejects every such request on this
     /// node — the safe default for a ring that doesn't use email
-    /// authentication. Constructed once at startup (its own live-DNS
-    /// resolver config is not free to rebuild per request), not per call.
+    /// authentication. A zero-nameserver, network-dead authenticator (see
+    /// `runtime::init_node`'s own doc comment) — it never resolves a DKIM key
+    /// itself; that happens entirely through `email_dns_cache`'s own resolver.
+    /// Constructed once at startup, not per call.
     pub email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
-    /// Pinned DKIM keys, used instead of `email_authenticator`'s own live
-    /// DNS when configured (see `orbis_email::PinnedDnsCache`'s own doc
-    /// comment for why an operator would choose this). `None` — the
-    /// default — resolves every email-authorized request's key over live
-    /// DNS instead.
-    pub email_dns_cache: Option<Arc<orbis_email::PinnedDnsCache>>,
+    /// DKIM key resolution mode for email-authorized requests — either an
+    /// operator-curated pinned file, or (the default) live, per-message
+    /// DNSSEC-validated resolution (see `orbis_email::EmailDnsCache`'s own
+    /// doc comment). `None` — email evidence not configured on this node —
+    /// rejects every such request; always `Some` exactly when
+    /// `email_authenticator` is.
+    pub email_dns_cache: Option<Arc<orbis_email::EmailDnsCache>>,
     /// Where operators place local ring-governance approval manifests
     /// (`<governance_base_path>/<ring-id>/<proposal-id>.json`), read fresh
     /// from disk on every signing attempt -- see `governance::v0::manifest`.
@@ -395,7 +398,7 @@ where
         webauthn_rp_id: Option<String>,
         webauthn_origin: Option<String>,
         email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
-        email_dns_cache: Option<Arc<orbis_email::PinnedDnsCache>>,
+        email_dns_cache: Option<Arc<orbis_email::EmailDnsCache>>,
         governance_base_path: std::path::PathBuf,
     ) -> Self {
         Self {

@@ -72,7 +72,7 @@ pub async fn resolve_request_auth<E>(
     origin: Option<&str>,
     email_evidence: Option<&EmailEvidence>,
     email_authenticator: Option<&mail_auth::MessageAuthenticator>,
-    email_dns_cache: Option<&orbis_email::PinnedDnsCache>,
+    email_dns_cache: Option<&orbis_email::EmailDnsCache>,
     current_time: u64,
     max_token_lifetime_secs: u64,
     max_jwt_bytes: usize,
@@ -102,32 +102,22 @@ where
     if let Some(evidence) = email_evidence {
         let authenticator = email_authenticator
             .ok_or_else(|| "email evidence not configured on this node".to_string())?;
-        return match email_dns_cache {
-            // Pinned-key mode: DKIM key lookups never touch live DNS — see
-            // `orbis_email::PinnedDnsCache`'s own doc comment for when an
-            // operator would choose this over the live-DNS default below.
-            Some(cache) => {
-                orbis_email::verify_endpoint_auth_with_cache::<E, orbis_email::PinnedDnsCache>(
-                    authenticator,
-                    cache,
-                    fields,
-                    evidence,
-                    current_time,
-                    max_lifetime_secs,
-                )
-                .await
-                .map_err(|e| e.to_string())
-            }
-            None => orbis_email::verify_endpoint_auth::<E>(
-                authenticator,
-                fields,
-                evidence,
-                current_time,
-                max_lifetime_secs,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-        };
+        // Always `Some` alongside `email_authenticator` in production
+        // (`AppState::new`'s own doc comment) — pinned-file or live
+        // DNSSEC-validated, never unvalidated live DNS; see
+        // `orbis_email::EmailDnsCache`'s own doc comment.
+        let cache = email_dns_cache
+            .ok_or_else(|| "email evidence not configured on this node".to_string())?;
+        return orbis_email::verify_endpoint_auth_auto::<E>(
+            authenticator,
+            cache,
+            fields,
+            evidence,
+            current_time,
+            max_lifetime_secs,
+        )
+        .await
+        .map_err(|e| e.to_string());
     }
 
     let token_string = token_string.ok_or_else(|| {
@@ -392,12 +382,16 @@ mod tests {
         // production (`TestDnsCache` above is `orbis-email`'s own offline
         // test seam; this crate's node-side wiring only ever builds the
         // production `PinnedDnsCache` type). See
-        // `rejects_email_evidence_over_live_dns_when_key_is_only_pinned`
-        // below for the no-cache branch.
-        let pinned_cache = orbis_email::PinnedDnsCache::default();
-        pinned_cache
-            .insert_dkim_key("example.test", "orbistest", signing_key.txt_record())
-            .expect("valid test DKIM key record");
+        // `rejects_email_evidence_over_live_dnssec_when_key_was_never_published`
+        // below for the live, non-pinned branch.
+        let pinned_cache =
+            orbis_email::EmailDnsCache::Pinned(orbis_email::PinnedDnsCache::default());
+        match &pinned_cache {
+            orbis_email::EmailDnsCache::Pinned(cache) => cache
+                .insert_dkim_key("example.test", "orbistest", signing_key.txt_record())
+                .expect("valid test DKIM key record"),
+            orbis_email::EmailDnsCache::Live(_) => unreachable!(),
+        }
         let token = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
             None,
@@ -417,18 +411,28 @@ mod tests {
         assert_eq!(token.issuer_id, authn::did_from_email_address(FROM));
     }
 
-    /// Same dispatch, but through the no-cache (live-DNS) branch — the
-    /// synthetic key was never published anywhere live DNS can see, so this
+    /// Same dispatch, but through the live, DNSSEC-validating branch — the
+    /// synthetic key was never published anywhere real DNS can see, so this
     /// must fail inside the email branch rather than silently falling
-    /// through to the JWT path.
+    /// through to the JWT path. This makes a real outbound DNS query (for a
+    /// name that doesn't exist), the same as this test did before
+    /// `EmailDnsCache` existed — not a new category of network dependency
+    /// for this suite.
     #[tokio::test]
-    async fn rejects_email_evidence_over_live_dns_when_key_is_only_pinned() {
+    async fn rejects_email_evidence_over_live_dnssec_when_key_was_never_published() {
         const FROM: &str = "alice@example.test";
         let signing_key =
             orbis_email::test_support::TestSigningKey::generate("example.test", "orbistest");
         let evidence = email_evidence_for(&signing_key, FROM, "op-1");
         let authenticator =
             mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
+        let live_cache = orbis_email::EmailDnsCache::Live(Box::new(
+            orbis_email::LiveDnssecCache::new(
+                crate::constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                crate::constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+            )
+            .expect("live DNSSEC resolver"),
+        ));
 
         let result = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
@@ -438,7 +442,7 @@ mod tests {
             Some(ORIGIN),
             Some(&evidence),
             Some(&authenticator),
-            None, // no pinned cache configured — falls to live DNS
+            Some(&live_cache),
             1_700_000_100,
             3600,
             16 * 1024,
@@ -463,6 +467,37 @@ mod tests {
             Some(ORIGIN),
             Some(&evidence),
             None, // no authenticator configured on this node
+            None,
+            1_700_000_100,
+            3600,
+            16 * 1024,
+            30,
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    /// Same as above, but with an authenticator configured and no cache —
+    /// the two must be configured together in production
+    /// (`AppState::new`'s own doc comment), and a caller that violates that
+    /// must still be rejected, not silently treated as some other mode.
+    #[tokio::test]
+    async fn rejects_email_evidence_when_authenticator_configured_without_a_cache() {
+        const FROM: &str = "alice@example.test";
+        let signing_key =
+            orbis_email::test_support::TestSigningKey::generate("example.test", "orbistest");
+        let evidence = email_evidence_for(&signing_key, FROM, "op-1");
+        let authenticator =
+            mail_auth::MessageAuthenticator::new_system_conf().expect("authenticator");
+
+        let result = resolve_request_auth::<ToyEndpoint>(
+            &"op-1",
+            None,
+            None,
+            Some(RP_ID),
+            Some(ORIGIN),
+            Some(&evidence),
+            Some(&authenticator),
             None,
             1_700_000_100,
             3600,

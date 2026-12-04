@@ -57,6 +57,27 @@ pub const MAX_JTI_ENTRIES: usize = 1_000_000;
 pub const JTI_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 // ============================================================================
+// Email / DNSSEC Constants
+// ============================================================================
+
+/// Hard cap on how many distinct `DKIM-Signature` headers one
+/// `orbis_email::LiveDnssecCache::prepare` call will attempt to resolve for
+/// a single message. RFC 6376 doesn't bound how many a message can carry,
+/// and a genuinely signed message in practice has only one or two (the
+/// sender's own, occasionally a forwarding relay's); a message naming many
+/// more than that is itself the signal to stop issuing live network lookups
+/// for it, rather than a case worth spending them on.
+pub const MAX_DKIM_SIGNATURES_PER_MESSAGE: usize = 8;
+
+/// Hard cap on how long one `orbis_email::LiveDnssecCache::prepare` call may
+/// spend resolving a message's own signer(s) in total, regardless of how
+/// many there are — bounds how long a single request can hold up whatever
+/// is awaiting this call even when [`MAX_DKIM_SIGNATURES_PER_MESSAGE`] is
+/// never reached (a resolver that's merely slow, not absent, on each of a
+/// handful of lookups still adds up).
+pub const DKIM_DNSSEC_RESOLUTION_BUDGET: Duration = Duration::from_secs(10);
+
+// ============================================================================
 // StoreSecret Constants
 // ============================================================================
 

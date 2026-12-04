@@ -42,12 +42,16 @@ use orbis_integration_core::{CanonicalDisplay, CanonicalOperation, ChallengeEvid
 
 mod challenge_text;
 mod dns_map_cache;
+mod email_dns_cache;
 mod error;
+mod live_dnssec_cache;
 mod pinned_keys;
 pub mod test_support;
 
 pub use challenge_text::{body_contains_text, challenge_text};
+pub use email_dns_cache::EmailDnsCache;
 pub use error::{EmailAuthError, VerifyError};
+pub use live_dnssec_cache::LiveDnssecCache;
 pub use pinned_keys::{PinnedDnsCache, PinnedKeysError};
 
 pub mod endpoints;
@@ -174,13 +178,67 @@ pub async fn verify_email_message_with_cache<C: mail_auth::DnsCache>(
     expected_text: &str,
 ) -> Result<String, VerifyError> {
     let parsed = AuthenticatedMessage::parse(raw_message).ok_or(VerifyError::MalformedMessage)?;
-    if unpinned_signing_keys_present(cache, &parsed) {
+    verify_parsed_with_cache(
+        authenticator,
+        cache,
+        &parsed,
+        claimed_address,
+        expected_text,
+    )
+    .await
+}
+
+/// Same as [`verify_email_message_with_cache`], but takes an
+/// [`EmailDnsCache`] and prepares it first ([`EmailDnsCache::prepare`]) —
+/// the single entry point `orbis-node` uses regardless of which of this
+/// crate's two key-resolution modes is configured. What `prepare` hands
+/// back, not `cache` itself, is what verification actually reads from for
+/// this one message — see [`EmailDnsCache::prepare`]'s own doc comment for
+/// why. See [`EmailDnsCache`]'s own doc comment for why there is no third,
+/// unvalidated-live mode to choose between here: this function's
+/// `authenticator` is expected to be the same zero-nameserver authenticator
+/// pinned-key mode already requires (see
+/// [`verify_email_message_with_cache`]'s own doc comment) — neither
+/// `EmailDnsCache` variant ever needs `authenticator` itself to reach the
+/// network, so this is safe unconditionally, not just in pinned-key mode.
+pub async fn verify_email_message_auto(
+    authenticator: &MessageAuthenticator,
+    cache: &EmailDnsCache,
+    raw_message: &[u8],
+    claimed_address: &str,
+    expected_text: &str,
+) -> Result<String, VerifyError> {
+    let parsed = AuthenticatedMessage::parse(raw_message).ok_or(VerifyError::MalformedMessage)?;
+    let prepared = cache.prepare(&parsed).await?;
+    verify_parsed_with_cache(
+        authenticator,
+        &prepared,
+        &parsed,
+        claimed_address,
+        expected_text,
+    )
+    .await
+}
+
+/// Shared body of [`verify_email_message_with_cache`]/[`verify_email_message_auto`]
+/// once `cache` already holds every key this message's `DKIM-Signature`
+/// header(s) need — for the live branch of the latter, a scratch cache
+/// built from nothing for just this one message (see
+/// [`LiveDnssecCache`]'s own doc comment).
+async fn verify_parsed_with_cache<C: mail_auth::DnsCache>(
+    authenticator: &MessageAuthenticator,
+    cache: &C,
+    parsed: &AuthenticatedMessage<'_>,
+    claimed_address: &str,
+    expected_text: &str,
+) -> Result<String, VerifyError> {
+    if unpinned_signing_keys_present(cache, parsed) {
         return Err(VerifyError::UnpinnedSigningKey);
     }
     let results = authenticator
-        .verify_dkim(Parameters::new(&parsed).with_cache(cache))
+        .verify_dkim(Parameters::new(parsed).with_cache(cache))
         .await;
-    check_verified_results(&results, &parsed, claimed_address, expected_text)
+    check_verified_results(&results, parsed, claimed_address, expected_text)
 }
 
 /// Whether any `DKIM-Signature` header the message carries names a
@@ -357,6 +415,33 @@ where
     Ok(build_token(&address, evidence, claims))
 }
 
+/// Same as [`verify_and_build_token_with_cache`], but through
+/// [`verify_email_message_auto`] — see that function's own doc comment.
+pub async fn verify_and_build_token_auto<Op, Claims>(
+    authenticator: &MessageAuthenticator,
+    cache: &EmailDnsCache,
+    evidence: &EmailEvidence,
+    operation: Op,
+    claims: Claims,
+    current_time: u64,
+    max_lifetime_secs: u64,
+) -> Result<BearerToken<Claims>, EmailAuthError>
+where
+    Op: CanonicalDisplay,
+{
+    check_evidence_freshness(evidence, current_time, max_lifetime_secs)?;
+    let expected_text = challenge_text(&operation);
+    let address = verify_email_message_auto(
+        authenticator,
+        cache,
+        &evidence.raw_message,
+        &evidence.claimed_address,
+        &expected_text,
+    )
+    .await?;
+    Ok(build_token(&address, evidence, claims))
+}
+
 /// Expiry/lifetime/nonce-shape checks shared by both `verify_and_build_token*`
 /// entry points — identical in shape to `orbis_webauthn::verify_and_build_token`'s
 /// own checks.
@@ -472,6 +557,30 @@ pub async fn verify_endpoint_auth_with_cache<E: EmailEndpoint, C: mail_auth::Dns
 ) -> Result<BearerToken<E::Claims>, EmailAuthError> {
     let (operation, claims) = endpoint_operation_and_claims::<E>(fields, evidence)?;
     verify_and_build_token_with_cache(
+        authenticator,
+        cache,
+        evidence,
+        operation,
+        claims,
+        current_time,
+        max_lifetime_secs,
+    )
+    .await
+}
+
+/// Same as [`verify_endpoint_auth_with_cache`], but through
+/// [`verify_and_build_token_auto`] — the entry point `orbis-node` actually
+/// calls; see [`EmailDnsCache`]'s own doc comment.
+pub async fn verify_endpoint_auth_auto<E: EmailEndpoint>(
+    authenticator: &MessageAuthenticator,
+    cache: &EmailDnsCache,
+    fields: &E::Fields,
+    evidence: &EmailEvidence,
+    current_time: u64,
+    max_lifetime_secs: u64,
+) -> Result<BearerToken<E::Claims>, EmailAuthError> {
+    let (operation, claims) = endpoint_operation_and_claims::<E>(fields, evidence)?;
+    verify_and_build_token_auto(
         authenticator,
         cache,
         evidence,
