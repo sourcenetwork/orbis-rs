@@ -1,5 +1,5 @@
 use crate::constants::{MAX_COMMITMENTS, MAX_COMMITMENT_SIZE, MIN_ITEM_SIZE};
-use crate::dkg::v0::helpers::{effective_new_peer_node_keys, peer_node_keys_match};
+use crate::dkg::v0::helpers::{effective_new_peer_node_keys, pending_reshare_bundle_matches_round};
 use crate::dkg::v0::session_state::SessionStateManager;
 #[cfg(test)]
 use crate::dkg::v0::session_state::{ReshareSignatureReadyKey, TransportLifecycle};
@@ -366,12 +366,22 @@ pub async fn validate_ring_reshare_update_statement(
         let expected_new_threshold = current_payload
             .new_threshold
             .unwrap_or(current_payload.threshold);
+        // `current_payload.peer_node_keys` is the *old* (current, pre-reshare)
+        // committee — matched too, not just new committee/threshold: see
+        // `pending_reshare_bundle_matches_round` for why that alone isn't
+        // enough to rule out a bundle staged by an abandoned, different-
+        // lineage transition that happens to target the same new
+        // committee/threshold.
         let pet_ready = PendingReshareBundle::load_pet(local_storage, &statement.ring_id)
             .ok()
             .flatten()
             .is_some_and(|pending| {
-                peer_node_keys_match(&pending.expected_new_committee, expected_new_committee)
-                    && pending.expected_new_threshold == expected_new_threshold
+                pending_reshare_bundle_matches_round(
+                    &pending,
+                    &current_payload.peer_node_keys,
+                    expected_new_committee,
+                    expected_new_threshold,
+                )
             });
         if !pet_ready {
             return Err(SignError::ReshareInProgress);
@@ -1389,6 +1399,7 @@ mod ring_reshare_update_tests {
                 last_pss: 1,
             },
             bulletin_post_id: ready_key.ring_id.clone(),
+            old_peer_node_keys: vec!["old-a".to_string(), "old-b".to_string()],
             expected_new_committee: vec!["wrong-a".to_string(), "wrong-b".to_string()],
             expected_new_threshold: 2,
         }
@@ -1400,6 +1411,53 @@ mod ring_reshare_update_tests {
         )
         .await
         .expect_err("a PET pending bundle for a different transition must not authorize this one");
+
+        assert!(matches!(err, SignError::ReshareInProgress));
+    }
+
+    /// Same shape as the mismatched-new-committee test above, but the new
+    /// committee/threshold match exactly what's expected — only the *old*
+    /// committee is wrong, as if this bundle was staged by an abandoned
+    /// reshare from a different old committee that happened to target the
+    /// same new committee/threshold `pet_fixture` sets up here. Must be
+    /// rejected the same way: its shares came from an unrelated ceremony.
+    #[tokio::test]
+    async fn validate_rejects_pet_reshare_with_mismatched_old_committee_pending_bundle() {
+        use crate::ring_state::{PendingReshareBundle, RingShareBundle};
+        use zeroize::Zeroizing;
+
+        let (bulletin, state, storage, statement, ready_key) = pet_fixture(
+            Some(vec!["new-a".to_string(), "new-b".to_string()]),
+            Some(2),
+            true,
+        )
+        .await;
+        state.mark_reshare_signature_ready(ready_key.clone()).await;
+
+        // `pet_fixture`'s own old committee is ["old-a", "old-b"]; this
+        // bundle claims a different one entirely.
+        PendingReshareBundle {
+            bundle: RingShareBundle {
+                share_bytes: Zeroizing::new(vec![1, 2, 3]),
+                public_polynomial: "pet-poly".to_string(),
+                last_pss: 1,
+            },
+            bulletin_post_id: ready_key.ring_id.clone(),
+            old_peer_node_keys: vec!["stale-old-a".to_string(), "stale-old-b".to_string()],
+            expected_new_committee: vec!["new-a".to_string(), "new-b".to_string()],
+            expected_new_threshold: 2,
+        }
+        .save_pet(&storage, &ready_key.ring_id)
+        .expect("save PET pending bundle with mismatched old committee");
+
+        let err = validate_ring_reshare_update_statement(
+            &bulletin, &state, &storage, &statement, None, true,
+        )
+        .await
+        .expect_err(
+            "a PET pending bundle staged from a different old committee must not authorize \
+             this update even if the new committee/threshold match",
+        );
 
         assert!(matches!(err, SignError::ReshareInProgress));
     }
@@ -1424,6 +1482,7 @@ mod ring_reshare_update_tests {
                 last_pss: 1,
             },
             bulletin_post_id: ready_key.ring_id.clone(),
+            old_peer_node_keys: vec!["old-b".to_string(), "old-a".to_string()],
             expected_new_committee: vec!["new-b".to_string(), "new-a".to_string()],
             expected_new_threshold: 2,
         }

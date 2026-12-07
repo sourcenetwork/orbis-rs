@@ -307,6 +307,7 @@ async fn test_reconcile_finalized_removed_member_deletes_pet_material() {
             last_pss: 1,
         },
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["some-other-committee".to_string()],
         expected_new_threshold: 1,
     }
@@ -329,6 +330,7 @@ async fn test_reconcile_finalized_removed_member_deletes_pet_material() {
             last_pss: 1,
         },
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["some-other-committee".to_string()],
         expected_new_threshold: 1,
     }
@@ -1684,6 +1686,7 @@ async fn reconcile_pending_reshares_promotes_matching_pending_bundle() {
     crate::ring_state::PendingReshareBundle {
         bundle: staged_reshare_test_bundle(),
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
         expected_new_threshold: 1,
     }
@@ -1747,6 +1750,7 @@ async fn reconcile_pending_reshares_leaves_unfinalized_pending_bundle_untouched(
     crate::ring_state::PendingReshareBundle {
         bundle: staged_reshare_test_bundle(),
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["old-a".to_string()],
         expected_new_threshold: 2,
     }
@@ -1794,6 +1798,7 @@ async fn reconcile_pending_reshares_discards_nonmatching_pending_bundle() {
     crate::ring_state::PendingReshareBundle {
         bundle: staged_reshare_test_bundle(),
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
         expected_new_threshold: 1,
     }
@@ -1881,6 +1886,7 @@ async fn reconcile_pending_reshares_promotes_pet_only_pending_bundle_when_main_a
     crate::ring_state::PendingReshareBundle {
         bundle: staged_reshare_test_bundle(),
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
         expected_new_threshold: 1,
     }
@@ -1940,6 +1946,7 @@ async fn reconcile_pending_reshares_discards_pet_only_pending_bundle_when_main_a
     crate::ring_state::PendingReshareBundle {
         bundle: staged_reshare_test_bundle(),
         bulletin_post_id: entry.bulletin_post_id.clone(),
+        old_peer_node_keys: vec!["placeholder-old".to_string()],
         expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
         expected_new_threshold: 1,
     }

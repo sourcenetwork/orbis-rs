@@ -4,7 +4,7 @@ use crate::dkg::v0::service::DkgServiceImpl;
 use crate::dkg::v0::{
     coordinator::DkgCoordinator,
     error::DkgError,
-    helpers::derive_fresh_dkg_session_id,
+    helpers::{derive_fresh_dkg_session_id, derive_fresh_pet_dkg_session_id},
     messages::SessionKind,
     network::start_fresh_pet,
     session_state::{CreateSessionOutcome, DkgPhase, SessionStateManager},
@@ -1130,6 +1130,34 @@ async fn test_fresh_pet_retry_after_local_completion_does_not_overwrite_share() 
             .share_bytes
             .clone();
 
+    // The bundle save (phase4) happens before the transport attempt is
+    // removed from `states`, with several more async steps in between — so
+    // "bundle exists" alone doesn't guarantee the live-attempt dedup has
+    // also cleared yet. Wait for that too before retrying, so the retry
+    // deterministically reaches the completed-result guard this test means
+    // to exercise rather than possibly being satisfied by the pre-existing
+    // live-attempt check instead (which would also return `Ok`, just with
+    // the first call's own attempt id, not a sign anything was rejected).
+    let pet_session_id = derive_fresh_pet_dkg_session_id(ring_id).expect("derive session id");
+    loop {
+        if network
+            .alice
+            .app_state
+            .dkg_session_state
+            .transport_attempt(&pet_session_id)
+            .await
+            .is_none()
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "first FreshPet ceremony's transport attempt was not cleaned up within {}s",
+            max_wait.as_secs()
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+
     // Retry: the ring is still pending (Fresh never ran), and the first
     // FreshPet's transport attempt is already gone — this is exactly the
     // race a retried StartDkg's PET leg could land in.
@@ -1140,9 +1168,10 @@ async fn test_fresh_pet_retry_after_local_completion_does_not_overwrite_share() 
     )
     .await;
     assert!(
-        retry_result.is_err(),
-        "a retry after local completion must be rejected, not silently start a second \
-         ceremony; got {retry_result:?}"
+        matches!(retry_result, Err(DkgError::AlreadyCompleted(_))),
+        "a retry after local completion must be rejected via the completed-result guard, not \
+         silently start a second ceremony (via the live-attempt check) or fail some other \
+         way; got {retry_result:?}"
     );
 
     let share_after_retry =

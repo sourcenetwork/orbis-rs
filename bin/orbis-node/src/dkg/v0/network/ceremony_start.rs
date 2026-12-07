@@ -1670,14 +1670,24 @@ where
     // locally, phase4's own `finalize_pet_ring_if_main_already_done` check
     // picks up this existing PET result and posts the combined finalize;
     // nothing is lost by rejecting the retry here.
-    if matches!(
-        RingShareBundle::try_load_by_pet_ring_key(&state.local_storage, &ring_id),
-        Ok(Some(_))
-    ) {
-        return Err(DkgError::InvalidState(format!(
-            "Fresh PET DKG for ring {ring_id} already completed locally; refusing to start \
-             a second PET ceremony that would replace the existing PET share"
-        )));
+    // Fail closed on a storage error, same as finding a bundle: we can't
+    // tell whether a PET share already exists, so starting a second
+    // ceremony here could just as easily be the exact overwrite this check
+    // exists to prevent — treat "can't tell" the same as "it's there".
+    match RingShareBundle::try_load_by_pet_ring_key(&state.local_storage, &ring_id) {
+        Ok(Some(_)) => {
+            return Err(DkgError::AlreadyCompleted(format!(
+                "Fresh PET DKG for ring {ring_id} already completed locally; refusing to \
+                 start a second PET ceremony that would replace the existing PET share"
+            )));
+        }
+        Err(error) => {
+            return Err(DkgError::Storage(format!(
+                "Fresh PET DKG for ring {ring_id}: failed to check for an existing local PET \
+                 share before starting; refusing to proceed without that check: {error}"
+            )));
+        }
+        Ok(None) => {}
     }
     let ceremony_id = CeremonyId(session_id);
     let attempt_id = AttemptId::random();

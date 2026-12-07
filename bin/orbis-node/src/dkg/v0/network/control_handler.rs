@@ -13,6 +13,7 @@ pub(super) fn dkg_error_category(error: &DkgError) -> &'static str {
         DkgError::SessionNotFound(_) => "session_not_found",
         DkgError::StaleAttempt { .. } => "stale_attempt",
         DkgError::SessionAlreadyExists => "session_already_exists",
+        DkgError::AlreadyCompleted(_) => "already_completed",
         DkgError::MaxSessionsReached => "max_sessions_reached",
         DkgError::MaxLocalRingsReached { .. } => "max_local_rings_reached",
         DkgError::InvalidInput(_) | DkgError::InvalidParticipantCount(_) => "invalid_input",

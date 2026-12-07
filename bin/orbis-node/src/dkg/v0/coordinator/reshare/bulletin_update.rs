@@ -13,6 +13,7 @@ use crate::constants::{
 use crate::dkg::v0::error::{DkgError, Result};
 use crate::dkg::v0::helpers::{
     derive_reshare_pet_session_id, effective_new_peer_node_keys, peer_node_keys_match,
+    pending_reshare_bundle_matches_round,
 };
 use crate::dkg::v0::messages::SessionKind;
 use crate::dkg::v0::network::coordinate_reshare_pet;
@@ -164,15 +165,21 @@ where
         // fails (e.g. old dealers slower to respond a second time), this
         // whole tick would defer even though the correct bundle is already
         // staged and `wait_for_reshare_pet_staged` below would have found
-        // it immediately. Same match `wait_for_reshare_pet_staged` applies.
+        // it immediately. Same match `wait_for_reshare_pet_staged` applies,
+        // including the old-committee check: new committee/threshold alone
+        // isn't enough to rule out a stale bundle left staged from an
+        // abandoned, different-lineage transition that happened to target
+        // the same new committee/threshold — see
+        // `pending_reshare_bundle_matches_round`.
         let already_staged = matches!(
             PendingReshareBundle::load_pet(&coord.app_state.local_storage, &prepared.ring_id),
             Ok(Some(ref pending))
-                if peer_node_keys_match(
-                    &pending.expected_new_committee,
+                if pending_reshare_bundle_matches_round(
+                    pending,
+                    &prepared.old_peer_node_keys,
                     &prepared.sorted_new_peer_node_keys,
+                    *new_threshold,
                 )
-                    && pending.expected_new_threshold == *new_threshold
         );
         if !already_staged {
             if let Err(error) = coordinate_reshare_pet(
@@ -202,6 +209,7 @@ where
             coord,
             &prepared.ring_id,
             pet_session_id,
+            &prepared.old_peer_node_keys,
             &prepared.sorted_new_peer_node_keys,
             *new_threshold,
         )
@@ -365,6 +373,7 @@ async fn wait_for_reshare_pet_staged<D>(
     coord: &DkgCoordinator<D>,
     ring_id: &str,
     pet_session_id: u128,
+    expected_old_committee: &[String],
     expected_new_committee: &[String],
     expected_new_threshold: u32,
 ) -> bool
@@ -376,9 +385,12 @@ where
         if let Ok(Some(pending)) =
             PendingReshareBundle::load_pet(&coord.app_state.local_storage, ring_id)
         {
-            if peer_node_keys_match(&pending.expected_new_committee, expected_new_committee)
-                && pending.expected_new_threshold == expected_new_threshold
-            {
+            if pending_reshare_bundle_matches_round(
+                &pending,
+                expected_old_committee,
+                expected_new_committee,
+                expected_new_threshold,
+            ) {
                 return true;
             }
         }
@@ -496,6 +508,7 @@ where
     let pending = PendingReshareBundle {
         bundle: staged_bundle,
         bulletin_post_id: ring_id.to_string(),
+        old_peer_node_keys: current_ring_payload.peer_node_keys.clone(),
         expected_new_committee: sorted_new_peer_node_keys.clone(),
         expected_new_threshold: new_threshold,
     };
@@ -628,6 +641,7 @@ mod tests {
         let coordinator = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
 
         let ring_id = "pet-ring";
+        let expected_old_committee = vec!["old-a".to_string(), "old-b".to_string()];
         let expected_new_committee = vec!["a".to_string(), "b".to_string()];
         let expected_new_threshold = 1u32;
 
@@ -638,6 +652,7 @@ mod tests {
                 last_pss: 0,
             },
             bulletin_post_id: ring_id.to_string(),
+            old_peer_node_keys: expected_old_committee.clone(),
             expected_new_committee: expected_new_committee.clone(),
             expected_new_threshold,
         }
@@ -648,6 +663,7 @@ mod tests {
             &coordinator,
             ring_id,
             12345,
+            &expected_old_committee,
             &expected_new_committee,
             expected_new_threshold,
         )
@@ -681,6 +697,7 @@ mod tests {
                 last_pss: 0,
             },
             bulletin_post_id: ring_id.to_string(),
+            old_peer_node_keys: vec!["old-a".to_string(), "old-b".to_string()],
             expected_new_committee: vec!["x".to_string(), "y".to_string()],
             expected_new_threshold: 2,
         }
@@ -691,6 +708,7 @@ mod tests {
             &coordinator,
             ring_id,
             12345,
+            &["old-a".to_string(), "old-b".to_string()],
             &["a".to_string(), "b".to_string()],
             1,
         )
@@ -698,6 +716,53 @@ mod tests {
         assert!(
             !staged,
             "a bundle staged for a different committee/threshold must not count as ready"
+        );
+
+        cleanup_db(&db_path);
+    }
+
+    /// A staged bundle whose new committee/threshold happen to match, but
+    /// whose *old* committee doesn't — e.g. a bundle left over from an
+    /// abandoned reshare that started from a different old committee and
+    /// happened to target the same new committee/threshold this live
+    /// transition also targets. Must not count as ready: its shares were
+    /// generated against an independent random polynomial from a different
+    /// ceremony, not interchangeable with this transition's.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_reshare_pet_staged_ignores_a_bundle_with_mismatched_old_committee() {
+        let db_name = "wait_for_reshare_pet_staged_old_committee_mismatch";
+        let db_path = test_db_path(db_name);
+        let app_state = Arc::new(create_test_app_state_default(db_name).await);
+        let coordinator = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
+
+        let ring_id = "pet-ring";
+        PendingReshareBundle {
+            bundle: RingShareBundle {
+                share_bytes: Zeroizing::new(vec![9, 9, 9]),
+                public_polynomial: "poly".to_string(),
+                last_pss: 0,
+            },
+            bulletin_post_id: ring_id.to_string(),
+            old_peer_node_keys: vec!["stale-old-a".to_string(), "stale-old-b".to_string()],
+            expected_new_committee: vec!["a".to_string(), "b".to_string()],
+            expected_new_threshold: 1,
+        }
+        .save_pet(&app_state.local_storage, ring_id)
+        .expect("seed staged PET bundle for an abandoned, different-lineage transition");
+
+        let staged = wait_for_reshare_pet_staged(
+            &coordinator,
+            ring_id,
+            12345,
+            &["live-old-a".to_string(), "live-old-b".to_string()],
+            &["a".to_string(), "b".to_string()],
+            1,
+        )
+        .await;
+        assert!(
+            !staged,
+            "a bundle staged from a different old committee must not count as ready even if \
+             the new committee/threshold happen to match"
         );
 
         cleanup_db(&db_path);
@@ -716,6 +781,7 @@ mod tests {
             &coordinator,
             "pet-ring-never-staged",
             999,
+            &["old-a".to_string(), "old-b".to_string()],
             &["a".to_string(), "b".to_string()],
             1,
         )

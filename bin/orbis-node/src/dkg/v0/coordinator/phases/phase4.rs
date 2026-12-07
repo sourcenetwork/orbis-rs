@@ -826,6 +826,7 @@ where
             last_pss: now_secs,
         },
         bulletin_post_id: ring_id.to_string(),
+        old_peer_node_keys: ring.peer_node_keys.clone(),
         expected_new_committee,
         expected_new_threshold,
     };

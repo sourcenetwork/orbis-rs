@@ -106,21 +106,29 @@ where
                 dkg_network::start_fresh(self.state.clone(), self.routes, ring_id.clone()),
                 dkg_network::start_fresh_pet(self.state.clone(), self.routes, ring_id.clone()),
             );
-            if let Err(error) = &pet_result {
-                tracing::error!(ring_id = %ring_id, %error, "DKG PET start failed");
-            }
             let fresh = fresh_result.inspect_err(|error| {
                 tracing::error!(ring_id = %ring_id, %error, "DKG start failed");
             })?;
             let (fresh_ceremony_id, _fresh_attempt_id) = fresh;
-            pet_result.map_err(|error| {
-                DkgError::ProtocolError(format!(
-                    "ring {ring_id}'s main-key DKG started (ceremony {}), but its independent \
-                     PET checking-key DKG failed to start: {error}. The main-key ceremony is \
-                     already running; retry StartDkg to resume just the PET leg.",
-                    fresh_ceremony_id.0
-                ))
-            })?;
+            // `AlreadyCompleted`: a retried StartDkg whose PET leg already
+            // finished locally on this node (and cleaned up its live
+            // attempt) before the retry arrived — a no-op, not a failure,
+            // since there's genuinely nothing left to start. Any other
+            // error is a real failure to start the PET leg.
+            match pet_result {
+                Ok(_) | Err(DkgError::AlreadyCompleted(_)) => {}
+                Err(error) => {
+                    tracing::error!(ring_id = %ring_id, %error, "DKG PET start failed");
+                    return Err(DkgError::ProtocolError(format!(
+                        "ring {ring_id}'s main-key DKG started (ceremony {}), but its \
+                         independent PET checking-key DKG failed to start: {error}. The \
+                         main-key ceremony is already running; retry StartDkg to resume just \
+                         the PET leg.",
+                        fresh_ceremony_id.0
+                    ))
+                    .into());
+                }
+            }
             fresh
         } else {
             dkg_network::start_fresh(self.state.clone(), self.routes, ring_id.clone())

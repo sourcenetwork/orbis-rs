@@ -584,6 +584,7 @@ mod tests {
         PendingReshareBundle {
             bundle: staged_new_bundle(),
             bulletin_post_id: POST_ID.to_string(),
+            old_peer_node_keys: vec!["old-a".to_string(), "old-c".to_string()],
             expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
             expected_new_threshold: 1,
         }
