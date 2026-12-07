@@ -70,11 +70,16 @@ pub enum SessionKind {
     /// instead of the main share. No separate `bulletin_post_id` field:
     /// unlike `Reshare`, `ring_id` alone resolves the ring directly (matching
     /// `FreshPet`/`RefreshPet`'s own resolution shape), so it already serves
-    /// that purpose. Triggered directly by the new-committee leader as an
-    /// atomicity gate before it signs and posts the main `Reshare`'s
-    /// bulletin update (see `bulletin_update.rs`) — the PET key must reshare
+    /// that purpose. Started by the PSS scheduler alongside the ring's
+    /// main-key `Reshare` (see `pss_ring`), not one gated on the other's
+    /// local completion — the two run completely independently, mirroring
+    /// `Fresh`/`FreshPet`'s own design. The main reshare's new-committee
+    /// leader still separately triggers (idempotently) and waits for this
+    /// before signing and posting its bulletin update (see
+    /// `bulletin_update.rs`'s atomicity gate) — the PET key must reshare
     /// together with the main key, or not at all, since skipping it would
-    /// leave the ring's PET check broken for both old and new committees.
+    /// leave the ring's PET check broken for both old and new committees;
+    /// that late trigger is a safety net for this one, not the only path.
     ResharePet {
         /// Local-storage key for the PET `RingShareBundle` being reshared
         /// (`ring_id` — see `FreshPet`'s doc comment).
