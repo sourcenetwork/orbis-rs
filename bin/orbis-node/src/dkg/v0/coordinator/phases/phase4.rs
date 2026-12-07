@@ -525,83 +525,28 @@ where
         }
     }
 
-    // The PET checking key's own ceremony completing is where the deferred,
-    // combined finalize actually gets submitted — covering both keys in one
-    // MsgFinalizeRing. See the `requires_pet` branch above, which triggered
-    // this ceremony instead of finalizing the main key on its own.
+    // The symmetric check to the `requires_pet` branch above, from the PET
+    // side: if this node's own main-key `Fresh` ceremony has already
+    // finished locally too, submit the combined finalize now. If not,
+    // there's nothing more to do — `Fresh` and `FreshPet` run independently
+    // and in parallel, so which of the two finishes first on this node is
+    // not determined, and that's fine: whichever finishes second is the one
+    // that finds both halves present and acts.
     if let SessionKind::FreshPet { ring_id } = &kind {
-        match ring_storage::local_ring_pk_by_ring_id(&coord.app_state.local_storage, ring_id) {
-            Ok(Some(main_ring_pk_str)) => {
-                // `main_ring_pk_str` is `aggregate_pk.to_string()` — the local
-                // storage key for the main key's `RingShareBundle`, not a hex
-                // encoding of the key itself. Load the bundle and re-derive
-                // the actual public key bytes (its public polynomial's
-                // constant term) for the on-chain payload.
-                let main_bundle = RingShareBundle::load_by_ring_key(
-                    &coord.app_state.local_storage,
-                    &main_ring_pk_str,
-                )
-                .map_err(DkgError::Bulletin)?;
-                let main_pub_poly_bytes =
-                    hex::decode(&main_bundle.public_polynomial).map_err(|e| {
-                        DkgError::Deserialization(format!(
-                            "FreshPet: failed to decode main key's stored public polynomial: {}",
-                            e
-                        ))
-                    })?;
-                let main_pub_poly =
-                    <D::PubPoly>::from_bytes(&main_pub_poly_bytes).map_err(|e| {
-                        DkgError::Deserialization(format!(
-                        "FreshPet: failed to deserialize main key's stored public polynomial: {}",
-                        e
-                    ))
-                    })?;
-                let main_ring_pk_bytes = CryptoSerialize::to_bytes(&main_pub_poly.eval(0))
-                    .map_err(|e| {
-                        DkgError::Serialization(format!(
-                            "FreshPet: failed to serialize main key: {}",
-                            e
-                        ))
-                    })?;
-                let main_ring_pk_hex = hex::encode(&main_ring_pk_bytes);
-                ring_storage::post_fresh_pet_ring_finalization(
-                    coord,
-                    ring_id,
-                    &main_ring_pk_hex,
-                    &ring_pk_bytes,
-                )
-                .await
-                .inspect_err(|error| {
-                    tracing::error!(
-                        ring_id = %ring_id,
-                        main_ring_pk = %main_ring_pk_hex,
-                        pet_pk = %hex::encode(&ring_pk_bytes),
-                        error = %error,
-                        "Phase 4: combined FinalizeRing chain post failed after local state \
-                         was written. This node holds a valid PET-key share and index entry \
-                         but has not confirmed on-chain. The ring will remain pending until \
-                         another participant retries or operator intervention. Local state \
-                         is preserved."
-                    );
-                })?;
-            }
-            Ok(None) => {
+        ring_storage::finalize_pet_ring_if_main_already_done::<D>(coord, ring_id, &ring_pk_bytes)
+            .await
+            .inspect_err(|error| {
                 tracing::error!(
                     ring_id = %ring_id,
                     pet_pk = %hex::encode(&ring_pk_bytes),
-                    "Phase 4: PET checking-key ceremony completed locally, but this node has \
-                     no local record of the ring's main key — cannot submit the combined \
-                     finalize yet. This node holds a valid PET-key share; the ring will \
-                     remain pending until this node's own main-key ceremony result is \
-                     available (or operator intervention)."
+                    error = %error,
+                    "Phase 4: failed while checking whether the ring's main-key ceremony has \
+                     already finished locally, or posting the combined FinalizeRing after \
+                     finding that it had. This node holds a valid PET-key share and index \
+                     entry regardless; the ring will remain pending until this check succeeds \
+                     on a retry or operator intervention. Local state is preserved."
                 );
-                return Err(DkgError::Bulletin(format!(
-                    "Fresh PET DKG for ring {} completed locally with no local main-key record",
-                    ring_id
-                )));
-            }
-            Err(error) => return Err(error),
-        }
+            })?;
     }
 
     tracing::info!(
