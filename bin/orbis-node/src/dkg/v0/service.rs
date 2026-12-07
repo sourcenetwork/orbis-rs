@@ -94,12 +94,41 @@ where
         );
 
         let created_at = current_time as i64;
-        let (ceremony_id, _attempt_id) =
+        // A `requires_pet` ring's main-key Fresh ceremony and its independent
+        // PET checking-key FreshPet ceremony run on the exact same committee
+        // but are otherwise unrelated DKG instances (separate ceremony IDs,
+        // separate storage namespaces — see dkg/README.md and SessionKind's
+        // doc comments). Starting them together here, rather than chaining
+        // FreshPet off Fresh's local completion, is what lets them run in
+        // parallel instead of doubling ring-creation latency.
+        let (ceremony_id, _attempt_id) = if ring_payload.requires_pet {
+            let (fresh_result, pet_result) = tokio::join!(
+                dkg_network::start_fresh(self.state.clone(), self.routes, ring_id.clone()),
+                dkg_network::start_fresh_pet(self.state.clone(), self.routes, ring_id.clone()),
+            );
+            if let Err(error) = &pet_result {
+                tracing::error!(ring_id = %ring_id, %error, "DKG PET start failed");
+            }
+            let fresh = fresh_result.inspect_err(|error| {
+                tracing::error!(ring_id = %ring_id, %error, "DKG start failed");
+            })?;
+            let (fresh_ceremony_id, _fresh_attempt_id) = fresh;
+            pet_result.map_err(|error| {
+                DkgError::ProtocolError(format!(
+                    "ring {ring_id}'s main-key DKG started (ceremony {}), but its independent \
+                     PET checking-key DKG failed to start: {error}. The main-key ceremony is \
+                     already running; retry StartDkg to resume just the PET leg.",
+                    fresh_ceremony_id.0
+                ))
+            })?;
+            fresh
+        } else {
             dkg_network::start_fresh(self.state.clone(), self.routes, ring_id.clone())
                 .await
                 .inspect_err(|error| {
                     tracing::error!(ring_id = %ring_id, %error, "DKG start failed");
-                })?;
+                })?
+        };
         let response = StartDkgResponse {
             session_id: ceremony_id.0.to_string(),
             status: "started".to_string(),
