@@ -1,14 +1,15 @@
 use crate::{
     error::{BulletinError, Result},
     r#trait::{
-        Bulletin, BulletinKind, BulletinPost, BulletinReportSubmission, BulletinWriteKind,
-        DocumentPayload, KeyDerivation, NodeInfo, RingCancellationPayload, RingFinalizationPayload,
-        RingPayload,
+        Bulletin, BulletinGovernanceUpdateSubmission, BulletinKind, BulletinPost,
+        BulletinReportSubmission, BulletinWriteKind, DocumentPayload, KeyDerivation, NodeInfo,
+        RingCancellationPayload, RingFinalizationPayload, RingPayload,
     },
 };
 use async_trait::async_trait;
 use common::blockchain::orbis::{
     generate_document_id, generate_key_derivation_id,
+    ring_governance_update_sign_bytes as orbis_ring_governance_update_sign_bytes,
     ring_reshare_finalize_sign_bytes as orbis_ring_reshare_finalize_sign_bytes,
 };
 use std::collections::{HashMap, HashSet};
@@ -105,6 +106,40 @@ impl Bulletin for DummyBulletin {
             .ok_or(BulletinError::NotFound { id })
     }
 
+    /// Accepts a ring's own self-governance submission, the way a real chain
+    /// would after independently verifying the threshold signature over it
+    /// (never done here -- this dummy only mirrors the sequence bookkeeping,
+    /// not cryptographic verification, matching every other write on this
+    /// struct). `update`'s content is deliberately never decoded (`update`'s
+    /// own doc comment: kept opaque so this trait stays backend-agnostic),
+    /// so, unlike a real chain, this does not apply the administrative
+    /// change itself -- it only proves a signed submission for the current
+    /// sequence was accepted, which is what callers that only care about the
+    /// governance signing round (not the resulting ring state) need.
+    async fn apply_governance_update(
+        &self,
+        submission: BulletinGovernanceUpdateSubmission,
+    ) -> Result<String> {
+        let mut posts = self.posts.lock().unwrap();
+        let post = posts
+            .get_mut(&submission.ring_id)
+            .ok_or_else(|| BulletinError::NotFound {
+                id: submission.ring_id.clone(),
+            })?;
+        let mut payload: RingPayload = serde_json::from_slice(&post.payload)
+            .map_err(|e| BulletinError::ParseError(e.to_string()))?;
+        if payload.block_number_nonce != submission.expected_sequence {
+            return Err(BulletinError::ParseError(format!(
+                "ring {} sequence {} does not match expected {}",
+                submission.ring_id, payload.block_number_nonce, submission.expected_sequence
+            )));
+        }
+        payload.block_number_nonce = payload.block_number_nonce.saturating_add(1);
+        post.payload =
+            serde_json::to_vec(&payload).map_err(|e| BulletinError::ParseError(e.to_string()))?;
+        Ok(format!("dummy-governance-tx-{}", submission.ring_id))
+    }
+
     async fn submit_report(&self, submission: BulletinReportSubmission) -> Result<()> {
         self.accepted_report_sessions.lock().unwrap().insert((
             submission.ring_id.clone(),
@@ -134,6 +169,25 @@ impl Bulletin for DummyBulletin {
 
     fn chain_id(&self) -> String {
         "vera-localnet".to_string()
+    }
+
+    fn ring_governance_update_sign_bytes(
+        &self,
+        chain_id: &str,
+        ring_id: &str,
+        ring_pk: &str,
+        update: &[u8],
+        expected_sequence: u64,
+        expires_at: u64,
+    ) -> Result<Vec<u8>> {
+        Ok(orbis_ring_governance_update_sign_bytes(
+            chain_id,
+            ring_id,
+            ring_pk,
+            update,
+            expected_sequence,
+            expires_at,
+        ))
     }
 
     fn ring_reshare_finalize_sign_bytes(
