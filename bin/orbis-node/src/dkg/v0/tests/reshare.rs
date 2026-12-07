@@ -3374,3 +3374,123 @@ async fn test_reshare_pet_atomic_via_main_reshare_alone() {
         cleanup_db(path);
     }
 }
+
+/// {A,B,C}→{A,B,C}, t=2→1: when `ResharePet` is already staged before the
+/// main `Reshare` reaches its atomicity gate — the normal case now that
+/// `pss_ring` triggers both together (see `start_reshare_pet`) rather than
+/// relying solely on this gate — the gate must recognize the existing match
+/// and post the main bulletin update without re-triggering
+/// `coordinate_reshare_pet`. Confirmed empirically (not just by this test):
+/// with a prior version of the fix force-disabled, every old-committee node
+/// still being fully available made the unnecessary second preparation
+/// round succeed anyway, so this specific test still passed and does not by
+/// itself prove the fix is load-bearing. What it does establish is that the
+/// `already_staged` fast path is exercised and correct in the common case.
+/// The actual failure CodeRabbit flagged — the redundant second round
+/// failing and withholding the update even though the correct bundle is
+/// staged — needs old dealers to be genuinely slower/unavailable for that
+/// second round specifically, which isn't reproducible here without also
+/// breaking the main reshare's own, unrelated need for those same dealers.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_reshare_main_completes_promptly_when_pet_already_staged() {
+    let db_name = "test_reshare_main_completes_promptly_when_pet_already_staged";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let dummy_bulletin = network.dummy_bulletin.as_ref().unwrap().clone();
+    let old_peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    require_pet_on_fresh_dkg_ring(&dummy_bulletin, old_peer_node_keys.clone());
+
+    let alice_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let test_keys = TestKeyPair::new();
+    let token = test_keys
+        .create_dkg_jwt(TEST_FRESH_DKG_RING_ID)
+        .expect("JWT");
+    alice_service
+        .start_dkg(
+            create_authenticated_request(
+                StartDkgRequest {
+                    ring_id: TEST_FRESH_DKG_RING_ID.to_string(),
+                },
+                &token,
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("DKG should start");
+    let (key_string, ring_pk_hex, _original_pk_bytes) =
+        wait_for_dkg_complete_on_bulletin(&dummy_bulletin).await;
+    let old_states = [
+        &network.alice.app_state,
+        &network.bob.app_state,
+        &network.charlie.app_state,
+    ];
+    let (pet_pk_hex, _original_pet_pk_bytes) =
+        wait_for_pet_dkg_complete(&dummy_bulletin, &old_states).await;
+
+    let mut sorted_new = old_peer_node_keys.clone();
+    sorted_new.sort();
+    post_reshare_pet_announcement(
+        &old_peer_node_keys,
+        2,
+        &ring_pk_hex,
+        &pet_pk_hex,
+        &sorted_new,
+        1,
+        &dummy_bulletin,
+    );
+
+    let old_node_states: Vec<&crate::app_state::AppState<DkgImpl>> = old_states.to_vec();
+    let announcement_post_id = TEST_FRESH_DKG_RING_ID.to_string();
+
+    // Early trigger, exactly mirroring `pss_ring`'s new dispatch: run
+    // `ResharePet` to full completion (staged + its transport attempt
+    // cleaned up) *before* the main reshare is triggered at all.
+    run_reshare_pet_ceremony(
+        &old_node_states,
+        &old_peer_node_keys,
+        TEST_FRESH_DKG_RING_ID,
+        &sorted_new,
+        1,
+        &old_node_states,
+    )
+    .await;
+
+    let main_start = Instant::now();
+    run_reshare_ceremony(
+        &old_node_states,
+        &old_peer_node_keys,
+        &key_string,
+        &sorted_new,
+        1,
+        &announcement_post_id,
+        &old_node_states,
+    )
+    .await;
+    let main_elapsed = main_start.elapsed();
+    assert!(
+        main_elapsed < Duration::from_secs(30),
+        "main reshare took {main_elapsed:?} with PET already staged — the atomicity \
+         gate should have skipped straight to wait_for_reshare_pet_staged instead of \
+         re-triggering coordinate_reshare_pet"
+    );
+
+    network.shutdown_routers().await.expect("shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+}

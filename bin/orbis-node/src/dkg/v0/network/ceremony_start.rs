@@ -1655,6 +1655,30 @@ where
     if let Some(attempt_id) = state.dkg_session_state.transport_attempt(&session_id).await {
         return Ok((CeremonyId(session_id), attempt_id));
     }
+    // A retried StartDkg can land after this node's own FreshPet attempt
+    // already finished and was cleaned up (`complete_transport_attempt`
+    // removes it from `states` on completion, so the live-attempt check
+    // above sees nothing) while the ring's main `Fresh` ceremony is still
+    // pending — `validate_fresh_pet_dkg_ring_payload` only rejects on
+    // `ring_pk` being set, which it isn't yet in that window. Unlike
+    // `Reshare`/`ResharePet`, Fresh/FreshPet has no staged, not-yet-promoted
+    // intermediate to recheck against: a completed run writes straight to
+    // the live `PetRingKey` slot. So reject outright rather than starting a
+    // second ceremony, which would silently overwrite that slot with
+    // different key material via `save_by_pet_ring_key`'s unconditional
+    // write — once the still-pending main `Fresh` ceremony also finishes
+    // locally, phase4's own `finalize_pet_ring_if_main_already_done` check
+    // picks up this existing PET result and posts the combined finalize;
+    // nothing is lost by rejecting the retry here.
+    if matches!(
+        RingShareBundle::try_load_by_pet_ring_key(&state.local_storage, &ring_id),
+        Ok(Some(_))
+    ) {
+        return Err(DkgError::InvalidState(format!(
+            "Fresh PET DKG for ring {ring_id} already completed locally; refusing to start \
+             a second PET ceremony that would replace the existing PET share"
+        )));
+    }
     let ceremony_id = CeremonyId(session_id);
     let attempt_id = AttemptId::random();
     let committee = transport::ceremony_committee_digest(&ring.peer_node_keys, None);

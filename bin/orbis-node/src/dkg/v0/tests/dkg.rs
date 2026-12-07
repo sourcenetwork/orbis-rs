@@ -6,6 +6,7 @@ use crate::dkg::v0::{
     error::DkgError,
     helpers::derive_fresh_dkg_session_id,
     messages::SessionKind,
+    network::start_fresh_pet,
     session_state::{CreateSessionOutcome, DkgPhase, SessionStateManager},
 };
 use crate::helpers::identity::extract_node_part;
@@ -16,7 +17,7 @@ use crate::helpers::test_helpers::{
     create_test_app_state_with_bulletin, get_test_ring_post, setup_three_node_network,
     test_db_path, TestKeyPair,
 };
-use crate::ring_state::RingIndexEntry;
+use crate::ring_state::{RingIndexEntry, RingShareBundle};
 use bulletin::dummy::DummyBulletin;
 use bulletin::r#trait::{Bulletin, BulletinKind, NodeInfo, RingPayload};
 use crypto::r#trait::{CryptoDeserialize, Dkg, DkgRole};
@@ -1036,6 +1037,123 @@ async fn test_start_dkg_requires_pet_runs_fresh_and_fresh_pet_concurrently() {
         }
         sleep(check_interval).await;
     }
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+}
+
+/// A retried StartDkg's PET leg landing after this node's own `FreshPet`
+/// ceremony already fully completed locally (and cleaned up its transport
+/// attempt) — while the ring's main `Fresh` ceremony is still pending, so
+/// `validate_fresh_pet_dkg_ring_payload` still sees `ring_pk` empty and lets
+/// the retry through — must not start a second `FreshPet` ceremony. Before
+/// the fix, `coordinate_fresh_pet`'s dedup checked only the live transport
+/// attempt (gone by then), and `save_by_pet_ring_key` overwrote
+/// unconditionally — silently replacing this node's PET share with
+/// different key material that could end up not matching whatever
+/// eventually gets finalized once the main `Fresh` ceremony also completes.
+#[tokio::test]
+async fn test_fresh_pet_retry_after_local_completion_does_not_overwrite_share() {
+    let db_name = "test_fresh_pet_retry_after_local_completion";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let ring_id = "test-fresh-pet-retry-ring";
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .as_ref()
+        .expect("DKG tests require DummyBulletin");
+    let peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    dummy_bulletin
+        .set_ring(
+            ring_id.to_string(),
+            RingPayload {
+                ring_pk: String::new(),
+                peer_node_keys,
+                threshold: 2,
+                policy_id: Some("test-policy".to_string()),
+                requires_pet: true,
+                pet_pk: None,
+                ..Default::default()
+            },
+        )
+        .expect("seed requires_pet ring fixture, main key left pending");
+
+    // Run FreshPet to completion on its own — no Fresh call anywhere in
+    // this test, so the ring's main key stays pending and
+    // `validate_fresh_pet_dkg_ring_payload` keeps accepting a retry.
+    start_fresh_pet(
+        Arc::new(network.alice.app_state.clone()),
+        &network::V0,
+        ring_id.to_string(),
+    )
+    .await
+    .expect("first FreshPet start should succeed");
+
+    let max_wait = Duration::from_secs(30);
+    let start = Instant::now();
+    loop {
+        if RingShareBundle::try_load_by_pet_ring_key(
+            &network.alice.app_state.local_storage,
+            ring_id,
+        )
+        .expect("PET bundle lookup must not error")
+        .is_some()
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "first FreshPet ceremony did not locally complete within {}s",
+            max_wait.as_secs()
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let share_after_first =
+        RingShareBundle::load_by_pet_ring_key(&network.alice.app_state.local_storage, ring_id)
+            .expect("load PET bundle after first completion")
+            .share_bytes
+            .clone();
+
+    // Retry: the ring is still pending (Fresh never ran), and the first
+    // FreshPet's transport attempt is already gone — this is exactly the
+    // race a retried StartDkg's PET leg could land in.
+    let retry_result = start_fresh_pet(
+        Arc::new(network.alice.app_state.clone()),
+        &network::V0,
+        ring_id.to_string(),
+    )
+    .await;
+    assert!(
+        retry_result.is_err(),
+        "a retry after local completion must be rejected, not silently start a second \
+         ceremony; got {retry_result:?}"
+    );
+
+    let share_after_retry =
+        RingShareBundle::load_by_pet_ring_key(&network.alice.app_state.local_storage, ring_id)
+            .expect("load PET bundle after retry")
+            .share_bytes
+            .clone();
+    assert_eq!(
+        share_after_retry, share_after_first,
+        "the retry must not have replaced the first ceremony's PET share"
+    );
 
     network
         .shutdown_routers()

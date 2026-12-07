@@ -153,21 +153,44 @@ where
         // PSS-triggered path, where any current member may need to forward
         // to the real new leader), but we already know we're the canonical
         // new-committee leader here, even if we were never in the old one.
-        if let Err(error) = coordinate_reshare_pet(
-            coord.app_state.clone(),
-            coord.routes,
-            prepared.ring_id.clone(),
-        )
-        .await
-        {
-            tracing::warn!(
-                session_id = session_id,
-                ring_id = %prepared.ring_id,
-                %error,
-                "Reshare: failed to trigger the ring's PET checking-key reshare; \
-                 not posting the main bulletin update this tick"
-            );
-            return Ok(readiness_info);
+        //
+        // Checked first, before triggering: `pss_ring` now also starts
+        // `ResharePet` early, alongside the main `Reshare` (see
+        // `start_reshare_pet`), so by the time this gate runs the PET
+        // reshare has very often already finished and cleaned up its
+        // transport attempt — `coordinate_reshare_pet`'s own dedup only
+        // checks for a *live* attempt, so calling it unconditionally here
+        // would start a needless second preparation round, and if that one
+        // fails (e.g. old dealers slower to respond a second time), this
+        // whole tick would defer even though the correct bundle is already
+        // staged and `wait_for_reshare_pet_staged` below would have found
+        // it immediately. Same match `wait_for_reshare_pet_staged` applies.
+        let already_staged = matches!(
+            PendingReshareBundle::load_pet(&coord.app_state.local_storage, &prepared.ring_id),
+            Ok(Some(ref pending))
+                if peer_node_keys_match(
+                    &pending.expected_new_committee,
+                    &prepared.sorted_new_peer_node_keys,
+                )
+                    && pending.expected_new_threshold == *new_threshold
+        );
+        if !already_staged {
+            if let Err(error) = coordinate_reshare_pet(
+                coord.app_state.clone(),
+                coord.routes,
+                prepared.ring_id.clone(),
+            )
+            .await
+            {
+                tracing::warn!(
+                    session_id = session_id,
+                    ring_id = %prepared.ring_id,
+                    %error,
+                    "Reshare: failed to trigger the ring's PET checking-key reshare; \
+                     not posting the main bulletin update this tick"
+                );
+                return Ok(readiness_info);
+            }
         }
         let pet_session_id = derive_reshare_pet_session_id(
             &prepared.ring_id,
