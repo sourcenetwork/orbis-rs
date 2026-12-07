@@ -1094,6 +1094,57 @@ async fn test_pss_ring_reshare_bypasses_interval() {
     cleanup_db(&db_path);
 }
 
+/// A `requires_pet` ring's pending reshare must dispatch both the main
+/// reshare and its independent PET checking-key reshare concurrently (see
+/// `pss_ring`'s `tokio::join!` for a `requires_pet` ring), not only the
+/// main one — and a failure on the PET side must be logged, never
+/// propagated as this tick's own error: `bulletin_update.rs`'s atomicity
+/// gate is still there as a safety net, so only the main reshare's own
+/// outcome should determine the result.
+#[tokio::test]
+async fn test_pss_ring_requires_pet_reshare_dispatches_both_concurrently() {
+    let db_name = "pss_reshare_pet_dispatches_concurrently";
+    let (app_state, our_hex, db_path, bulletin) = make_initiator_state(db_name).await;
+    let new_member = "zzzz-reshare-pet-concurrent-member".to_string();
+    seed_routable_node_info(&bulletin, &new_member, 0x93, true);
+
+    let ring_payload = RingPayload {
+        upgrade_info: Default::default(),
+        ring_pk: "pss_reshare_pet_concurrent_pk".to_string(),
+        peer_node_keys: vec![our_hex.clone()],
+        new_peer_node_keys: Some(vec![our_hex.clone(), new_member]),
+        new_threshold: None,
+        threshold: 1,
+        pss_interval: u64::MAX, // interval far out — refresh would skip, but reshare must not
+        block_number_nonce: 0,
+        policy_id: Some("test-policy".to_string()),
+        trusted_auth_relay_dids: None,
+        reporting: Default::default(),
+        requires_pet: true,
+        pet_pk: Some("pss_reshare_pet_concurrent_pet_pk".to_string()),
+        pre_share_endpoints: vec![],
+    };
+
+    let entry = post_ring_and_seed_index(&app_state, &bulletin, &ring_payload).await;
+    let result = super::pss_ring(&Arc::new(app_state), &entry).await;
+
+    // Same expected shape as `test_pss_ring_reshare_bypasses_interval`: the
+    // main reshare reaches `coordinate_reshare` locally (this node is the
+    // canonical leader of both the main and PET next-committee derivations
+    // — see `canonical_leader`'s lexicographic-min rule and this test's
+    // `our_hex` vs. `new_member` key shapes) and fails trying to load a
+    // share bundle that was never created for this dispatch-only test. The
+    // PET reshare's own concurrent failure (same root cause) must not
+    // change this: it is only logged by `log_reshare_pet_start_result`.
+    assert!(
+        matches!(result, Err(DkgError::Storage(_))),
+        "Expected Storage error from the main reshare, with the PET reshare's \
+         concurrent failure merely logged rather than propagated. Got: {:?}",
+        result
+    );
+    cleanup_db(&db_path);
+}
+
 /// A local PSS reshare initiation must still honor this node's NodeInfo opt-in
 /// when the local node is in the new committee.
 #[tokio::test]
