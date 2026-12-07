@@ -16,12 +16,16 @@ use crate::reporting::v0::types::DkgShareStatement;
 pub enum SessionKind {
     /// Standard fresh DKG — all nodes are symmetric, new random secret.
     Fresh,
-    /// Fresh DKG for a ring's independent PET checking key, run sequentially
-    /// after the ring's main-key `Fresh` ceremony finalizes (never in
-    /// parallel with it). Same peer set/threshold as the main ceremony;
-    /// unlike `Fresh`, this carries a storage-key override because `ring_id`
-    /// is known before the ceremony starts while the resulting `pet_pk` is
-    /// not. This key is never used for signing, including health checks.
+    /// Fresh DKG for a ring's independent PET checking key, started
+    /// alongside the ring's main-key `Fresh` ceremony (see `service.rs`'s
+    /// `start_dkg`) and otherwise run completely independently — neither
+    /// ceremony waits on the other locally; whichever finishes second on a
+    /// given node is the one that submits the combined on-chain finalize
+    /// (see `ring_storage.rs`'s `finalize_pet_ring_if_*_already_done`). Same
+    /// peer set/threshold as the main ceremony; unlike `Fresh`, this carries
+    /// a storage-key override because `ring_id` is known before the
+    /// ceremony starts while the resulting `pet_pk` is not. This key is
+    /// never used for signing, including health checks.
     FreshPet {
         /// Local-storage key for the resulting PET `RingShareBundle`.
         /// `ring_id`, not a public key: the PET checking key doesn't exist

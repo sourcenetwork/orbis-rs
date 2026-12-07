@@ -281,6 +281,22 @@ pub fn local_ring_pk_by_ring_id(
 /// finishes *second* on this node is the one that finds both halves present
 /// and acts — see [`finalize_pet_ring_if_main_already_done`] for the
 /// symmetric check on the PET side.
+///
+/// Deliberately no lock between this and the PET-side check: each side
+/// durably persists its own marker (this function's caller already wrote
+/// the `RingIndexEntry` [`local_ring_pk_by_ring_id`] reads; `FreshPet`'s
+/// caller already wrote the bundle [`RingShareBundle::try_load_by_pet_ring_key`]
+/// reads) *before* running its own check — plain program order, not
+/// synchronization. `redb` commits a write transaction before `set_encrypted`
+/// returns, and a committed write is immediately visible to any later read
+/// transaction, so there is no staleness window to race against. A missed
+/// signal would need this check to run before `FreshPet`'s own persist *and*
+/// `FreshPet`'s check to run before this side's own persist — chaining both
+/// sides' own persist-before-check order would then require this call to
+/// precede itself in real time, which is impossible. Whichever side's check
+/// runs last is therefore guaranteed to observe the other's write; if both
+/// happen to run after both persists, both post — already idempotent (see
+/// `post_fresh_pet_ring_finalization`'s retry loop), just redundant.
 pub async fn finalize_pet_ring_if_pet_already_done<D>(
     coord: &DkgCoordinator<D>,
     ring_id: &str,
@@ -313,7 +329,9 @@ where
 /// using *this node's own* independently-computed main key, re-derived from
 /// its stored bundle — never one relayed over the wire by whichever peer led
 /// either ceremony's `SessionInit`. If not, there's nothing more to do:
-/// whichever ceremony finishes second on this node is the one that acts.
+/// whichever ceremony finishes second on this node is the one that acts. See
+/// [`finalize_pet_ring_if_pet_already_done`]'s doc comment for why this
+/// needs no lock against the other side's check.
 pub async fn finalize_pet_ring_if_main_already_done<D>(
     coord: &DkgCoordinator<D>,
     ring_id: &str,

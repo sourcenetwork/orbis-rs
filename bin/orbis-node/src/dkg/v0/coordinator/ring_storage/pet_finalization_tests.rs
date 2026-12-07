@@ -240,3 +240,236 @@ async fn ordinary_finalization_does_not_read_the_full_ring() {
     assert_eq!(bulletin.posts.load(Ordering::SeqCst), 1);
     assert_eq!(bulletin.reads.load(Ordering::SeqCst), 0);
 }
+
+/// Exercises [`finalize_pet_ring_if_pet_already_done`] and
+/// [`finalize_pet_ring_if_main_already_done`] themselves (the two directions
+/// of the symmetric "whichever ceremony finishes second on this node is the
+/// one that posts" check), rather than the lower-level retry/verify logic
+/// above. Needs a real `DkgCoordinator` with local storage, so these use
+/// `DummyBulletin` through the normal test `AppState`, unlike `ReadbackBulletin`.
+mod symmetric_finalize {
+    use super::super::*;
+    use crate::dkg::v0::coordinator::DkgCoordinator;
+    use crate::helpers::test_helpers::{
+        cleanup_db, create_test_app_state_with_bulletin, test_db_path,
+    };
+    use bulletin::dummy::DummyBulletin;
+    use crypto::r#trait::{Dkg, DkgMode, DkgRole};
+    use crypto::DkgImpl;
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    /// A single-node (n=1, t=1) Fresh ceremony needs zero peer commitments —
+    /// `compute_public_polynomial`'s own check is `total_nodes - 1` received
+    /// commitments, which is 0 here — so this is a real, validly-shaped and
+    /// backend-agnostic `D::PubPoly` (decodes through
+    /// `pub_poly_constant_term_bytes` exactly like production data), without
+    /// running a multi-node ceremony or depending on which crypto backend
+    /// feature is active.
+    fn single_node_public_polynomial_hex() -> String {
+        let mut node = DkgImpl::new(1, 1, 1, 1, DkgRole::Standard).expect("new single-node DKG");
+        node.generate_polynomial(DkgMode::Fresh)
+            .expect("generate polynomial");
+        let pub_poly = node
+            .compute_public_polynomial()
+            .expect("compute public polynomial");
+        hex::encode(CryptoSerialize::to_bytes(&pub_poly).expect("serialize polynomial"))
+    }
+
+    fn test_bundle() -> RingShareBundle {
+        RingShareBundle {
+            share_bytes: Zeroizing::new(vec![1, 2, 3]),
+            public_polynomial: single_node_public_polynomial_hex(),
+            last_pss: 0,
+        }
+    }
+
+    fn pending_ring_payload() -> RingPayload {
+        RingPayload {
+            ring_pk: String::new(),
+            requires_pet: true,
+            pet_pk: None,
+            peer_node_keys: vec!["only-node".to_string()],
+            threshold: 1,
+            ..Default::default()
+        }
+    }
+
+    async fn read_ring_payload(bulletin: &DummyBulletin, ring_id: &str) -> RingPayload {
+        let post = bulletin
+            .read(ring_id.to_string(), BulletinKind::Ring)
+            .await
+            .expect("read ring");
+        RingPayload::try_from(post).expect("parse ring")
+    }
+
+    /// Mirrors Fresh's own completion: its `FreshPet` sibling already landed
+    /// locally (bundle present under the PET namespace), so the combined
+    /// finalize goes out now, pairing the sibling's PET key with the main
+    /// key this call is told about directly (matching the real call site,
+    /// which passes its own just-computed `main_ring_pk_bytes`).
+    #[tokio::test]
+    async fn pet_side_finalizes_once_main_already_landed() {
+        let db_name = "symmetric_finalize_pet_side_first";
+        let db_path = test_db_path(db_name);
+        let ring_id = "ring";
+
+        let bulletin = Arc::new(DummyBulletin::default());
+        bulletin
+            .set_ring(ring_id.to_string(), pending_ring_payload())
+            .expect("seed pending ring");
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let coord = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
+
+        test_bundle()
+            .save_by_pet_ring_key(&app_state.local_storage, ring_id)
+            .expect("seed PET bundle");
+
+        let main_ring_pk_bytes = vec![9u8, 9, 9, 9];
+        finalize_pet_ring_if_pet_already_done(&coord, ring_id, &main_ring_pk_bytes)
+            .await
+            .expect("combined finalize once the PET sibling is already present");
+
+        let payload = read_ring_payload(&bulletin, ring_id).await;
+        assert_eq!(payload.ring_pk, hex::encode(&main_ring_pk_bytes));
+        assert!(payload.pet_pk.is_some());
+
+        cleanup_db(&db_path);
+    }
+
+    /// The symmetric direction: `FreshPet`'s completion finds the main key's
+    /// `Fresh` ceremony already landed locally (a `RingIndexEntry` plus its
+    /// bundle), so it posts the combined finalize using *its own* just-known
+    /// PET key together with the main key it re-derives from the stored
+    /// bundle — not a value handed to it directly.
+    #[tokio::test]
+    async fn main_side_finalizes_once_pet_already_landed() {
+        let db_name = "symmetric_finalize_main_side_first";
+        let db_path = test_db_path(db_name);
+        let ring_id = "ring";
+
+        let bulletin = Arc::new(DummyBulletin::default());
+        bulletin
+            .set_ring(ring_id.to_string(), pending_ring_payload())
+            .expect("seed pending ring");
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let coord = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
+
+        let main_storage_key = "main-storage-key";
+        test_bundle()
+            .save_by_ring_key(&app_state.local_storage, main_storage_key)
+            .expect("seed main bundle");
+        add_ring_index_entry(&app_state, main_storage_key, ring_id.to_string())
+            .await
+            .expect("seed ring index");
+
+        let pet_pk_bytes = vec![7u8, 7, 7, 7];
+        finalize_pet_ring_if_main_already_done(&coord, ring_id, &pet_pk_bytes)
+            .await
+            .expect("combined finalize once the main sibling is already present");
+
+        let payload = read_ring_payload(&bulletin, ring_id).await;
+        assert!(!payload.ring_pk.is_empty());
+        assert_eq!(payload.pet_pk, Some(hex::encode(&pet_pk_bytes)));
+
+        cleanup_db(&db_path);
+    }
+
+    /// Neither ceremony has finished locally yet on either side: both checks
+    /// must be a pure no-op, never a premature or partial post.
+    #[tokio::test]
+    async fn neither_side_posts_when_sibling_not_ready() {
+        let db_name = "symmetric_finalize_neither_ready";
+        let db_path = test_db_path(db_name);
+        let ring_id = "ring";
+
+        let bulletin = Arc::new(DummyBulletin::default());
+        bulletin
+            .set_ring(ring_id.to_string(), pending_ring_payload())
+            .expect("seed pending ring");
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let coord = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
+
+        finalize_pet_ring_if_pet_already_done(&coord, ring_id, &[1, 2, 3])
+            .await
+            .expect("no-op while the PET sibling is not ready yet");
+        finalize_pet_ring_if_main_already_done(&coord, ring_id, &[4, 5, 6])
+            .await
+            .expect("no-op while the main sibling is not ready yet");
+
+        let payload = read_ring_payload(&bulletin, ring_id).await;
+        assert!(
+            payload.ring_pk.is_empty(),
+            "neither ceremony has a sibling present yet, so nothing should post"
+        );
+
+        cleanup_db(&db_path);
+    }
+
+    /// Models both ceremonies completing on this node at once: both sides'
+    /// bundles are present *before* either check runs, so both checks find
+    /// their sibling and both post the identical combined payload. Confirms
+    /// the "no lock needed" argument's fallback claim — a redundant double
+    /// post is safe, not just a missed-signal impossibility — by actually
+    /// running both posts, not just reasoning about ordering.
+    #[tokio::test]
+    async fn near_simultaneous_completion_on_both_sides_is_idempotent() {
+        let db_name = "symmetric_finalize_near_simultaneous";
+        let db_path = test_db_path(db_name);
+        let ring_id = "ring";
+
+        let bulletin = Arc::new(DummyBulletin::default());
+        bulletin
+            .set_ring(ring_id.to_string(), pending_ring_payload())
+            .expect("seed pending ring");
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let coord = DkgCoordinator::with_routes(app_state.clone(), &::network::V0);
+
+        let main_polynomial_hex = single_node_public_polynomial_hex();
+        let pet_polynomial_hex = single_node_public_polynomial_hex();
+        let main_ring_pk_bytes = pub_poly_constant_term_bytes::<DkgImpl>(&main_polynomial_hex)
+            .expect("evaluate seeded main polynomial");
+        let pet_pk_bytes = pub_poly_constant_term_bytes::<DkgImpl>(&pet_polynomial_hex)
+            .expect("evaluate seeded PET polynomial");
+
+        let main_storage_key = "main-storage-key";
+        RingShareBundle {
+            share_bytes: Zeroizing::new(vec![1, 2, 3]),
+            public_polynomial: main_polynomial_hex,
+            last_pss: 0,
+        }
+        .save_by_ring_key(&app_state.local_storage, main_storage_key)
+        .expect("seed main bundle");
+        add_ring_index_entry(&app_state, main_storage_key, ring_id.to_string())
+            .await
+            .expect("seed ring index");
+        RingShareBundle {
+            share_bytes: Zeroizing::new(vec![4, 5, 6]),
+            public_polynomial: pet_polynomial_hex,
+            last_pss: 0,
+        }
+        .save_by_pet_ring_key(&app_state.local_storage, ring_id)
+        .expect("seed PET bundle");
+
+        // Fresh's own completion, as if it ran first ...
+        finalize_pet_ring_if_pet_already_done(&coord, ring_id, &main_ring_pk_bytes)
+            .await
+            .expect("fresh side's own check");
+        // ... then FreshPet's own completion, finding the ring already
+        // finalized by the call above with the exact same (ring_pk, pet_pk)
+        // pair it would itself have posted.
+        finalize_pet_ring_if_main_already_done(&coord, ring_id, &pet_pk_bytes)
+            .await
+            .expect("fresh-pet side's own check must tolerate the already-finalized ring");
+
+        let payload = read_ring_payload(&bulletin, ring_id).await;
+        assert_eq!(payload.ring_pk, hex::encode(&main_ring_pk_bytes));
+        assert_eq!(payload.pet_pk, Some(hex::encode(&pet_pk_bytes)));
+
+        cleanup_db(&db_path);
+    }
+}

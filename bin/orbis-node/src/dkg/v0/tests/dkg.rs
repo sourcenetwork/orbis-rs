@@ -18,7 +18,7 @@ use crate::helpers::test_helpers::{
 };
 use crate::ring_state::RingIndexEntry;
 use bulletin::dummy::DummyBulletin;
-use bulletin::r#trait::{NodeInfo, RingPayload};
+use bulletin::r#trait::{Bulletin, BulletinKind, NodeInfo, RingPayload};
 use crypto::r#trait::{CryptoDeserialize, Dkg, DkgRole};
 use local_storage::r#trait::{LocalStorage, LocalStorageKeys};
 use proto::v0::dkg::{
@@ -915,6 +915,135 @@ async fn test_start_dkg_succeeds_on_all_connections() {
     println!(
         "Test passed: Service correctly succeeded when all connections worked and DKG completed"
     );
+}
+
+/// Confirms the `requires_pet` parallelization end to end through the real
+/// `start_dkg` RPC: the main-key `Fresh` ceremony and the PET checking-key
+/// `FreshPet` ceremony are started concurrently (see `service.rs`'s
+/// `start_dkg`), run completely independently, and whichever finishes
+/// second on each node submits one combined `FinalizeRing` carrying both
+/// keys — never two separate finalize rounds.
+#[tokio::test]
+async fn test_start_dkg_requires_pet_runs_fresh_and_fresh_pet_concurrently() {
+    let db_name = "test_start_dkg_requires_pet_parallel";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let ring_id = "test-requires-pet-ring";
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .as_ref()
+        .expect("DKG tests require DummyBulletin");
+    let peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    // Reuses "test-policy", which every seeded NodeInfo already whitelists
+    // (see `seed_three_node_dummy_bulletin`), so this new ring needs no
+    // separate NodeInfo changes to authorize StartDkg for it.
+    dummy_bulletin
+        .set_ring(
+            ring_id.to_string(),
+            RingPayload {
+                ring_pk: String::new(),
+                peer_node_keys,
+                threshold: 2,
+                policy_id: Some("test-policy".to_string()),
+                requires_pet: true,
+                pet_pk: None,
+                ..Default::default()
+            },
+        )
+        .expect("seed requires_pet ring fixture");
+
+    let alice_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let request = StartDkgRequest {
+        ring_id: ring_id.to_string(),
+    };
+    let test_keys = TestKeyPair::new();
+    let token = test_keys
+        .create_dkg_jwt(ring_id)
+        .expect("Failed to create JWT");
+    let tonic_request = create_authenticated_request(request, &token).unwrap();
+
+    alice_service
+        .start_dkg(tonic_request)
+        .await
+        .expect("start_dkg should start both ceremonies for a requires_pet ring");
+
+    let check_interval = Duration::from_millis(500);
+    let max_wait = Duration::from_secs(50);
+    let start = Instant::now();
+    loop {
+        let post = dummy_bulletin
+            .read(ring_id.to_string(), BulletinKind::Ring)
+            .await
+            .expect("read ring post");
+        let ring_payload: RingPayload = post.try_into().expect("parse RingPayload");
+
+        if !ring_payload.ring_pk.is_empty() && ring_payload.pet_pk.is_some() {
+            println!("requires_pet DKG complete: both keys finalized together");
+
+            let ring_pk_bytes = hex::decode(&ring_payload.ring_pk).expect("decode hex");
+            let aggregate_key = <DkgImpl as Dkg>::PublicKey::from_bytes(&ring_pk_bytes)
+                .expect("deserialize public key");
+            let key_string = aggregate_key.to_string();
+
+            let nodes = [
+                ("Alice", &network.alice.app_state),
+                ("Bob", &network.bob.app_state),
+                ("Charlie", &network.charlie.app_state),
+            ];
+            for (name, state) in nodes {
+                assert!(
+                    state
+                        .local_storage
+                        .get_encrypted(LocalStorageKeys::RingKey(key_string.clone()))
+                        .expect("read main bundle")
+                        .is_some(),
+                    "{name} should have stored the main-key share"
+                );
+                assert!(
+                    state
+                        .local_storage
+                        .get_encrypted(LocalStorageKeys::PetRingKey(ring_id.to_string()))
+                        .expect("read PET bundle")
+                        .is_some(),
+                    "{name} should have stored the PET checking-key share"
+                );
+            }
+
+            assert_eq!(
+                dummy_bulletin.finalization_count(ring_id),
+                3,
+                "each participant should submit one combined finalize carrying both keys"
+            );
+            break;
+        }
+
+        if start.elapsed() > max_wait {
+            panic!(
+                "requires_pet DKG did not complete within {} seconds",
+                max_wait.as_secs()
+            );
+        }
+        sleep(check_interval).await;
+    }
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
 }
 
 /// Test: Verify that SessionInit with params not matching the bulletin ring is rejected.
