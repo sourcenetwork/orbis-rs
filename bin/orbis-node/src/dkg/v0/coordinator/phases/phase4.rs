@@ -472,43 +472,22 @@ where
 
         // A requires_pet ring holds this main key locally rather than
         // submitting MsgFinalizeRing on its own: both ceremonies' results are
-        // submitted together in one combined finalize once the PET checking
-        // key's own ceremony also completes (see the FreshPet branch of this
-        // function). Ordinary rings are unaffected.
+        // submitted together in one combined finalize. Ordinary rings are
+        // unaffected.
         let ring_payload =
             read_ring_for_route(&*coord.app_state.bulletin, &ring_id, coord.routes.version)
                 .await
                 .map_err(DkgError::ProtocolError)?;
 
         if ring_payload.requires_pet {
-            // Only the canonical leader triggers the PET ceremony here. Every
-            // participant reaches this same branch independently (each on its
-            // own copy of the just-finished main-key `Fresh` ceremony), so
-            // without this gate all three would race to call `start_fresh_pet`
-            // at once — this was tried and confirmed to produce three separate
-            // `PrepareSession`s (same ceremony_id, three different random
-            // attempt_ids) for the same ring, none of which ever converges.
-            // The other participants don't need to do anything here: they'll
-            // receive the leader's `Prepare` broadcast over gossip once it
-            // starts, exactly like joining any other ceremony they didn't
-            // personally initiate.
-            let is_leader = canonical_leader(&ring_payload.peer_node_keys)
-                == Some(coord.app_state.node_key.as_str());
-            if is_leader {
-                start_fresh_pet(coord.app_state.clone(), coord.routes, ring_id.clone())
-                    .await
-                    .inspect_err(|error| {
-                        tracing::error!(
-                            ring_id = %ring_id,
-                            error = %error,
-                            "Phase 4: failed to start the ring's PET checking-key ceremony after \
-                             the main key completed locally. This node holds a valid main-key \
-                             share and index entry but has not submitted the (deferred, combined) \
-                             finalize. The ring will remain pending until another participant \
-                             retries or operator intervention. Local state is preserved."
-                        );
-                    })?;
-            }
+            // The PET checking-key ceremony (`FreshPet`) is started
+            // independently and in parallel with this one, from
+            // `dkg/v0/service.rs`'s `start_dkg` — not triggered reactively
+            // from here anymore (that used to be the only thing this branch
+            // did). What belongs here instead is the symmetric "has the PET
+            // side already finished locally on this node too?" check that
+            // lets whichever of the two ceremonies finishes second post the
+            // combined finalize. Landing next.
         } else {
             ring_storage::post_fresh_ring_finalization(coord, &ring_id, &ring_pk_bytes)
                 .await
