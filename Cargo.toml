@@ -52,13 +52,17 @@ orbis-email = { path = "crates/integrations/email" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+# Vera's published crates come from crates.io. The node and its test harness
+# are not published: they are taken from the v0.2.0 release commit, and the
+# patch below builds them on the same published crates instead of a second
+# copy from git.
+vera-client = "=0.2.0"
+vera-crypto = "=0.2.0"
+vera-domain = "=0.2.0"
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
+vera-identity = "=0.2.0"
+vera-modules = "=0.2.0"
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -107,3 +111,12 @@ http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tempfile = "3"
+
+[patch."https://github.com/sourcenetwork/vera.rs"]
+vera-client = "=0.2.0"
+vera-crypto = "=0.2.0"
+vera-domain = "=0.2.0"
+vera-identity = "=0.2.0"
+vera-light-client = "=0.2.0"
+vera-modules = "=0.2.0"
+vera-permission = "=0.2.0"
