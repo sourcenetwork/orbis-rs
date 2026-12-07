@@ -483,11 +483,31 @@ where
             // The PET checking-key ceremony (`FreshPet`) is started
             // independently and in parallel with this one, from
             // `dkg/v0/service.rs`'s `start_dkg` — not triggered reactively
-            // from here anymore (that used to be the only thing this branch
-            // did). What belongs here instead is the symmetric "has the PET
-            // side already finished locally on this node too?" check that
-            // lets whichever of the two ceremonies finishes second post the
-            // combined finalize. Landing next.
+            // from here anymore. This is the symmetric "has the PET side
+            // already finished locally on this node too?" check that lets
+            // whichever of the two ceremonies finishes second on this node
+            // post the combined finalize; see
+            // `ring_storage::finalize_pet_ring_if_main_already_done` for the
+            // check running the other direction, from the PET side.
+            ring_storage::finalize_pet_ring_if_pet_already_done::<D>(
+                coord,
+                &ring_id,
+                &ring_pk_bytes,
+            )
+            .await
+            .inspect_err(|error| {
+                tracing::error!(
+                    ring_id = %ring_id,
+                    ring_pk = %hex::encode(&ring_pk_bytes),
+                    error = %error,
+                    "Phase 4: failed while checking whether the ring's PET checking-key \
+                     ceremony has already finished locally, or posting the combined \
+                     FinalizeRing after finding that it had. This node holds a valid \
+                     main-key share and index entry regardless; the ring will remain \
+                     pending until this check succeeds on a retry or operator \
+                     intervention. Local state is preserved."
+                );
+            })?;
         } else {
             ring_storage::post_fresh_ring_finalization(coord, &ring_id, &ring_pk_bytes)
                 .await
