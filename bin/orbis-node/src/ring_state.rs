@@ -224,6 +224,25 @@ impl RingShareBundle {
         Self::from_bytes(&bytes)
     }
 
+    /// Same as [`Self::load_by_pet_ring_key`], except a genuinely absent
+    /// bundle is `Ok(None)` rather than an `Err` — for a caller (the main
+    /// key's own Fresh completion, checking whether the ring's independent
+    /// FreshPet ceremony has *already* finished locally) for which "not
+    /// there yet" is an expected, non-error outcome, not a failure to
+    /// surface. A storage/decode failure is still a genuine `Err`.
+    pub fn try_load_by_pet_ring_key(
+        storage: &impl LocalStorage,
+        ring_id: &str,
+    ) -> Result<Option<Self>, String> {
+        let Some(bytes) = storage
+            .get_encrypted(LocalStorageKeys::PetRingKey(ring_id.to_string()))
+            .map_err(|e| format!("Failed to read PET RingShareBundle: {}", e))?
+        else {
+            return Ok(None);
+        };
+        Self::from_bytes(&bytes).map(Some)
+    }
+
     /// Save a ring's independent PET checking-key bundle, keyed by `ring_id`
     /// — a distinct namespace from [`Self::save_by_ring_key`]'s main-key
     /// storage (see [`LocalStorageKeys::PetRingKey`]'s doc comment).
