@@ -8,7 +8,7 @@ use crypto::GroupAffine as G1Affine;
 use local_storage::r#trait::LocalStorage;
 use network::Network;
 use rand::rngs::OsRng;
-use rand::seq::IndexedRandom;
+use rand::seq::SliceRandom;
 use rand::TryRngCore;
 use std::sync::Arc;
 
@@ -90,12 +90,15 @@ fn decode_pub_poly_hex<D: Dkg>(hex_str: &str) -> Result<D::PubPoly, String> {
 /// by asking one of the ring's own members over the network (see
 /// `helpers::ring_poly_protocol`).
 ///
-/// The peer asked is picked uniformly at random from `peer_ids` on every
-/// call (OS-entropy-backed, same rationale as
-/// `pre::v0::coordinator::stored_delivery::select_pre_share_endpoint`): a
-/// caller that retries after a failed attempt lands on a different peer
-/// next time, rather than getting stuck repeatedly asking the same
-/// unreachable or dishonest one.
+/// Peers are tried in a uniformly random order (OS-entropy-backed, same
+/// rationale as
+/// `pre::v0::coordinator::stored_delivery::select_pre_share_endpoint`), one
+/// at a time, each bounded by `request_public_polynomial`'s own timeout. A
+/// peer that's unreachable, errors, or answers with a polynomial whose root
+/// doesn't check out (see below) is skipped in favor of the next candidate
+/// within this same call, rather than failing the whole resolution on one
+/// bad peer and leaving it to the caller to retry for a different pick.
+/// Only once every candidate has failed does this return an error.
 ///
 /// A peer's answer is trusted only after checking that its polynomial's
 /// constant term matches `ring_pk_bytes` — the chain-registered, already
@@ -133,35 +136,63 @@ where
         return Ok(state);
     }
 
-    let candidates: Vec<&String> = peer_ids
+    let mut candidates: Vec<&String> = peer_ids
         .iter()
         .filter(|peer_id| !is_self_peer_id(network, peer_id))
         .collect();
-    let peer: &String = candidates
-        .choose(&mut OsRng.unwrap_err())
-        .copied()
-        .ok_or_else(|| {
+    if candidates.is_empty() {
+        return Err(
             "not a ring member locally, and no ring peer available to ask for the public polynomial"
-                .to_string()
-        })?;
+                .to_string(),
+        );
+    }
+    candidates.shuffle(&mut OsRng.unwrap_err());
 
-    let state =
-        request_public_polynomial(network, peer_connection_pool, peer, protocol, &ring_pk_hex)
-            .await
-            .map_err(|error| format!("failed to resolve ring public polynomial: {error}"))?;
+    let mut last_error = String::new();
+    for peer in candidates {
+        let state = match request_public_polynomial(
+            network,
+            peer_connection_pool,
+            peer,
+            protocol,
+            &ring_pk_hex,
+        )
+        .await
+        {
+            Ok(state) => state,
+            Err(error) => {
+                last_error =
+                    format!("failed to resolve ring public polynomial from peer {peer}: {error}");
+                continue;
+            }
+        };
 
-    let pub_poly = decode_pub_poly_hex::<D>(&state.public_polynomial)?;
-    let claimed_root = pub_poly
-        .eval(0)
-        .to_bytes()
-        .map_err(|error| format!("failed to encode peer-supplied polynomial's root: {error}"))?;
-    if claimed_root != ring_pk_bytes {
-        return Err(format!(
-            "peer {peer} returned a public polynomial whose root doesn't match the ring's on-chain public key"
-        ));
+        let pub_poly = match decode_pub_poly_hex::<D>(&state.public_polynomial) {
+            Ok(poly) => poly,
+            Err(error) => {
+                last_error =
+                    format!("peer {peer} returned an undecodable public polynomial: {error}");
+                continue;
+            }
+        };
+        let claimed_root = match pub_poly.eval(0).to_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                last_error = format!("failed to encode peer {peer}'s polynomial root: {error}");
+                continue;
+            }
+        };
+        if claimed_root != ring_pk_bytes {
+            last_error = format!(
+                "peer {peer} returned a public polynomial whose root doesn't match the ring's on-chain public key"
+            );
+            continue;
+        }
+
+        return Ok(state);
     }
 
-    Ok(state)
+    Err(last_error)
 }
 
 #[cfg(test)]
@@ -320,5 +351,67 @@ mod tests {
         assert!(error.contains("doesn't match"), "{error}");
 
         router.shutdown().await.unwrap();
+    }
+
+    /// Regression test for a CodeRabbit review comment: one bad candidate
+    /// (here, a peer answering with the wrong ring's polynomial) must not
+    /// fail the whole resolution when a good candidate is also available --
+    /// `resolve_ring_poly_state` must try every candidate before giving up,
+    /// not just one. Shuffle order is random, so this passes whichever
+    /// candidate it happens to try first: if the good peer is picked first
+    /// it succeeds immediately, and if the bad one is picked first it must
+    /// fall through to the good one rather than returning its error.
+    #[tokio::test]
+    async fn resolve_ring_poly_state_falls_through_to_a_second_peer_after_one_fails() {
+        let (ring_pk_bytes, correct_poly_hex) = one_node_ring();
+        let (_other_ring_pk_bytes, wrong_poly_hex) = one_node_ring();
+
+        let (bad_network, bad_router) = spawn_peer_with_bundle(
+            "resolve_ring_poly_fallthrough_bad",
+            &ring_pk_bytes,
+            &wrong_poly_hex,
+        )
+        .await;
+        let (good_network, good_router) = spawn_peer_with_bundle(
+            "resolve_ring_poly_fallthrough_good",
+            &ring_pk_bytes,
+            &correct_poly_hex,
+        )
+        .await;
+        let bad_peer_id = format!(
+            "{}@{}",
+            hex::encode(bad_network.local_peer_id().as_bytes()),
+            bad_network.bound_addresses()[0]
+        );
+        let good_peer_id = format!(
+            "{}@{}",
+            hex::encode(good_network.local_peer_id().as_bytes()),
+            good_network.bound_addresses()[0]
+        );
+
+        let asker_network = asker_network().await;
+        let asker_storage = LocalStorageImpl::new(
+            "test-password".to_string(),
+            test_db_path("resolve_ring_poly_asker_fallthrough"),
+        )
+        .expect("failed to create local storage");
+        let pool = Arc::new(PeerConnectionPool::new());
+
+        let state = resolve_ring_poly_state::<DkgImpl>(
+            &asker_storage,
+            &asker_network,
+            &pool,
+            network::V0.ring_poly_alpn,
+            &ring_pk_bytes,
+            &[bad_peer_id, good_peer_id],
+        )
+        .await
+        .expect(
+            "one bad candidate must not fail the whole resolution when a good one is available",
+        );
+        assert_eq!(state.public_polynomial, correct_poly_hex);
+
+        bad_router.shutdown().await.unwrap();
+        good_router.shutdown().await.unwrap();
     }
 }
