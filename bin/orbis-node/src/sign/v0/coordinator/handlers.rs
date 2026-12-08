@@ -256,88 +256,6 @@ where
         // Auth check first — fail fast before burning a nonce.
         let mut staged_sign_bundle: Option<RingShareBundle> = None;
         let authoritative_ring_pk_hex = match &context {
-            SignContext::Policy(ctx) if ctx.zk_ticket_assertion.is_some() => {
-                // Ticket-authenticated: every committee member independently re-verifies
-                // the proof itself from its own bulletin read — never trusting the
-                // coordinator's word that it already passed — and (per the plan's
-                // Finding 6) runs no ACP check and no JTI replay guard at all here;
-                // ticket single-use enforcement is the separate `TicketSpendCache`
-                // (Phase 1.2), not wired in yet.
-                let derivation_id = &ctx.derivation_id;
-                let ticket = ctx
-                    .zk_ticket_assertion
-                    .as_ref()
-                    .expect("guarded by this arm's own `if` above");
-                let current_time = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|e| SignError::Generic(format!("Failed to get timestamp: {}", e)))?
-                    .as_secs();
-                let fields = authn::endpoints::sign::SignFields {
-                    derivation_id: derivation_id.clone(),
-                    message_sha256: ctx.message_sha256.clone(),
-                };
-                let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
-                    &*self.app_state.bulletin,
-                    derivation_id,
-                    true,
-                    self.routes.version,
-                )
-                .await?;
-                let registered_record = self
-                    .app_state
-                    .bulletin
-                    .zk_ticket_auth(derivation_id.clone())
-                    .await
-                    .map_err(|e| {
-                        SignError::Storage(format!(
-                            "failed to read zk_ticket_auth for '{}': {e}",
-                            derivation_id
-                        ))
-                    })?
-                    .ok_or_else(|| {
-                        SignError::Unauthorized(format!(
-                            "no zk_ticket_auth configured for '{}'",
-                            derivation_id
-                        ))
-                    })?;
-                let registered =
-                    crate::helpers::zk_ticket_auth::zk_ticket_auth_from_record(registered_record)
-                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
-                let network_id = self.app_state.bulletin.chain_id();
-                let verification_ctx = orbis_zk_ticket_core::TicketVerificationContext {
-                    network_id: &network_id,
-                    ring_id: &key_derivation.ring_id,
-                    account_scope: derivation_id.as_bytes(),
-                    registered: &registered,
-                };
-                let dispatch = crate::helpers::auth::ZkTicketDispatch {
-                    evidence: &ticket.evidence,
-                    restrictions: ticket.restrictions.clone(),
-                    ctx: &verification_ctx,
-                    verifier: &*self.app_state.zk_ticket_verifier,
-                };
-                crate::helpers::auth::resolve_request_auth_with_ticket::<
-                    authn::endpoints::sign::SignEndpoint,
-                >(
-                    &fields,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(dispatch),
-                    current_time,
-                    MAX_TOKEN_LIFETIME_SECS,
-                    MAX_JWT_BYTES,
-                    JWT_CLOCK_SKEW_LEEWAY_SECS,
-                )
-                .await
-                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
-
-                Some(ring_payload.ring_pk)
-            }
             SignContext::Policy(ctx) => {
                 let (derivation_id, valid_window) = (&ctx.derivation_id, &ctx.valid_window);
                 let current_time = SystemTime::now()
@@ -349,14 +267,43 @@ where
                 // challenge binds `message_sha256`, so unlike the JWT path it can't defer
                 // that check to Round 2: `ctx.message_sha256` (set once at stage 1) is what
                 // makes that possible without the raw message, which Round 1 never carries.
+                // A ticket-authenticated request independently re-verifies its proof the
+                // same way, from this node's own bulletin read, below.
                 let fields = authn::endpoints::sign::SignFields {
                     derivation_id: derivation_id.clone(),
                     message_sha256: ctx.message_sha256.clone(),
+                };
+                let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
+                    &*self.app_state.bulletin,
+                    derivation_id,
+                    true,
+                    self.routes.version,
+                )
+                .await?;
+                let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+                    Some(
+                        crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                            authn::endpoints::sign::SignEndpoint,
+                        >(
+                            &*self.app_state.bulletin,
+                            &*self.app_state.zk_ticket_verifier,
+                            derivation_id,
+                            &key_derivation.ring_id,
+                            &fields,
+                            &ticket.evidence,
+                            ticket.restrictions.clone(),
+                            current_time,
+                        )
+                        .await,
+                    )
+                } else {
+                    None
                 };
                 let token: BearerToken<SignClaims> = crate::helpers::auth::resolve_request_auth::<
                     authn::endpoints::sign::SignEndpoint,
                 >(
                     &fields,
+                    zk_ticket_result,
                     ctx.token_string.as_deref(),
                     ctx.webauthn_assertion.as_ref(),
                     self.app_state.webauthn_rp_id.as_deref(),
@@ -371,111 +318,117 @@ where
                 )
                 .await
                 .map_err(|e| SignError::Unauthorized(e.to_string()))?;
-                let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
-                    &*self.app_state.bulletin,
-                    derivation_id,
-                    true,
-                    self.routes.version,
-                )
-                .await?;
-                let actor_id =
-                    request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
-                        .map_err(SignError::Unauthorized)?;
-                if let Err(error) = check_policy_access(
-                    &*self.app_state.authz,
-                    &key_derivation,
-                    derivation_id,
-                    &actor_id,
-                    valid_window.clone(),
-                )
-                .await
-                {
-                    // A relayed request that fails our ACP re-check is attributable to the relaying
-                    // node, provided it signed a statement vouching that it forwarded this request.
-                    if let SignError::Unauthorized(_) = &error {
-                        if let Some(statement) = &ctx.relay_statement {
-                            let chain_id = self.app_state.bulletin.chain_id();
-                            let relay_request_id =
-                                request_id.strip_prefix("nonce-").unwrap_or(&request_id);
-                            let binding = RelayRequestBinding {
-                                ring: ring_payload.clone(),
-                                ring_id: key_derivation.ring_id.clone(),
-                                protocol_version: self.routes.version,
-                                chain_id,
-                                request_id: relay_request_id.to_string(),
-                                origin_protocol: "sign".to_string(),
-                                actor_id: actor_id.clone(),
-                                object_id: derivation_id.clone(),
-                                user_signed_at: token.issued_time,
-                                valid_window: valid_window.clone(),
-                                timestamp: RelayRequestTimestampBinding::SignPolicy,
-                                from_node_id,
-                                document_inline: false,
-                            };
-                            match validate_relay_request_binding(statement, binding) {
-                                Ok(()) => {
-                                    // Same `AccessCheckRequest` shape `check_policy_access` above
-                                    // builds and checks internally — rebuilt here so the relay
-                                    // report can capture ACP evidence for the exact
-                                    // permission/subject this responder just checked.
-                                    let timestamp = valid_window.as_ref().map(|_| current_time);
-                                    let checked_at_permission = AccessCheckRequest::new(
-                                        key_derivation.policy_id.clone(),
-                                        key_derivation.resource.clone(),
-                                        derivation_id.clone(),
-                                        key_derivation.permission.clone(),
-                                        None,
-                                        timestamp,
-                                        valid_window.clone(),
-                                    )
-                                    .to_bytes()
-                                    .map_err(|e| {
-                                        SignError::AuthZ(format!(
-                                            "Error formatting access request: {}",
-                                            e
-                                        ))
-                                    })?;
-                                    report_unauthorized_relay::<D, S>(
-                                        self.app_state.clone(),
-                                        self.routes,
-                                        statement.clone(),
-                                        ctx.relay_signature.clone(),
-                                        current_time,
-                                        None,
-                                        checked_at_permission,
-                                    )
-                                    .await;
-                                }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        request_id = %request_id,
-                                        %error,
-                                        "Skipping unauthorized_request report: relay statement is not bound to failed Sign nonce request"
-                                    );
+
+                // Ticket-authenticated requests never run ACP at all (the plan's
+                // Finding 6) — the verified proof plus the target's registered
+                // `ZkTicketAuth` plus the ticket-possession signature already *is*
+                // the complete authorization — and their single-use enforcement is
+                // the separate `TicketSpendCache` (Phase 1.2), not this JWT-specific
+                // JTI guard.
+                if ctx.zk_ticket_assertion.is_none() {
+                    let actor_id =
+                        request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
+                            .map_err(SignError::Unauthorized)?;
+                    if let Err(error) = check_policy_access(
+                        &*self.app_state.authz,
+                        &key_derivation,
+                        derivation_id,
+                        &actor_id,
+                        valid_window.clone(),
+                    )
+                    .await
+                    {
+                        // A relayed request that fails our ACP re-check is attributable to the relaying
+                        // node, provided it signed a statement vouching that it forwarded this request.
+                        if let SignError::Unauthorized(_) = &error {
+                            if let Some(statement) = &ctx.relay_statement {
+                                let chain_id = self.app_state.bulletin.chain_id();
+                                let relay_request_id =
+                                    request_id.strip_prefix("nonce-").unwrap_or(&request_id);
+                                let binding = RelayRequestBinding {
+                                    ring: ring_payload.clone(),
+                                    ring_id: key_derivation.ring_id.clone(),
+                                    protocol_version: self.routes.version,
+                                    chain_id,
+                                    request_id: relay_request_id.to_string(),
+                                    origin_protocol: "sign".to_string(),
+                                    actor_id: actor_id.clone(),
+                                    object_id: derivation_id.clone(),
+                                    user_signed_at: token.issued_time,
+                                    valid_window: valid_window.clone(),
+                                    timestamp: RelayRequestTimestampBinding::SignPolicy,
+                                    from_node_id,
+                                    document_inline: false,
+                                };
+                                match validate_relay_request_binding(statement, binding) {
+                                    Ok(()) => {
+                                        // Same `AccessCheckRequest` shape `check_policy_access` above
+                                        // builds and checks internally — rebuilt here so the relay
+                                        // report can capture ACP evidence for the exact
+                                        // permission/subject this responder just checked.
+                                        let timestamp = valid_window.as_ref().map(|_| current_time);
+                                        let checked_at_permission = AccessCheckRequest::new(
+                                            key_derivation.policy_id.clone(),
+                                            key_derivation.resource.clone(),
+                                            derivation_id.clone(),
+                                            key_derivation.permission.clone(),
+                                            None,
+                                            timestamp,
+                                            valid_window.clone(),
+                                        )
+                                        .to_bytes()
+                                        .map_err(|e| {
+                                            SignError::AuthZ(format!(
+                                                "Error formatting access request: {}",
+                                                e
+                                            ))
+                                        })?;
+                                        report_unauthorized_relay::<D, S>(
+                                            self.app_state.clone(),
+                                            self.routes,
+                                            statement.clone(),
+                                            ctx.relay_signature.clone(),
+                                            current_time,
+                                            None,
+                                            checked_at_permission,
+                                        )
+                                        .await;
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            request_id = %request_id,
+                                            %error,
+                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign nonce request"
+                                        );
+                                    }
                                 }
                             }
                         }
+                        return Err(error);
                     }
-                    return Err(error);
-                }
 
-                // Reject a forwarded JWT this node has already accepted. A responder
-                // sees the client token once here in FROST Round 1; Round 2
-                // (`handle_sign_request`) is covered by the single-use nonce, not
-                // this guard. A duplicate here means a replayed `NonceRequest`.
-                // Recorded only on this success path, after the ACP check above
-                // already passed, so an unauthorized caller can't burn capacity in
-                // the shared replay cache purely by presenting fresh, never-authorized
-                // tokens. A captured request that fails the ACP re-check above stays
-                // replayable against this guard, but repeatedly replaying it can't
-                // spam the unauthorized-relay report either: `report_unauthorized_relay`
-                // checks Vera's `accepted_report_session` first and skips a signing
-                // round for an incident already accepted on-chain.
-                self.app_state
-                    .jti_guard
-                    .check_and_record(&token.jwt_id, token.expiration_time, "sign_nonce_request")
-                    .await
-                    .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                    // Reject a forwarded JWT this node has already accepted. A responder
+                    // sees the client token once here in FROST Round 1; Round 2
+                    // (`handle_sign_request`) is covered by the single-use nonce, not
+                    // this guard. A duplicate here means a replayed `NonceRequest`.
+                    // Recorded only on this success path, after the ACP check above
+                    // already passed, so an unauthorized caller can't burn capacity in
+                    // the shared replay cache purely by presenting fresh, never-authorized
+                    // tokens. A captured request that fails the ACP re-check above stays
+                    // replayable against this guard, but repeatedly replaying it can't
+                    // spam the unauthorized-relay report either: `report_unauthorized_relay`
+                    // checks Vera's `accepted_report_session` first and skips a signing
+                    // round for an incident already accepted on-chain.
+                    self.app_state
+                        .jti_guard
+                        .check_and_record(
+                            &token.jwt_id,
+                            token.expiration_time,
+                            "sign_nonce_request",
+                        )
+                        .await
+                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                }
 
                 Some(ring_payload.ring_pk)
             }
@@ -697,7 +650,10 @@ where
         ctx: &PolicyContext,
     ) -> Result<SignRequestAuthorization> {
         let (derivation_id, valid_window) = (&ctx.derivation_id, &ctx.valid_window);
-        // Always re-verify authentication here (pure crypto, no IO), regardless of method.
+        // Always re-verify authentication here, regardless of method — a
+        // ticket-authenticated request independently re-verifies its proof
+        // from this node's own bulletin read, exactly like Round 1
+        // (`handle_nonce_request`) does.
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| SignError::Generic(format!("Failed to get timestamp: {}", e)))?
@@ -707,9 +663,39 @@ where
             derivation_id: derivation_id.clone(),
             message_sha256,
         };
+
+        // Always fetch bulletin data — needed for ring_pk, pub_poly, derivation, metadata
+        // (and, for a ticket-authenticated request, the ring id its proof verifies against).
+        let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
+            &*self.app_state.bulletin,
+            derivation_id,
+            !S::INTERACTIVE,
+            self.routes.version,
+        )
+        .await?;
+        let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+            Some(
+                crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    authn::endpoints::sign::SignEndpoint,
+                >(
+                    &*self.app_state.bulletin,
+                    &*self.app_state.zk_ticket_verifier,
+                    derivation_id,
+                    &key_derivation.ring_id,
+                    &fields,
+                    &ticket.evidence,
+                    ticket.restrictions.clone(),
+                    current_time,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         let token: BearerToken<SignClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
                 &fields,
+                zk_ticket_result,
                 ctx.token_string.as_deref(),
                 ctx.webauthn_assertion.as_ref(),
                 self.app_state.webauthn_rp_id.as_deref(),
@@ -725,91 +711,89 @@ where
             .await
             .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
-        // Always fetch bulletin data — needed for ring_pk, pub_poly, derivation, metadata
-        let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
-            &*self.app_state.bulletin,
-            derivation_id,
-            !S::INTERACTIVE,
-            self.routes.version,
-        )
-        .await?;
-        let actor_id = request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
-            .map_err(SignError::Unauthorized)?;
-
         // For interactive (FROST), authz was already checked in handle_nonce_request
         // (Round 1) before the nonce was generated — can decide to skip the IO here (I choose not to but can if speed is needed).
         // For non-interactive (BLS), this is the first and only round, so check now.
-        if let Err(error) = check_policy_access(
-            &*self.app_state.authz,
-            &key_derivation,
-            derivation_id,
-            &actor_id,
-            valid_window.clone(),
-        )
-        .await
-        {
-            // A relayed request that fails our ACP re-check is attributable to the relaying node,
-            // provided it signed a statement vouching that it forwarded this exact request.
-            if let SignError::Unauthorized(_) = &error {
-                if let Some(statement) = &ctx.relay_statement {
-                    let chain_id = self.app_state.bulletin.chain_id();
-                    let binding = RelayRequestBinding {
-                        ring: ring_payload.clone(),
-                        ring_id: key_derivation.ring_id.clone(),
-                        protocol_version: self.routes.version,
-                        chain_id,
-                        request_id: request_id.to_string(),
-                        origin_protocol: "sign".to_string(),
-                        actor_id: actor_id.clone(),
-                        object_id: derivation_id.clone(),
-                        user_signed_at: token.issued_time,
-                        valid_window: valid_window.clone(),
-                        timestamp: RelayRequestTimestampBinding::SignPolicy,
-                        from_node_id,
-                        document_inline: false,
-                    };
-                    match validate_relay_request_binding(statement, binding) {
-                        Ok(()) => {
-                            // Same `AccessCheckRequest` shape `check_policy_access` above builds
-                            // and checks internally — rebuilt here so the relay report can
-                            // capture ACP evidence for the exact permission/subject this
-                            // responder just checked.
-                            let timestamp = valid_window.as_ref().map(|_| current_time);
-                            let checked_at_permission = AccessCheckRequest::new(
-                                key_derivation.policy_id.clone(),
-                                key_derivation.resource.clone(),
-                                derivation_id.clone(),
-                                key_derivation.permission.clone(),
-                                None,
-                                timestamp,
-                                valid_window.clone(),
-                            )
-                            .to_bytes()
-                            .map_err(|e| {
-                                SignError::AuthZ(format!("Error formatting access request: {}", e))
-                            })?;
-                            report_unauthorized_relay::<D, S>(
-                                self.app_state.clone(),
-                                self.routes,
-                                statement.clone(),
-                                ctx.relay_signature.clone(),
-                                current_time,
-                                None,
-                                checked_at_permission,
-                            )
-                            .await;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                request_id = %request_id,
-                                %error,
-                                "Skipping unauthorized_request report: relay statement is not bound to failed Sign request"
-                            );
+        // Ticket-authenticated requests never run ACP at all (the plan's Finding 6),
+        // same reasoning as Round 1's identical skip.
+        if ctx.zk_ticket_assertion.is_none() {
+            let actor_id = request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
+                .map_err(SignError::Unauthorized)?;
+            if let Err(error) = check_policy_access(
+                &*self.app_state.authz,
+                &key_derivation,
+                derivation_id,
+                &actor_id,
+                valid_window.clone(),
+            )
+            .await
+            {
+                // A relayed request that fails our ACP re-check is attributable to the relaying node,
+                // provided it signed a statement vouching that it forwarded this exact request.
+                if let SignError::Unauthorized(_) = &error {
+                    if let Some(statement) = &ctx.relay_statement {
+                        let chain_id = self.app_state.bulletin.chain_id();
+                        let binding = RelayRequestBinding {
+                            ring: ring_payload.clone(),
+                            ring_id: key_derivation.ring_id.clone(),
+                            protocol_version: self.routes.version,
+                            chain_id,
+                            request_id: request_id.to_string(),
+                            origin_protocol: "sign".to_string(),
+                            actor_id: actor_id.clone(),
+                            object_id: derivation_id.clone(),
+                            user_signed_at: token.issued_time,
+                            valid_window: valid_window.clone(),
+                            timestamp: RelayRequestTimestampBinding::SignPolicy,
+                            from_node_id,
+                            document_inline: false,
+                        };
+                        match validate_relay_request_binding(statement, binding) {
+                            Ok(()) => {
+                                // Same `AccessCheckRequest` shape `check_policy_access` above builds
+                                // and checks internally — rebuilt here so the relay report can
+                                // capture ACP evidence for the exact permission/subject this
+                                // responder just checked.
+                                let timestamp = valid_window.as_ref().map(|_| current_time);
+                                let checked_at_permission = AccessCheckRequest::new(
+                                    key_derivation.policy_id.clone(),
+                                    key_derivation.resource.clone(),
+                                    derivation_id.clone(),
+                                    key_derivation.permission.clone(),
+                                    None,
+                                    timestamp,
+                                    valid_window.clone(),
+                                )
+                                .to_bytes()
+                                .map_err(|e| {
+                                    SignError::AuthZ(format!(
+                                        "Error formatting access request: {}",
+                                        e
+                                    ))
+                                })?;
+                                report_unauthorized_relay::<D, S>(
+                                    self.app_state.clone(),
+                                    self.routes,
+                                    statement.clone(),
+                                    ctx.relay_signature.clone(),
+                                    current_time,
+                                    None,
+                                    checked_at_permission,
+                                )
+                                .await;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    request_id = %request_id,
+                                    %error,
+                                    "Skipping unauthorized_request report: relay statement is not bound to failed Sign request"
+                                );
+                            }
                         }
                     }
                 }
+                return Err(error);
             }
-            return Err(error);
         }
 
         // Derivation and metadata come from the bulletin, not the client

@@ -278,12 +278,13 @@ where
             .transpose()?;
 
         // A ticket-bearing request needs its own, earlier bulletin read: the
-        // target's registered `ZkTicketAuth` and the ring id the statement's
-        // context needs are both read here in stage 1, ahead of stage 2's
-        // normal bulletin resolution (which still runs its own, separate
-        // read afterwards — see Sign's identical treatment and Phase 0.9's
-        // plan note on this deliberately-accepted double read).
-        let token = if let Some(assertion) = &zk_ticket_assertion {
+        // ring id the statement's context needs (`verify_ticket_evidence`
+        // reads the registered `ZkTicketAuth` itself) is read here in stage
+        // 1, ahead of stage 2's normal bulletin resolution (which still
+        // runs its own, separate read afterwards — see Sign's identical
+        // treatment and Phase 0.9's plan note on this deliberately-accepted
+        // double read).
+        let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
             let (document_payload, _ring_payload) = resolve_document_and_ring_payloads(
                 &*self.state.bulletin,
                 &req.object_id,
@@ -291,61 +292,29 @@ where
                 inline_document.clone(),
             )
             .await?;
-            let registered_record = self
-                .state
-                .bulletin
-                .zk_ticket_auth(req.object_id.clone())
-                .await
-                .map_err(|e| {
-                    PreError::Storage(format!(
-                        "failed to read zk_ticket_auth for '{}': {e}",
-                        req.object_id
-                    ))
-                })?
-                .ok_or_else(|| {
-                    PreError::Unauthorized(format!(
-                        "no zk_ticket_auth configured for '{}'",
-                        req.object_id
-                    ))
-                })?;
-            let registered =
-                crate::helpers::zk_ticket_auth::zk_ticket_auth_from_record(registered_record)
-                    .map_err(|e| PreError::Unauthorized(e.to_string()))?;
-            let network_id = self.state.bulletin.chain_id();
-            let ctx = orbis_zk_ticket_core::TicketVerificationContext {
-                network_id: &network_id,
-                ring_id: &document_payload.ring_id,
-                account_scope: req.object_id.as_bytes(),
-                registered: &registered,
-            };
-            let dispatch = crate::helpers::auth::ZkTicketDispatch {
-                evidence: &assertion.evidence,
-                restrictions: assertion.restrictions.clone(),
-                ctx: &ctx,
-                verifier: &*self.state.zk_ticket_verifier,
-            };
-            crate::helpers::auth::resolve_request_auth_with_ticket::<
-                authn::endpoints::pre::PreEndpoint,
-            >(
-                &fields,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(dispatch),
-                current_time,
-                MAX_TOKEN_LIFETIME_SECS,
-                MAX_JWT_BYTES,
-                JWT_CLOCK_SKEW_LEEWAY_SECS,
+            Some(
+                crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    authn::endpoints::pre::PreEndpoint,
+                >(
+                    &*self.state.bulletin,
+                    &*self.state.zk_ticket_verifier,
+                    &req.object_id,
+                    &document_payload.ring_id,
+                    &fields,
+                    &assertion.evidence,
+                    assertion.restrictions.clone(),
+                    current_time,
+                )
+                .await,
             )
-            .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?
         } else {
+            None
+        };
+
+        let token =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
+                zk_ticket_result,
                 token_str.as_deref(),
                 webauthn_assertion.as_ref(),
                 self.state.webauthn_rp_id.as_deref(),
@@ -359,8 +328,7 @@ where
                 JWT_CLOCK_SKEW_LEEWAY_SECS,
             )
             .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?
-        };
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
 
         let valid_window = client_valid_window(req.valid_window.map(|w| (w.start, w.end)));
 

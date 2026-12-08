@@ -2,7 +2,6 @@ use authn::{resolve_actor_id, BearerToken};
 use authz::request::ValidWindow;
 use orbis_email::EmailEvidence;
 use orbis_webauthn::WebAuthnEvidence;
-use orbis_zk_ticket_core::{TicketVerificationContext, ZkGrantVerifier, ZkTicketEvidence};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Return the current time as seconds since the Unix epoch.
@@ -33,20 +32,21 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 }
 
 /// The one place in this codebase that decides which authentication
-/// mechanism applies to a request: the normal JWT path
+/// mechanism applies to a request: ZK ticket redemption (if the caller
+/// already independently verified one — see below), the normal JWT path
 /// (`authn::endpoints::resolve_jwt_auth`), or — if the request carries
 /// WebAuthn or email evidence instead — that mechanism's own verifier
 /// (`orbis_webauthn::verify_endpoint_auth` / `orbis_email::verify_endpoint_auth`).
-/// All three are mutually exclusive; WebAuthn takes priority over email,
-/// which takes priority over the bearer token, and neither evidence kind
-/// ever falls through to inspect it. That exclusivity is a convention
-/// enforced only here, never on the wire — `StartPreRequest`/
-/// `StartSignRequest`/`StoreSecretRequest` carry `webauthn_assertion` and
-/// `email_assertion` as two independent `optional` proto fields, not a
-/// `oneof`, so nothing stops a caller from setting both (or all three,
-/// alongside an Authorization header) at once. If it does: whichever
-/// lower-priority evidence loses isn't just deprioritized, it's never
-/// validated at all — a malformed or garbage email/JWT value sent
+/// All four are mutually exclusive; a ticket takes priority over WebAuthn,
+/// which takes priority over email, which takes priority over the bearer
+/// token, and neither evidence kind ever falls through to inspect it. That
+/// exclusivity is a convention enforced only here, never on the wire —
+/// `StartPreRequest`/`StartSignRequest`/`StoreSecretRequest` carry
+/// `webauthn_assertion` and `email_assertion` as two independent `optional`
+/// proto fields, not a `oneof`, so nothing stops a caller from setting both
+/// (or more, alongside an Authorization header) at once. If it does:
+/// whichever lower-priority evidence loses isn't just deprioritized, it's
+/// never validated at all — a malformed or garbage email/JWT value sent
 /// alongside valid WebAuthn evidence has no effect, good or bad. And
 /// there's no fallback between mechanisms: if the winning evidence fails
 /// verification, the request fails outright, even if a lower-priority one
@@ -58,24 +58,41 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 /// This lives in `orbis-node`, not in `authn`, `orbis-webauthn`, or
 /// `orbis-email`, deliberately: none of those crates can know about each
 /// other (see `authn::endpoints`'s own doc comment for the dependency
-/// direction), so the only place that can decide "try JWT, then try
-/// WebAuthn, then try email" is a caller that depends on all three. A
+/// direction), so the only place that can decide "try ticket, then JWT,
+/// then WebAuthn, then email" is a caller that depends on all four. A
 /// future authentication mechanism that applies to *every* endpoint using
 /// this function (as WebAuthn/email do — Sign, PRE, and StoreSecret all
 /// call this) is added here the same way — one more optional evidence
 /// parameter and branch — never by reaching into an existing mechanism's
-/// crate to extend its dispatch, since none has any to extend. ZK ticket
-/// redemption does *not* get added here, despite being a fourth
-/// authentication mechanism: it applies only to Sign and PRE (never
-/// StoreSecret — see the implementation plan's 0.7/0.8), and needs state
-/// (the target's registered `ZkTicketAuth`, resolved via an async
-/// bulletin read) none of this function's other callers have any reason
-/// to resolve — see [`resolve_request_auth_with_ticket`], which wraps this
-/// function rather than growing it, so StoreSecret's (and anything else's)
-/// call sites are completely unaffected by ticket support existing at all.
+/// crate to extend its dispatch, since none has any to extend.
+///
+/// ZK ticket redemption is the one exception to "evidence parameter,
+/// verified here": it applies only to Sign and PRE, never StoreSecret (see
+/// the implementation plan's 0.7/0.8), and needs state (the target's
+/// registered `ZkTicketAuth`, resolved via an async bulletin read) none of
+/// this function's other callers have any reason to resolve. Rather than
+/// bound this function's own `E` on `ZkTicketEndpoint` — which every other
+/// caller's endpoint type (`StoreSecretEndpoint`, PET's) would then have to
+/// satisfy too, even though a ticket can never apply to them — `zk_ticket`
+/// takes an *already-verified* result: Sign's and PRE's own call sites
+/// resolve it first, via `crate::helpers::zk_ticket_auth::verify_ticket_evidence`
+/// (which *is* bound on `ZkTicketEndpoint`, since only those two callers
+/// ever invoke it), and this function just dispatches on the outcome as
+/// its first, highest-priority branch — still the one place that decides
+/// which mechanism won, just as it is for the other three. Every other
+/// caller passes `None` here and is otherwise completely unaffected by
+/// ticket support existing at all.
+///
+/// Unlike the other three mechanisms, a ZK-ticket-authenticated result is
+/// never fed into an ACP check by this function's callers — see the ZK
+/// ticket implementation plan's Finding 6: the verified proof plus the
+/// target's registered configuration plus Bob's ticket-possession
+/// signature *is* the complete authorization, by explicit decision, not
+/// an oversight here.
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_request_auth<E>(
     fields: &E::Fields,
+    zk_ticket: Option<Result<BearerToken<E::Claims>, String>>,
     token_string: Option<&str>,
     webauthn_evidence: Option<&WebAuthnEvidence>,
     rp_id: Option<&str>,
@@ -91,6 +108,10 @@ pub async fn resolve_request_auth<E>(
 where
     E: orbis_webauthn::WebAuthnEndpoint + orbis_email::EmailEndpoint,
 {
+    if let Some(result) = zk_ticket {
+        return result;
+    }
+
     // Matches `JtiReplayGuard::retention`'s own cap exactly: evidence whose
     // validity period either mechanism accepts must not outlive what the
     // replay cache can still remember it for, or single-use protection
@@ -142,89 +163,6 @@ where
         clock_skew_leeway_secs,
     )
     .map_err(|e| e.to_string())
-}
-
-/// Everything a ZK-ticket-authorized dispatch needs beyond what
-/// [`resolve_request_auth`]'s own parameters cover. Bundled, unlike
-/// WebAuthn/email's parameters, because ticket verification needs state
-/// the *caller* must resolve itself before ever reaching this function —
-/// the target's registered `ZkTicketAuth` (an async bulletin read) and
-/// network/ring context — never anything this function could default or
-/// look up on its own. `restrictions` is the assertion's own nested
-/// restrictions, already converted by the caller (see e.g.
-/// `sign::v0::zk_ticket_auth::restrictions_from_proto`).
-pub struct ZkTicketDispatch<'a, R> {
-    pub evidence: &'a ZkTicketEvidence,
-    pub restrictions: R,
-    pub ctx: &'a TicketVerificationContext<'a>,
-    pub verifier: &'a dyn ZkGrantVerifier,
-}
-
-/// [`resolve_request_auth`], extended with a ZK ticket branch — used only
-/// by Sign and PRE's own call sites, never StoreSecret's (which calls
-/// [`resolve_request_auth`] directly, untouched), per this module's own
-/// doc comment on why ticket support doesn't just grow that function's
-/// parameter list. When `zk_ticket` is present it takes priority over
-/// every other mechanism (checked first, before this function defers to
-/// [`resolve_request_auth`] for the WebAuthn/email/JWT branches), for the
-/// same "mutually exclusive, no fallback between mechanisms" reasoning
-/// that function's own doc comment explains for its three.
-///
-/// Unlike those three mechanisms, a ZK-ticket-authenticated result is
-/// never fed into an ACP check by this function's callers — see the ZK
-/// ticket implementation plan's Finding 6: the verified proof plus the
-/// target's registered configuration plus Bob's ticket-possession
-/// signature *is* the complete authorization, by explicit decision, not
-/// an oversight here.
-#[allow(clippy::too_many_arguments)]
-pub async fn resolve_request_auth_with_ticket<E>(
-    fields: &E::Fields,
-    token_string: Option<&str>,
-    webauthn_evidence: Option<&WebAuthnEvidence>,
-    rp_id: Option<&str>,
-    origin: Option<&str>,
-    email_evidence: Option<&EmailEvidence>,
-    email_authenticator: Option<&mail_auth::MessageAuthenticator>,
-    email_dns_cache: Option<&orbis_email::EmailDnsCache>,
-    zk_ticket: Option<ZkTicketDispatch<'_, E::Restrictions>>,
-    current_time: u64,
-    max_token_lifetime_secs: u64,
-    max_jwt_bytes: usize,
-    clock_skew_leeway_secs: u64,
-) -> Result<BearerToken<E::Claims>, String>
-where
-    E: orbis_webauthn::WebAuthnEndpoint
-        + orbis_email::EmailEndpoint
-        + orbis_zk_ticket_core::ZkTicketEndpoint,
-{
-    if let Some(dispatch) = zk_ticket {
-        let (token, _statement) = orbis_zk_ticket_core::verify_ticket_auth::<E>(
-            fields,
-            dispatch.restrictions,
-            dispatch.evidence,
-            dispatch.ctx,
-            dispatch.verifier,
-            current_time,
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(token);
-    }
-
-    resolve_request_auth::<E>(
-        fields,
-        token_string,
-        webauthn_evidence,
-        rp_id,
-        origin,
-        email_evidence,
-        email_authenticator,
-        email_dns_cache,
-        current_time,
-        max_token_lifetime_secs,
-        max_jwt_bytes,
-        clock_skew_leeway_secs,
-    )
-    .await
 }
 
 #[cfg(test)]
@@ -349,6 +287,7 @@ mod tests {
         let token = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
             None,
+            None,
             Some(&evidence),
             Some(RP_ID),
             Some(ORIGIN),
@@ -381,6 +320,7 @@ mod tests {
 
         let token = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
+            None,
             Some(&jwt),
             None,
             Some(RP_ID),
@@ -403,6 +343,7 @@ mod tests {
     async fn rejects_when_no_auth_method_present() {
         let result = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
+            None,
             None,
             None,
             Some(RP_ID),
@@ -489,6 +430,7 @@ mod tests {
             &"op-1",
             None,
             None,
+            None,
             Some(RP_ID),
             Some(ORIGIN),
             Some(&evidence),
@@ -531,6 +473,7 @@ mod tests {
             &"op-1",
             None,
             None,
+            None,
             Some(RP_ID),
             Some(ORIGIN),
             Some(&evidence),
@@ -554,6 +497,7 @@ mod tests {
 
         let result = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
+            None,
             None,
             None,
             Some(RP_ID),
@@ -585,6 +529,7 @@ mod tests {
 
         let result = resolve_request_auth::<ToyEndpoint>(
             &"op-1",
+            None,
             None,
             None,
             Some(RP_ID),

@@ -171,69 +171,44 @@ where
             derivation: ctx.derivation.clone(),
             salt: ctx.salt.clone(),
         };
-        let token: BearerToken<PreClaims> = if let Some(ticket) = &ctx.zk_ticket_assertion {
-            let (ticket_document_payload, _ring_payload) = resolve_document_and_ring_payloads(
-                &*self.app_state.bulletin,
-                &ctx.object_id,
-                self.routes.version,
-                ctx.document.clone(),
+
+        // When the caller supplied the document inline (ctx.document), it's used directly and
+        // independently re-verified against object_id here — this node does not trust that the
+        // relay/leader already checked it. Otherwise this reads from the bulletin exactly as
+        // before. Read before the auth dispatch below (unlike Sign's two-stage pipeline, this
+        // single-round function needs it either way, so a ticket-authenticated request's own
+        // need for the ring id is covered by this one read, not a second one).
+        let (document_payload, ring_payload) = resolve_document_and_ring_payloads(
+            &*self.app_state.bulletin,
+            &ctx.object_id,
+            self.routes.version,
+            ctx.document.clone(),
+        )
+        .await?;
+
+        let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+            Some(
+                crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    authn::endpoints::pre::PreEndpoint,
+                >(
+                    &*self.app_state.bulletin,
+                    &*self.app_state.zk_ticket_verifier,
+                    &ctx.object_id,
+                    &document_payload.ring_id,
+                    &fields,
+                    &ticket.evidence,
+                    ticket.restrictions.clone(),
+                    current_time,
+                )
+                .await,
             )
-            .await?;
-            let registered_record = self
-                .app_state
-                .bulletin
-                .zk_ticket_auth(ctx.object_id.clone())
-                .await
-                .map_err(|e| {
-                    PreError::Storage(format!(
-                        "failed to read zk_ticket_auth for '{}': {e}",
-                        ctx.object_id
-                    ))
-                })?
-                .ok_or_else(|| {
-                    PreError::Unauthorized(format!(
-                        "no zk_ticket_auth configured for '{}'",
-                        ctx.object_id
-                    ))
-                })?;
-            let registered =
-                crate::helpers::zk_ticket_auth::zk_ticket_auth_from_record(registered_record)
-                    .map_err(|e| PreError::Unauthorized(e.to_string()))?;
-            let network_id = self.app_state.bulletin.chain_id();
-            let verification_ctx = orbis_zk_ticket_core::TicketVerificationContext {
-                network_id: &network_id,
-                ring_id: &ticket_document_payload.ring_id,
-                account_scope: ctx.object_id.as_bytes(),
-                registered: &registered,
-            };
-            let dispatch = crate::helpers::auth::ZkTicketDispatch {
-                evidence: &ticket.evidence,
-                restrictions: ticket.restrictions.clone(),
-                ctx: &verification_ctx,
-                verifier: &*self.app_state.zk_ticket_verifier,
-            };
-            crate::helpers::auth::resolve_request_auth_with_ticket::<
-                authn::endpoints::pre::PreEndpoint,
-            >(
-                &fields,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(dispatch),
-                current_time,
-                MAX_TOKEN_LIFETIME_SECS,
-                MAX_JWT_BYTES,
-                JWT_CLOCK_SKEW_LEEWAY_SECS,
-            )
-            .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?
         } else {
+            None
+        };
+        let token: BearerToken<PreClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
+                zk_ticket_result,
                 ctx.token_string.as_deref(),
                 ctx.webauthn_assertion.as_ref(),
                 self.app_state.webauthn_rp_id.as_deref(),
@@ -247,20 +222,8 @@ where
                 JWT_CLOCK_SKEW_LEEWAY_SECS,
             )
             .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?
-        };
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
 
-        // When the caller supplied the document inline (ctx.document), it's used directly and
-        // independently re-verified against object_id here — this node does not trust that the
-        // relay/leader already checked it. Otherwise this reads from the bulletin exactly as
-        // before.
-        let (document_payload, ring_payload) = resolve_document_and_ring_payloads(
-            &*self.app_state.bulletin,
-            &ctx.object_id,
-            self.routes.version,
-            ctx.document.clone(),
-        )
-        .await?;
         let document_evidence = ctx.document.as_ref().map(|doc| ReportedDocumentEvidence {
             document: doc.document.clone(),
             proof: doc.proof.clone(),
