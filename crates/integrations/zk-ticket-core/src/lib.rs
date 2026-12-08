@@ -1,0 +1,779 @@
+//! Shared, backend-agnostic types for ZK ticket authorization: an
+//! owner-issued, single-use, anonymous delegation ticket, redeemable
+//! directly against Sign or PRE, authenticated by a zero-knowledge proof
+//! rather than a persistent identity. See `docs/zk-ticket-authorization.md`
+//! for the full design this crate implements a slice of.
+//!
+//! Unlike WebAuthn or email, a ticket has no reusable identity behind it:
+//! Alice (the owner) proves knowledge of her own secret `K` once, offline,
+//! to authorize one exact grant; Bob (the recipient, unknown to Alice at
+//! issuance time) later proves possession of the matching ticket key pair
+//! to redeem it, exactly once. Everything in this crate describes that
+//! grant and its redemption — never how a specific proof system checks it.
+//!
+//! This crate knows nothing about any specific proof system, curve, or
+//! Arkworks type. [`ZkGrantVerifier`] is the seam a concrete backend
+//! implements — the first (and so far only) implementation,
+//! `Groth16Bls12381Verifier`, lives in the separate `orbis-zk-groth16`
+//! crate. Keeping that split lets a future suite replace the proof backend
+//! without touching anything that builds a grant, resolves registered
+//! configuration, or spends a ticket.
+//!
+//! As with every other Orbis authentication mechanism, nodes resolve
+//! expected public inputs ([`GrantAuthorizationStatement`]'s own fields)
+//! from the live redemption request and the target's registered
+//! [`ZkVerifierConfig`] themselves — never from anything a caller supplies
+//! inside the proof or request. A verification result produced in one
+//! process is not proof for another: every participating Orbis node must
+//! independently verify the original proof itself.
+
+use orbis_integration_core::CanonicalOperation;
+use thiserror::Error;
+
+/// Identifies an approved ZK proof suite. The only value in use today is
+/// [`ZkSuiteId::Groth16Bls12381V1`]. Suite dispatch is a closed, explicit
+/// set a node already supports — never inferred from configuration content,
+/// and never something a caller's request can select on its own (see
+/// `docs/zk-ticket-authorization.md`'s "Trait and package boundaries":
+/// "configuration never downloads executable verifier code").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ZkSuiteId {
+    Groth16Bls12381V1,
+}
+
+impl ZkSuiteId {
+    /// The exact string this suite is identified by in registered
+    /// configuration and canonical encodings — never renamed once any
+    /// configuration references it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ZkSuiteId::Groth16Bls12381V1 => "groth16-bls12-381-v1",
+        }
+    }
+}
+
+/// This crate's own error type for every fallible operation it exposes —
+/// both the structural validation below and the [`ZkGrantVerifier`] trait's
+/// own methods (named after this crate, matching this workspace's existing
+/// per-crate error types, e.g. `authn::error::AuthNError`).
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ZkTicketError {
+    #[error("proof is {actual} bytes, must be between 1 and {max}")]
+    ProofSize { actual: usize, max: usize },
+    #[error("verifying key is {actual} bytes, must be between 1 and {max}")]
+    VerifyingKeySize { actual: usize, max: usize },
+    #[error("ticket id is {actual} bytes, must be between 1 and {max}")]
+    TicketIdSize { actual: usize, max: usize },
+    #[error("ticket public key is {actual} bytes, must be between 1 and {max}")]
+    TicketPublicKeySize { actual: usize, max: usize },
+    #[error("audience is {actual} bytes, must be at most {max}")]
+    AudienceTooLong { actual: usize, max: usize },
+    #[error("{actual} claim constraints exceed the maximum of {max}")]
+    TooManyClaimConstraints { actual: usize, max: usize },
+    #[error("claim constraint is {actual} bytes, must be at most {max}")]
+    ClaimConstraintTooLong { actual: usize, max: usize },
+    #[error("unsupported suite: {0}")]
+    UnsupportedSuite(String),
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+    #[error("proof verification failed: {0}")]
+    VerificationFailed(String),
+}
+
+/// Result type for this crate's fallible operations.
+pub type Result<T> = std::result::Result<T, ZkTicketError>;
+
+/// Maximum size, in bytes, this crate accepts for a serialized ZK proof —
+/// bounds deserialization cost from hostile input before any cryptographic
+/// verification begins. A Groth16 proof itself is a handful of fixed-size
+/// group elements (on the order of 200 bytes for BLS12-381); this ceiling
+/// is deliberately generous, not a tight fit to one specific suite's exact
+/// encoding, so a future suite with a slightly larger proof doesn't need
+/// this constant to move.
+pub const MAX_PROOF_BYTES: usize = 4 * 1024;
+
+/// A serialized ZK proof, opaque to this crate — the backend (a
+/// [`ZkGrantVerifier`] implementor) owns its exact encoding. Bounded at
+/// construction so nothing downstream needs to re-check size before
+/// allocating or parsing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZkProof(Vec<u8>);
+
+impl ZkProof {
+    /// Wraps `bytes` as a proof, rejecting anything empty or over
+    /// [`MAX_PROOF_BYTES`].
+    pub fn new(bytes: Vec<u8>) -> Result<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_PROOF_BYTES {
+            return Err(ZkTicketError::ProofSize {
+                actual: bytes.len(),
+                max: MAX_PROOF_BYTES,
+            });
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Maximum size, in bytes, this crate accepts for a registered verifying
+/// key. Generous relative to a Groth16 verifying key's actual size (which
+/// grows with public-input count, kept small by design — see
+/// [`GrantAuthorizationStatement`]'s own doc comment).
+pub const MAX_VERIFYING_KEY_BYTES: usize = 16 * 1024;
+
+/// Registered, per-object verifier configuration — what a node needs to
+/// verify a ticket proof against one specific `KeyDerivation` or
+/// `DocumentPayload`. Installed and updated only by that object's owner
+/// (see `docs/zk-ticket-authorization.md`'s "Owner setup and artifact
+/// storage"); nodes resolve this from registered configuration themselves,
+/// never from caller-supplied request data — see this crate's own module
+/// doc comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZkVerifierConfig {
+    pub suite_id: ZkSuiteId,
+    /// Identifies the approved circuit construction within `suite_id`.
+    /// Fully determines the expected public-input count and order —
+    /// deliberately not a separate, independently configurable field (an
+    /// owner could otherwise claim a public-input schema inconsistent with
+    /// what their own verifying key structurally supports).
+    pub circuit_version: u32,
+    /// The verifying key, in the backend's own canonical serialized form.
+    /// Nodes need this for every verification; the much larger proving
+    /// artifacts (`.zkey`, circuit `.wasm`) are never required here — see
+    /// `proving_artifacts_digest`.
+    pub verifying_key: Vec<u8>,
+    /// Content-addressed digest of this configuration's proving artifacts,
+    /// held in artifact storage elsewhere — a reference, never the
+    /// artifacts themselves. `None` when the owner hasn't published a
+    /// retrievable reference; nodes don't need one to verify.
+    pub proving_artifacts_digest: Option<Vec<u8>>,
+}
+
+impl ZkVerifierConfig {
+    /// Byte-size bounds every suite shares, independent of backend —
+    /// intended to be called first by a [`ZkGrantVerifier::validate_config`]
+    /// implementation, before its own suite-specific structural checks
+    /// (curve/field match, exact public-input arity for `circuit_version`).
+    pub fn check_size_bounds(&self) -> Result<()> {
+        if self.verifying_key.is_empty() || self.verifying_key.len() > MAX_VERIFYING_KEY_BYTES {
+            return Err(ZkTicketError::VerifyingKeySize {
+                actual: self.verifying_key.len(),
+                max: MAX_VERIFYING_KEY_BYTES,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Per-object ticket-authorization configuration — the thing an owner
+/// installs or retires on a `KeyDerivation`/`DocumentPayload`. Conceptually
+/// matches `docs/zk-ticket-authorization.md`'s `ZkTicketAuth` (there marked
+/// "conceptual, not final wire schema"); this is this crate's own concrete
+/// version of it. Stored separately from the parent object's own
+/// content-addressed fields — see the implementation plan's "Key findings"
+/// for why this needs to be a mutable side-record rather than part of the
+/// object's immutable hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZkTicketAuth {
+    /// Bumped on every owner-authorized configuration change. A redemption
+    /// against a retired revision is rejected — see
+    /// `docs/zk-ticket-authorization.md`'s "Single use, updates and failure
+    /// handling".
+    pub revision: u64,
+    /// `C = H(protocol_domain, account_scope, K)` — computed and installed
+    /// by the owner; this crate never sees `K` itself.
+    pub secret_commitment: Vec<u8>,
+    pub verifier: ZkVerifierConfig,
+}
+
+/// Maximum number of claim constraints a [`SignTicketRestrictions`] may
+/// carry — see `docs/zk-ticket-authorization.md`'s "Operating limits".
+pub const MAX_CLAIM_CONSTRAINTS: usize = 8;
+/// Maximum byte length of a single claim constraint's name or value.
+pub const MAX_CLAIM_CONSTRAINT_BYTES: usize = 128;
+/// Maximum byte length of the permitted JWT audience.
+pub const MAX_AUDIENCE_BYTES: usize = 256;
+/// Maximum byte length of a ticket id.
+pub const MAX_TICKET_ID_BYTES: usize = 64;
+/// Maximum byte length of a ticket public key.
+pub const MAX_TICKET_PUBLIC_KEY_BYTES: usize = 128;
+
+/// One claim Sign's ticket-authorized path must find, with this exact
+/// value, in the JWT it's asked to sign — see
+/// `docs/zk-ticket-authorization.md`'s "Signing and JWTs": "Orbis must
+/// parse and enforce the permitted claims instead of treating a valid
+/// ticket as permission to sign arbitrary bytes."
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimConstraint {
+    pub claim: String,
+    pub value: String,
+}
+
+/// Restrictions a Sign ticket grant places on the JWT it authorizes.
+/// `allowed_audience`/`allowed_claims` are permitted, not required to be
+/// present in the signed token's structure beyond what the token format
+/// itself needs — restricting, never expanding, what the holder of a valid
+/// ticket may get signed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SignTicketRestrictions {
+    pub allowed_audience: Option<String>,
+    pub allowed_claims: Vec<ClaimConstraint>,
+    pub max_jwt_lifetime_secs: Option<u64>,
+    /// An absolute Unix-seconds ceiling on the JWT's own `exp`, independent
+    /// of `max_jwt_lifetime_secs` and of the ticket's own
+    /// [`GrantAuthorizationStatement::redemption_deadline`] — see
+    /// `docs/zk-ticket-authorization.md`'s "Ticket redemption expiry and
+    /// JWT expiry are separate checks."
+    pub absolute_jwt_deadline: Option<u64>,
+}
+
+impl SignTicketRestrictions {
+    /// Enforces this crate's own [`MAX_AUDIENCE_BYTES`]/[`MAX_CLAIM_CONSTRAINTS`]/
+    /// [`MAX_CLAIM_CONSTRAINT_BYTES`] bounds.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(audience) = &self.allowed_audience {
+            if audience.len() > MAX_AUDIENCE_BYTES {
+                return Err(ZkTicketError::AudienceTooLong {
+                    actual: audience.len(),
+                    max: MAX_AUDIENCE_BYTES,
+                });
+            }
+        }
+        if self.allowed_claims.len() > MAX_CLAIM_CONSTRAINTS {
+            return Err(ZkTicketError::TooManyClaimConstraints {
+                actual: self.allowed_claims.len(),
+                max: MAX_CLAIM_CONSTRAINTS,
+            });
+        }
+        for constraint in &self.allowed_claims {
+            if constraint.claim.len() > MAX_CLAIM_CONSTRAINT_BYTES
+                || constraint.value.len() > MAX_CLAIM_CONSTRAINT_BYTES
+            {
+                return Err(ZkTicketError::ClaimConstraintTooLong {
+                    actual: constraint.claim.len().max(constraint.value.len()),
+                    max: MAX_CLAIM_CONSTRAINT_BYTES,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn write_canonical(&self, out: &mut Vec<u8>) {
+        write_optional_bytes(out, self.allowed_audience.as_deref().map(str::as_bytes));
+        out.extend_from_slice(&(self.allowed_claims.len() as u64).to_be_bytes());
+        for constraint in &self.allowed_claims {
+            write_len_prefixed(out, constraint.claim.as_bytes());
+            write_len_prefixed(out, constraint.value.as_bytes());
+        }
+        write_optional_u64(out, self.max_jwt_lifetime_secs);
+        write_optional_u64(out, self.absolute_jwt_deadline);
+    }
+}
+
+/// Restrictions a PRE ticket grant places on redemption. Authorizing "the
+/// specified document" is the [`ZkTicketOperation::Pre`] variant's own
+/// `object_id`, not a field here; this struct only carries the
+/// *operation-specific* restriction the spec calls out — recipient
+/// selection — see `docs/zk-ticket-authorization.md`'s "PRE restrictions
+/// authorize the specified document and may restrict recipient selection.
+/// Alice can leave the recipient unknown until redemption."
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreTicketRestrictions {
+    /// Pins redemption to one specific reader key. `None` leaves the
+    /// recipient unknown until redemption, per this struct's own doc
+    /// comment. Distinct from the request-bound ephemeral reader key PRE
+    /// already requires on every call — see
+    /// `docs/zk-ticket-authorization.md`'s "PRE" section: "Bob generates a
+    /// fresh, independent ephemeral reader key pair for each new PRE
+    /// operation."
+    pub allowed_reader_pubkey: Option<Vec<u8>>,
+}
+
+impl PreTicketRestrictions {
+    fn write_canonical(&self, out: &mut Vec<u8>) {
+        write_optional_bytes(out, self.allowed_reader_pubkey.as_deref());
+    }
+}
+
+/// The explicit operation and typed target a grant authorizes — exactly
+/// one of Sign against a key derivation, or PRE against a document. A
+/// signing grant cannot be reinterpreted for PRE, or against any target
+/// other than the one named here: both the operation's variant and its
+/// target id are part of what [`GrantAuthorizationStatement::canonical_bytes`]
+/// commits to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZkTicketOperation {
+    Sign {
+        derivation_id: String,
+        restrictions: SignTicketRestrictions,
+    },
+    Pre {
+        object_id: String,
+        restrictions: PreTicketRestrictions,
+    },
+}
+
+impl ZkTicketOperation {
+    fn write_canonical(&self, out: &mut Vec<u8>) {
+        match self {
+            ZkTicketOperation::Sign {
+                derivation_id,
+                restrictions,
+            } => {
+                out.push(0);
+                write_len_prefixed(out, derivation_id.as_bytes());
+                restrictions.write_canonical(out);
+            }
+            ZkTicketOperation::Pre {
+                object_id,
+                restrictions,
+            } => {
+                out.push(1);
+                write_len_prefixed(out, object_id.as_bytes());
+                restrictions.write_canonical(out);
+            }
+        }
+    }
+}
+
+/// Domain separator for the ZK ticket grant encoding. Bump the version
+/// suffix on any incompatible change to the encoded fields or their order.
+pub const ZK_TICKET_GRANT_DOMAIN: &[u8] = b"orbis-integration-zk-ticket-grant-v1";
+
+/// Everything a ticket redemption's ZK proof must cryptographically bind —
+/// a node reconstructs this from the live redemption request plus the
+/// target's own registered [`ZkVerifierConfig`], exactly as every other
+/// `CanonicalOperation` in this workspace is reconstructed rather than
+/// trusted from caller-supplied data. See
+/// `docs/zk-ticket-authorization.md`'s "Grants and proof statement".
+///
+/// [`CanonicalOperation::canonical_bytes`] is not itself fed through a
+/// SNARK-friendly hash — it's the same domain-separated, length-prefixed
+/// byte encoding every other operation in this workspace uses. A backend
+/// (`orbis-zk-groth16`) is responsible for turning these bytes into
+/// whatever field-element representation its own circuit's `grant_hash`
+/// public input needs (e.g. hashing then reducing modulo the proof
+/// system's scalar field) — this crate stays independent of that choice,
+/// per its own module doc comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantAuthorizationStatement {
+    pub ticket_id: Vec<u8>,
+    /// The ticket's own public key `T` (raw, mechanism-specific encoding —
+    /// Ed25519 today). Bob signs the redemption request with the matching
+    /// private key `t`; this proof never touches that key pair itself,
+    /// only binds `T` into what the grant authorizes, so a redemption
+    /// signed by a different key pair fails even with an otherwise-valid
+    /// proof and grant.
+    pub ticket_pubkey: Vec<u8>,
+    pub network_id: String,
+    pub ring_id: String,
+    /// The same scope value the target's registered commitment
+    /// (`ZkTicketAuth::secret_commitment`) was computed over. A node
+    /// reconstructs this from the live target being redeemed against,
+    /// never from the request — see this crate's own module doc comment.
+    pub account_scope: Vec<u8>,
+    pub config_revision: u64,
+    pub operation: ZkTicketOperation,
+    /// Unix seconds; redemption is rejected once `now` passes this.
+    /// Chosen by Alice when she issues the ticket, not derived. Distinct
+    /// from any JWT-specific deadline inside `operation`'s own
+    /// restrictions — see `docs/zk-ticket-authorization.md`'s "Ticket
+    /// redemption expiry and JWT expiry are separate checks."
+    pub redemption_deadline: u64,
+    /// Per-grant randomness. Not a security boundary by itself — the
+    /// fields above already bind the request to one exact grant — but it
+    /// lets a caller that wants extra single-use bookkeeping track
+    /// consumed nonces itself. This crate holds no state of its own; see
+    /// `orbis_integration_core::SignOperation::nonce`'s doc comment for the
+    /// same reasoning in the existing WebAuthn/email mechanisms.
+    pub nonce: [u8; 16],
+}
+
+impl GrantAuthorizationStatement {
+    /// Enforces this crate's own structural bounds — ticket id/public key
+    /// sizes, and (via each operation variant's own restrictions)
+    /// audience/claim-constraint bounds. Does not and cannot validate
+    /// anything about the proof itself; see [`ZkGrantVerifier::verify`].
+    pub fn validate(&self) -> Result<()> {
+        if self.ticket_id.is_empty() || self.ticket_id.len() > MAX_TICKET_ID_BYTES {
+            return Err(ZkTicketError::TicketIdSize {
+                actual: self.ticket_id.len(),
+                max: MAX_TICKET_ID_BYTES,
+            });
+        }
+        if self.ticket_pubkey.is_empty() || self.ticket_pubkey.len() > MAX_TICKET_PUBLIC_KEY_BYTES {
+            return Err(ZkTicketError::TicketPublicKeySize {
+                actual: self.ticket_pubkey.len(),
+                max: MAX_TICKET_PUBLIC_KEY_BYTES,
+            });
+        }
+        match &self.operation {
+            ZkTicketOperation::Sign { restrictions, .. } => restrictions.validate()?,
+            ZkTicketOperation::Pre { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+impl CanonicalOperation for GrantAuthorizationStatement {
+    /// Canonical, deterministic, domain-separated encoding — see
+    /// `orbis_integration_core::SignOperation::canonical_bytes`'s own doc
+    /// comment for why every variable-length field is length-prefixed, and
+    /// [`write_optional_bytes`] for why an absent optional field can't just
+    /// encode as a zero-length one.
+    fn canonical_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(ZK_TICKET_GRANT_DOMAIN);
+        write_len_prefixed(&mut out, &self.ticket_id);
+        write_len_prefixed(&mut out, &self.ticket_pubkey);
+        write_len_prefixed(&mut out, self.network_id.as_bytes());
+        write_len_prefixed(&mut out, self.ring_id.as_bytes());
+        write_len_prefixed(&mut out, &self.account_scope);
+        out.extend_from_slice(&self.config_revision.to_be_bytes());
+        self.operation.write_canonical(&mut out);
+        out.extend_from_slice(&self.redemption_deadline.to_be_bytes());
+        out.extend_from_slice(&self.nonce);
+        out
+    }
+}
+
+/// Verifies ZK ticket-authorization proofs for one suite. The initial
+/// implementation, `Groth16Bls12381Verifier`, lives in the separate
+/// `orbis-zk-groth16` crate — see this crate's own module doc comment for
+/// why the split exists.
+pub trait ZkGrantVerifier: Send + Sync {
+    /// The suite this verifier implements. Dispatch on this is explicit
+    /// and closed — see [`ZkSuiteId`]'s own doc comment.
+    fn suite_id(&self) -> ZkSuiteId;
+
+    /// Structural validation of `config` for this suite: curve/field
+    /// match, verifying-key size, and exact public-input arity for the
+    /// declared `circuit_version`. Implementors should call
+    /// [`ZkVerifierConfig::check_size_bounds`] first, then apply their own
+    /// suite-specific checks. Does not (and cannot) prove the owner's
+    /// setup ceremony was performed honestly — see
+    /// `docs/zk-ticket-authorization.md`'s "Owner setup and artifact
+    /// storage" for why that's not needed: a malicious owner setup can
+    /// only forge things about objects that owner already controls.
+    fn validate_config(&self, config: &ZkVerifierConfig) -> Result<()>;
+
+    /// Verifies `proof` against `statement`, under `config`. Implementors
+    /// reconstruct every public input from `statement` and `config`
+    /// themselves — never from anything inside `proof` — per this crate's
+    /// own module doc comment.
+    fn verify(
+        &self,
+        config: &ZkVerifierConfig,
+        statement: &GrantAuthorizationStatement,
+        proof: &ZkProof,
+    ) -> Result<()>;
+}
+
+/// A present-but-empty field must not encode identically to an absent one,
+/// so this writes a presence byte before the length-prefixed bytes rather
+/// than treating `None` as a zero-length `Some` — same reasoning as
+/// `orbis_integration_core`'s own private helper of the same shape.
+fn write_optional_bytes(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        Some(bytes) => {
+            out.push(1);
+            write_len_prefixed(out, bytes);
+        }
+        None => out.push(0),
+    }
+}
+
+fn write_optional_u64(out: &mut Vec<u8>, value: Option<u64>) {
+    match value {
+        Some(value) => {
+            out.push(1);
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn write_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_sign() -> GrantAuthorizationStatement {
+        GrantAuthorizationStatement {
+            ticket_id: vec![1, 2, 3],
+            ticket_pubkey: vec![9; 32],
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            account_scope: vec![4, 5, 6],
+            config_revision: 1,
+            operation: ZkTicketOperation::Sign {
+                derivation_id: "deriv-1".to_string(),
+                restrictions: SignTicketRestrictions {
+                    allowed_audience: Some("defra.example".to_string()),
+                    allowed_claims: vec![ClaimConstraint {
+                        claim: "sub".to_string(),
+                        value: "agent-1".to_string(),
+                    }],
+                    max_jwt_lifetime_secs: Some(3600),
+                    absolute_jwt_deadline: None,
+                },
+            },
+            redemption_deadline: 1_900_000_000,
+            nonce: [7; 16],
+        }
+    }
+
+    fn sample_pre() -> GrantAuthorizationStatement {
+        GrantAuthorizationStatement {
+            ticket_id: vec![1, 2, 3],
+            ticket_pubkey: vec![9; 32],
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            account_scope: vec![4, 5, 6],
+            config_revision: 1,
+            operation: ZkTicketOperation::Pre {
+                object_id: "doc-1".to_string(),
+                restrictions: PreTicketRestrictions {
+                    allowed_reader_pubkey: None,
+                },
+            },
+            redemption_deadline: 1_900_000_000,
+            nonce: [7; 16],
+        }
+    }
+
+    #[test]
+    fn canonical_bytes_is_deterministic() {
+        assert_eq!(
+            sample_sign().canonical_bytes(),
+            sample_sign().canonical_bytes()
+        );
+        assert_eq!(
+            sample_pre().canonical_bytes(),
+            sample_pre().canonical_bytes()
+        );
+    }
+
+    #[test]
+    fn sign_and_pre_operations_never_collide() {
+        // Same ticket/network/ring/scope/revision/deadline/nonce, only the
+        // operation variant differs — the tag byte must keep these apart.
+        assert_ne!(
+            sample_sign().canonical_bytes(),
+            sample_pre().canonical_bytes()
+        );
+    }
+
+    #[test]
+    fn differing_ticket_id_or_pubkey_changes_encoding() {
+        let base = sample_sign();
+
+        let mut different_id = base.clone();
+        different_id.ticket_id = vec![9, 9, 9];
+        assert_ne!(base.canonical_bytes(), different_id.canonical_bytes());
+
+        let mut different_pubkey = base.clone();
+        different_pubkey.ticket_pubkey = vec![1; 32];
+        assert_ne!(base.canonical_bytes(), different_pubkey.canonical_bytes());
+    }
+
+    #[test]
+    fn differing_network_or_ring_changes_encoding() {
+        let base = sample_sign();
+
+        let mut different_network = base.clone();
+        different_network.network_id = "9001".to_string();
+        assert_ne!(base.canonical_bytes(), different_network.canonical_bytes());
+
+        let mut different_ring = base.clone();
+        different_ring.ring_id = "ring-2".to_string();
+        assert_ne!(base.canonical_bytes(), different_ring.canonical_bytes());
+    }
+
+    #[test]
+    fn differing_revision_or_deadline_or_nonce_changes_encoding() {
+        let base = sample_sign();
+
+        let mut different_revision = base.clone();
+        different_revision.config_revision += 1;
+        assert_ne!(base.canonical_bytes(), different_revision.canonical_bytes());
+
+        let mut different_deadline = base.clone();
+        different_deadline.redemption_deadline += 1;
+        assert_ne!(base.canonical_bytes(), different_deadline.canonical_bytes());
+
+        let mut different_nonce = base.clone();
+        different_nonce.nonce = [8; 16];
+        assert_ne!(base.canonical_bytes(), different_nonce.canonical_bytes());
+    }
+
+    #[test]
+    fn differing_target_or_restrictions_changes_encoding() {
+        let base = sample_sign();
+
+        let mut different_target = base.clone();
+        different_target.operation = ZkTicketOperation::Sign {
+            derivation_id: "deriv-2".to_string(),
+            restrictions: SignTicketRestrictions::default(),
+        };
+        assert_ne!(base.canonical_bytes(), different_target.canonical_bytes());
+
+        let mut different_audience = base.clone();
+        different_audience.operation = ZkTicketOperation::Sign {
+            derivation_id: "deriv-1".to_string(),
+            restrictions: SignTicketRestrictions {
+                allowed_audience: Some("other.example".to_string()),
+                ..SignTicketRestrictions::default()
+            },
+        };
+        assert_ne!(base.canonical_bytes(), different_audience.canonical_bytes());
+    }
+
+    #[test]
+    fn pre_absent_reader_pubkey_differs_from_present_empty() {
+        let absent = sample_pre();
+        let mut present_empty = sample_pre();
+        present_empty.operation = ZkTicketOperation::Pre {
+            object_id: "doc-1".to_string(),
+            restrictions: PreTicketRestrictions {
+                allowed_reader_pubkey: Some(Vec::new()),
+            },
+        };
+        assert_ne!(absent.canonical_bytes(), present_empty.canonical_bytes());
+    }
+
+    #[test]
+    fn differing_claim_split_does_not_collide() {
+        // Same concatenated bytes across two claim constraints' fields,
+        // split differently — length-prefixing must keep these apart.
+        let mut a = sample_sign();
+        a.operation = ZkTicketOperation::Sign {
+            derivation_id: "deriv-1".to_string(),
+            restrictions: SignTicketRestrictions {
+                allowed_claims: vec![ClaimConstraint {
+                    claim: "AB".to_string(),
+                    value: "C".to_string(),
+                }],
+                ..SignTicketRestrictions::default()
+            },
+        };
+        let mut b = sample_sign();
+        b.operation = ZkTicketOperation::Sign {
+            derivation_id: "deriv-1".to_string(),
+            restrictions: SignTicketRestrictions {
+                allowed_claims: vec![ClaimConstraint {
+                    claim: "A".to_string(),
+                    value: "BC".to_string(),
+                }],
+                ..SignTicketRestrictions::default()
+            },
+        };
+        assert_ne!(a.canonical_bytes(), b.canonical_bytes());
+    }
+
+    #[test]
+    fn zk_proof_rejects_empty_and_oversized() {
+        assert!(ZkProof::new(Vec::new()).is_err());
+        assert!(ZkProof::new(vec![0u8; MAX_PROOF_BYTES + 1]).is_err());
+        assert!(ZkProof::new(vec![0u8; MAX_PROOF_BYTES]).is_ok());
+    }
+
+    #[test]
+    fn verifier_config_rejects_empty_and_oversized_verifying_key() {
+        let base = ZkVerifierConfig {
+            suite_id: ZkSuiteId::Groth16Bls12381V1,
+            circuit_version: 1,
+            verifying_key: Vec::new(),
+            proving_artifacts_digest: None,
+        };
+        assert!(base.check_size_bounds().is_err());
+
+        let too_big = ZkVerifierConfig {
+            verifying_key: vec![0u8; MAX_VERIFYING_KEY_BYTES + 1],
+            ..base
+        };
+        assert!(too_big.check_size_bounds().is_err());
+
+        let ok = ZkVerifierConfig {
+            verifying_key: vec![0u8; 128],
+            ..too_big
+        };
+        assert!(ok.check_size_bounds().is_ok());
+    }
+
+    #[test]
+    fn sign_restrictions_reject_oversized_audience_and_too_many_claims() {
+        let too_long_audience = SignTicketRestrictions {
+            allowed_audience: Some("a".repeat(MAX_AUDIENCE_BYTES + 1)),
+            ..SignTicketRestrictions::default()
+        };
+        assert!(too_long_audience.validate().is_err());
+
+        let too_many_claims = SignTicketRestrictions {
+            allowed_claims: (0..MAX_CLAIM_CONSTRAINTS + 1)
+                .map(|i| ClaimConstraint {
+                    claim: format!("claim-{i}"),
+                    value: "v".to_string(),
+                })
+                .collect(),
+            ..SignTicketRestrictions::default()
+        };
+        assert!(too_many_claims.validate().is_err());
+
+        let claim_too_long = SignTicketRestrictions {
+            allowed_claims: vec![ClaimConstraint {
+                claim: "a".repeat(MAX_CLAIM_CONSTRAINT_BYTES + 1),
+                value: "v".to_string(),
+            }],
+            ..SignTicketRestrictions::default()
+        };
+        assert!(claim_too_long.validate().is_err());
+
+        assert!(SignTicketRestrictions::default().validate().is_ok());
+    }
+
+    #[test]
+    fn grant_validate_rejects_oversized_ticket_id_and_pubkey() {
+        let mut too_long_id = sample_sign();
+        too_long_id.ticket_id = vec![0u8; MAX_TICKET_ID_BYTES + 1];
+        assert!(too_long_id.validate().is_err());
+
+        let mut too_long_pubkey = sample_sign();
+        too_long_pubkey.ticket_pubkey = vec![0u8; MAX_TICKET_PUBLIC_KEY_BYTES + 1];
+        assert!(too_long_pubkey.validate().is_err());
+
+        assert!(sample_sign().validate().is_ok());
+        assert!(sample_pre().validate().is_ok());
+    }
+
+    #[test]
+    fn grant_validate_propagates_sign_restriction_violations() {
+        let mut invalid = sample_sign();
+        invalid.operation = ZkTicketOperation::Sign {
+            derivation_id: "deriv-1".to_string(),
+            restrictions: SignTicketRestrictions {
+                allowed_audience: Some("a".repeat(MAX_AUDIENCE_BYTES + 1)),
+                ..SignTicketRestrictions::default()
+            },
+        };
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn suite_id_as_str_is_stable() {
+        assert_eq!(
+            ZkSuiteId::Groth16Bls12381V1.as_str(),
+            "groth16-bls12-381-v1"
+        );
+    }
+}

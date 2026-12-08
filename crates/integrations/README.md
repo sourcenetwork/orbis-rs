@@ -8,6 +8,7 @@ operations. These crates belong to the root Orbis Cargo workspace.
 | `core/` | `orbis-integration-core` | Implemented | `SignOperation`, the canonical operation encoding authentication evidence must commit to |
 | `webauthn/` | `orbis-webauthn` | Implemented | WebAuthn assertion verification for passkeys and FIDO2 security keys |
 | `email/` | `orbis-email` | Scaffold only | Request-bound email challenges and DKIM evidence verification |
+| `zk-ticket-core/` | `orbis-zk-ticket-core` | Implemented | Backend-agnostic grant/ticket types and the `ZkGrantVerifier` trait for ZK ticket authorization (see `docs/zk-ticket-authorization.md`); a concrete proof backend (`orbis-zk-groth16`) is separate, not yet built |
 
 ## Integration boundaries
 
@@ -38,8 +39,8 @@ live with the [reference examples](../../bin/example-integrations/README.md).
 From the repository root:
 
 ```sh
-cargo check -p orbis-integration-core -p orbis-webauthn -p orbis-email --all-targets
-cargo fmt -p orbis-integration-core -p orbis-webauthn -p orbis-email -- --check
+cargo check -p orbis-integration-core -p orbis-webauthn -p orbis-email -p orbis-zk-ticket-core --all-targets
+cargo fmt -p orbis-integration-core -p orbis-webauthn -p orbis-email -p orbis-zk-ticket-core -- --check
 ```
 
 Develop the passkey example and WebAuthn library together, then exercise the same
