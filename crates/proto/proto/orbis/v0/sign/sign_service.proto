@@ -54,6 +54,73 @@ message EmailAssertion {
   bytes nonce = 5;
 }
 
+// One claim Sign's ticket-authorized path must find, with this exact value,
+// in the JWT it's asked to sign. See `orbis_zk_ticket_core::ClaimConstraint`.
+message ZkTicketClaimConstraint {
+  string claim = 1;
+  string value = 2;
+}
+
+// Restrictions a ZK ticket grant places on the JWT a ticket-authorized Sign
+// request is allowed to produce. See
+// `orbis_zk_ticket_core::SignTicketRestrictions`.
+message SignTicketRestrictions {
+  optional string allowed_audience = 1;
+  repeated ZkTicketClaimConstraint allowed_claims = 2;
+  optional uint64 max_jwt_lifetime_secs = 3;
+  // An absolute Unix-seconds ceiling on the JWT's own `exp`, independent of
+  // `max_jwt_lifetime_secs` and of `ZkTicketAssertion.redemption_deadline`
+  // below — see docs/zk-ticket-authorization.md's "Ticket redemption expiry
+  // and JWT expiry are separate checks."
+  optional uint64 absolute_jwt_deadline = 4;
+}
+
+// A ZK ticket redemption authorizing a Sign request in place of a JWT/
+// WebAuthn/email — see docs/zk-ticket-authorization.md. Unlike those
+// persistent-identity mechanisms, a ticket authenticates one single-use
+// grant Alice (the target's owner) already issued, not a reusable actor;
+// it carries only the ticket-specific fields
+// `orbis_zk_ticket_core::GrantAuthorizationStatement` needs beyond what's
+// already on this request (`derivation_id`) or what nodes resolve
+// themselves from registered configuration (network/ring context, the
+// owner's `account_scope`) — never trusted from the request, same
+// reasoning as every other field `WebAuthnAssertion` already omits for the
+// same reason. Same shape as `orbis.v0.pre.ZkTicketAssertion` — kept as its
+// own message per service, matching this file's own `TimestampRange`
+// precedent.
+message ZkTicketAssertion {
+  // Stable ticket identifier Alice chose at issuance.
+  bytes ticket_id = 1;
+  // The ticket's own public key `T`; Bob signs the redemption with the
+  // matching private key `t` — see `ticket_signature` below.
+  bytes ticket_pubkey = 2;
+  // Revision of the target's registered `ZkTicketAuth` config this grant
+  // was authorized against.
+  uint64 config_revision = 3;
+  // Unix seconds; redemption is rejected once `now` passes this. Distinct
+  // from any JWT-specific deadline in `restrictions` — see
+  // docs/zk-ticket-authorization.md's "Ticket redemption expiry and JWT
+  // expiry are separate checks."
+  uint64 redemption_deadline = 4;
+  // Per-grant randomness, part of what the proof binds.
+  bytes nonce = 5;
+  // Alice's ZK proof that she knows the secret `K` matching the target's
+  // registered commitment, over the complete canonical grant.
+  bytes proof = 6;
+  // Caller-supplied anti-replay tag the proof binds to the grant and
+  // Alice's secret — only someone who knows `K` can produce it. A
+  // successful verification makes this safe to use as the redemption
+  // digest the node-local `TicketSpendCache` records (see the
+  // implementation plan's 0.6 — not chain state).
+  bytes redemption_tag = 7;
+  // Bob's signature, with `ticket_pubkey`, over the exact redemption
+  // request — not redirectable to another request.
+  bytes ticket_signature = 8;
+  // Restrictions this grant places on the JWT this Sign request is
+  // allowed to produce.
+  SignTicketRestrictions restrictions = 9;
+}
+
 message StartSignRequest {
   // Raw bytes to sign
   bytes message = 1;
@@ -69,6 +136,9 @@ message StartSignRequest {
   // Email-authorized signing: same mutual-exclusivity note as
   // `webauthn_assertion` applies, also with respect to that field.
   optional EmailAssertion email_assertion = 5;
+  // Ticket-authorized signing: same mutual-exclusivity note as
+  // `webauthn_assertion` applies, also with respect to that field.
+  optional ZkTicketAssertion zk_ticket_assertion = 6;
 }
 
 message StartSignResponse {

@@ -172,6 +172,7 @@ impl OrbisClient {
             valid_window: valid_window(valid_window_start, valid_window_end),
             webauthn_assertion: None,
             email_assertion: None,
+            zk_ticket_assertion: None,
         };
         let tonic_request = create_authenticated_request(request, &token)
             .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;
@@ -212,6 +213,7 @@ impl OrbisClient {
             valid_window: valid_window(pending.valid_window_start, pending.valid_window_end),
             webauthn_assertion,
             email_assertion,
+            zk_ticket_assertion: None,
         };
         let response = client
             .start_sign(tonic::Request::new(request))

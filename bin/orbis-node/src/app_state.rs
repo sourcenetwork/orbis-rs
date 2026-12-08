@@ -362,6 +362,13 @@ where
     /// consensus-backed; see [`crate::helpers::ticket_spend_cache`]'s own
     /// doc comment for why.
     pub ticket_spend_cache: Arc<TicketSpendCache>,
+    /// The ZK ticket proof suite this node verifies redemptions against --
+    /// today always `groth16-bls12-381-v1`. Stateless, so one shared
+    /// instance (not per-request) is fine; see
+    /// `orbis_zk_ticket_core::ZkGrantVerifier`'s own doc comment for why
+    /// suite dispatch is explicit and closed rather than keyed off a
+    /// caller-supplied `suite_id`.
+    pub zk_ticket_verifier: Arc<dyn orbis_zk_ticket_core::ZkGrantVerifier>,
     /// Relying-party ID this node expects in a passkey-authorized Sign
     /// request's WebAuthn assertion (see `sign::v0::webauthn_auth`). `None`
     /// rejects every such request on this node — the safe default for a
@@ -424,6 +431,7 @@ where
             jti_guard: Arc::new(JtiReplayGuard::new()),
             defra: Arc::new(DefraNodeConfig::new()),
             ticket_spend_cache: Arc::new(TicketSpendCache::new()),
+            zk_ticket_verifier: Arc::new(orbis_zk_groth16::Groth16Bls12381Verifier::new()),
             webauthn_rp_id,
             webauthn_origin,
             email_authenticator,
@@ -449,6 +457,7 @@ where
             .field("reporting_state", &"<ReportingState>")
             .field("defra", &"<DefraNodeConfig>")
             .field("ticket_spend_cache", &"<TicketSpendCache>")
+            .field("zk_ticket_verifier", &"<dyn ZkGrantVerifier>")
             .field("webauthn_rp_id", &self.webauthn_rp_id)
             .field("webauthn_origin", &self.webauthn_origin)
             .field("email_authenticator", &self.email_authenticator.is_some())

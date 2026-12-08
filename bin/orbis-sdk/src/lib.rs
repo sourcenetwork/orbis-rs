@@ -38,10 +38,13 @@ mod query;
 mod sign;
 mod store_secret;
 
-pub use ::bulletin::r#trait::{BulletinKind, BulletinWriteKind};
+pub use ::bulletin::r#trait::{
+    BulletinKind, BulletinWriteKind, ZkTicketAuthPayload, ZkTicketAuthRecord,
+};
 pub use bulletin::{
     add_bulletin_collaborator, create_bulletin_post, list_bulletin_posts, post_key_derivation,
-    read_bulletin_post, register_bulletin_namespace,
+    read_bulletin_post, read_zk_ticket_auth, register_bulletin_namespace, retire_zk_ticket_auth,
+    set_zk_ticket_auth,
 };
 pub use client::OrbisClient;
 pub use common::blockchain::ChainConfig;

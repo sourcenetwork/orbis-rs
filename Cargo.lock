@@ -7694,6 +7694,8 @@ dependencies = [
  "orbis-reporting 0.0.3",
  "orbis-sdk",
  "orbis-webauthn",
+ "orbis-zk-groth16",
+ "orbis-zk-ticket-core",
  "p256",
  "p2p",
  "pre-share",
@@ -7823,7 +7825,11 @@ dependencies = [
 name = "orbis-zk-ticket-core"
 version = "0.0.1"
 dependencies = [
+ "authn",
+ "ed25519-dalek",
+ "hex",
  "orbis-integration-core",
+ "serde",
  "thiserror 1.0.69",
 ]
 

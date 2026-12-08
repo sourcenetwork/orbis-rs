@@ -9,6 +9,15 @@ readme = "README.md"
 
 [dependencies]
 orbis-integration-core = { workspace = true }
+authn = { path = "../../authn" }
+# Ticket-possession verification (Bob's signature over the exact
+# redemption, proving he holds `t` matching the ticket's own `T`) is
+# suite-independent protocol logic, not an Arkworks/BLS type -- it stays
+# here rather than crossing into `orbis-zk-groth16`. See this crate's own
+# module doc comment on that boundary.
+ed25519-dalek = "3"
+hex = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

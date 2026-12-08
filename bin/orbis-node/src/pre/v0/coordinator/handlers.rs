@@ -161,14 +161,77 @@ where
             .as_secs();
 
         // Independently re-verified here regardless of method — never trust the
-        // leader's word that authentication already passed.
+        // leader's word that authentication already passed. A ticket-authenticated
+        // request (per the plan's Finding 6) independently re-verifies the proof
+        // itself from this node's own bulletin read too, rather than trusting the
+        // leader's claim that it already passed.
         let fields = authn::endpoints::pre::PreFields {
             object_id: ctx.object_id.clone(),
             rdr_pk: ctx.rdr_pk_bytes.clone(),
             derivation: ctx.derivation.clone(),
             salt: ctx.salt.clone(),
         };
-        let token: BearerToken<PreClaims> =
+        let token: BearerToken<PreClaims> = if let Some(ticket) = &ctx.zk_ticket_assertion {
+            let (ticket_document_payload, _ring_payload) = resolve_document_and_ring_payloads(
+                &*self.app_state.bulletin,
+                &ctx.object_id,
+                self.routes.version,
+                ctx.document.clone(),
+            )
+            .await?;
+            let registered_record = self
+                .app_state
+                .bulletin
+                .zk_ticket_auth(ctx.object_id.clone())
+                .await
+                .map_err(|e| {
+                    PreError::Storage(format!(
+                        "failed to read zk_ticket_auth for '{}': {e}",
+                        ctx.object_id
+                    ))
+                })?
+                .ok_or_else(|| {
+                    PreError::Unauthorized(format!(
+                        "no zk_ticket_auth configured for '{}'",
+                        ctx.object_id
+                    ))
+                })?;
+            let registered =
+                crate::helpers::zk_ticket_auth::zk_ticket_auth_from_record(registered_record)
+                    .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+            let network_id = self.app_state.bulletin.chain_id();
+            let verification_ctx = orbis_zk_ticket_core::TicketVerificationContext {
+                network_id: &network_id,
+                ring_id: &ticket_document_payload.ring_id,
+                account_scope: ctx.object_id.as_bytes(),
+                registered: &registered,
+            };
+            let dispatch = crate::helpers::auth::ZkTicketDispatch {
+                evidence: &ticket.evidence,
+                restrictions: ticket.restrictions.clone(),
+                ctx: &verification_ctx,
+                verifier: &*self.app_state.zk_ticket_verifier,
+            };
+            crate::helpers::auth::resolve_request_auth_with_ticket::<
+                authn::endpoints::pre::PreEndpoint,
+            >(
+                &fields,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(dispatch),
+                current_time,
+                MAX_TOKEN_LIFETIME_SECS,
+                MAX_JWT_BYTES,
+                JWT_CLOCK_SKEW_LEEWAY_SECS,
+            )
+            .await
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?
+        } else {
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
                 ctx.token_string.as_deref(),
@@ -184,7 +247,8 @@ where
                 JWT_CLOCK_SKEW_LEEWAY_SECS,
             )
             .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?
+        };
 
         // When the caller supplied the document inline (ctx.document), it's used directly and
         // independently re-verified against object_id here — this node does not trust that the
@@ -271,29 +335,36 @@ where
         .to_bytes()
         .map_err(|e| PreError::AuthZ(format!("Error formatting access request: {}", e)))?;
 
-        if let Err(error) = check_policy_access(
-            &*self.app_state.authz,
-            &document_payload,
-            &ctx.object_id,
-            &actor_id,
-            ctx.valid_window.clone(),
-        )
-        .await
-        {
-            // A relayed request that fails our ACP re-check is attributable to the relaying node,
-            // provided it signed a statement vouching that it forwarded this exact request.
-            if let PreError::Unauthorized(_) = &error {
-                self.report_relay_if_bound(
-                    &request_id,
-                    &ctx,
-                    relay_binding.clone(),
-                    current_time,
-                    document_evidence.clone(),
-                    checked_at_permission.clone(),
-                )
-                .await;
+        // Ticket-authenticated requests never run ACP at all (the plan's Finding 6) —
+        // the verified ZK proof plus the target's registered `ZkTicketAuth` plus the
+        // ticket-possession signature already *is* the complete authorization. The
+        // PET-required check and reader-authorization signature check further down
+        // are unaffected either way.
+        if ctx.zk_ticket_assertion.is_none() {
+            if let Err(error) = check_policy_access(
+                &*self.app_state.authz,
+                &document_payload,
+                &ctx.object_id,
+                &actor_id,
+                ctx.valid_window.clone(),
+            )
+            .await
+            {
+                // A relayed request that fails our ACP re-check is attributable to the relaying node,
+                // provided it signed a statement vouching that it forwarded this exact request.
+                if let PreError::Unauthorized(_) = &error {
+                    self.report_relay_if_bound(
+                        &request_id,
+                        &ctx,
+                        relay_binding.clone(),
+                        current_time,
+                        document_evidence.clone(),
+                        checked_at_permission.clone(),
+                    )
+                    .await;
+                }
+                return Err(error);
             }
-            return Err(error);
         }
 
         // Each responder independently requires either the existing read_all
@@ -391,16 +462,21 @@ where
         // above stays replayable against this guard, but repeatedly replaying it
         // can't spam the unauthorized-relay report either: `report_unauthorized_relay`
         // checks Vera's `accepted_report_session` first and skips a signing round
-        // for an incident already accepted on-chain.
-        self.app_state
-            .jti_guard
-            .check_and_record(
-                &token.jwt_id,
-                token.expiration_time,
-                "pre_reencrypt_request",
-            )
-            .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        // for an incident already accepted on-chain. Skipped for a ticket-authenticated
+        // request: its single-use enforcement is the separate `TicketSpendCache`
+        // mechanism (Phase 2.2), not this JWT-specific one — same reasoning as the ACP
+        // skip above.
+        if ctx.zk_ticket_assertion.is_none() {
+            self.app_state
+                .jti_guard
+                .check_and_record(
+                    &token.jwt_id,
+                    token.expiration_time,
+                    "pre_reencrypt_request",
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        }
 
         // 1. Deserialize the secret
         let secret = deserialize_secret(&document_payload.document)?;

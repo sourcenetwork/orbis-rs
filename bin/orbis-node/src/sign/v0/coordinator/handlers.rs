@@ -256,6 +256,88 @@ where
         // Auth check first — fail fast before burning a nonce.
         let mut staged_sign_bundle: Option<RingShareBundle> = None;
         let authoritative_ring_pk_hex = match &context {
+            SignContext::Policy(ctx) if ctx.zk_ticket_assertion.is_some() => {
+                // Ticket-authenticated: every committee member independently re-verifies
+                // the proof itself from its own bulletin read — never trusting the
+                // coordinator's word that it already passed — and (per the plan's
+                // Finding 6) runs no ACP check and no JTI replay guard at all here;
+                // ticket single-use enforcement is the separate `TicketSpendCache`
+                // (Phase 1.2), not wired in yet.
+                let derivation_id = &ctx.derivation_id;
+                let ticket = ctx
+                    .zk_ticket_assertion
+                    .as_ref()
+                    .expect("guarded by this arm's own `if` above");
+                let current_time = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| SignError::Generic(format!("Failed to get timestamp: {}", e)))?
+                    .as_secs();
+                let fields = authn::endpoints::sign::SignFields {
+                    derivation_id: derivation_id.clone(),
+                    message_sha256: ctx.message_sha256.clone(),
+                };
+                let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
+                    &*self.app_state.bulletin,
+                    derivation_id,
+                    true,
+                    self.routes.version,
+                )
+                .await?;
+                let registered_record = self
+                    .app_state
+                    .bulletin
+                    .zk_ticket_auth(derivation_id.clone())
+                    .await
+                    .map_err(|e| {
+                        SignError::Storage(format!(
+                            "failed to read zk_ticket_auth for '{}': {e}",
+                            derivation_id
+                        ))
+                    })?
+                    .ok_or_else(|| {
+                        SignError::Unauthorized(format!(
+                            "no zk_ticket_auth configured for '{}'",
+                            derivation_id
+                        ))
+                    })?;
+                let registered =
+                    crate::helpers::zk_ticket_auth::zk_ticket_auth_from_record(registered_record)
+                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                let network_id = self.app_state.bulletin.chain_id();
+                let verification_ctx = orbis_zk_ticket_core::TicketVerificationContext {
+                    network_id: &network_id,
+                    ring_id: &key_derivation.ring_id,
+                    account_scope: derivation_id.as_bytes(),
+                    registered: &registered,
+                };
+                let dispatch = crate::helpers::auth::ZkTicketDispatch {
+                    evidence: &ticket.evidence,
+                    restrictions: ticket.restrictions.clone(),
+                    ctx: &verification_ctx,
+                    verifier: &*self.app_state.zk_ticket_verifier,
+                };
+                crate::helpers::auth::resolve_request_auth_with_ticket::<
+                    authn::endpoints::sign::SignEndpoint,
+                >(
+                    &fields,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(dispatch),
+                    current_time,
+                    MAX_TOKEN_LIFETIME_SECS,
+                    MAX_JWT_BYTES,
+                    JWT_CLOCK_SKEW_LEEWAY_SECS,
+                )
+                .await
+                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+
+                Some(ring_payload.ring_pk)
+            }
             SignContext::Policy(ctx) => {
                 let (derivation_id, valid_window) = (&ctx.derivation_id, &ctx.valid_window);
                 let current_time = SystemTime::now()

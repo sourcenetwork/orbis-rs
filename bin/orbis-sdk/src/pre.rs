@@ -405,6 +405,7 @@ impl OrbisClient {
             audit_target_object_id: None,
             webauthn_assertion,
             email_assertion,
+            zk_ticket_assertion: None,
         };
 
         let response = client
@@ -511,6 +512,7 @@ impl OrbisClient {
             audit_target_object_id,
             webauthn_assertion: None,
             email_assertion: None,
+            zk_ticket_assertion: None,
         };
         let tonic_request = create_authenticated_request(request, &token)
             .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;

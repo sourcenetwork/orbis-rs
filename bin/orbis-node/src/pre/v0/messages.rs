@@ -49,6 +49,15 @@ pub struct PreRequestContext {
     /// `webauthn_assertion` apply, also with respect to that field. See
     /// `pre::v0::email_auth`.
     pub email_assertion: Option<orbis_email::EmailEvidence>,
+    /// ZK-ticket-authorized decryption evidence, in place of `token_string`
+    /// — same mutual-exclusivity and re-verification notes as
+    /// `webauthn_assertion` apply. Unlike that field, its presence also
+    /// means ACP was never run for this request at all (see
+    /// `crate::helpers::auth::resolve_request_auth_with_ticket`'s own doc
+    /// comment); `rdr_pk_signature`'s own independent check is unaffected
+    /// — a ticket proves ticket possession, not reader-key possession. See
+    /// `pre::v0::zk_ticket_auth`.
+    pub zk_ticket_assertion: Option<crate::pre::v0::zk_ticket_auth::ZkTicketAssertionEvidence>,
     /// Optional key derivation bytes
     pub derivation: Option<Vec<u8>>,
     /// Optional salt for policy metadata binding

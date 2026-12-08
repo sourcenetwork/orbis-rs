@@ -587,6 +587,7 @@ async fn test_full_grpc_server_enforces_decode_caps() {
             audit_target_object_id: None,
             webauthn_assertion: None,
             email_assertion: None,
+            zk_ticket_assertion: None,
         })
         .await
         .expect_err("oversized pre request should fail during decode");
@@ -602,6 +603,7 @@ async fn test_full_grpc_server_enforces_decode_caps() {
             valid_window: None,
             webauthn_assertion: None,
             email_assertion: None,
+            zk_ticket_assertion: None,
         })
         .await
         .expect_err("sign request at message limit should reach auth");
@@ -618,6 +620,7 @@ async fn test_full_grpc_server_enforces_decode_caps() {
             valid_window: None,
             webauthn_assertion: None,
             email_assertion: None,
+            zk_ticket_assertion: None,
         })
         .await
         .expect_err("oversized sign request should fail during decode");

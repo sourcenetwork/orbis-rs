@@ -52,6 +52,17 @@ impl ZkSuiteId {
             ZkSuiteId::Groth16Bls12381V1 => "groth16-bls12-381-v1",
         }
     }
+
+    /// Parses [`Self::as_str`]'s own encoding back into a suite id.
+    /// `None` for anything else — the explicit, closed set this crate's
+    /// own module doc comment describes, never a fallback or a guess at
+    /// an unrecognized string's intent.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "groth16-bls12-381-v1" => Some(ZkSuiteId::Groth16Bls12381V1),
+            _ => None,
+        }
+    }
 }
 
 /// This crate's own error type for every fallible operation it exposes —
@@ -211,7 +222,7 @@ pub const MAX_TICKET_PUBLIC_KEY_BYTES: usize = 128;
 /// `docs/zk-ticket-authorization.md`'s "Signing and JWTs": "Orbis must
 /// parse and enforce the permitted claims instead of treating a valid
 /// ticket as permission to sign arbitrary bytes."
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClaimConstraint {
     pub claim: String,
     pub value: String,
@@ -222,7 +233,7 @@ pub struct ClaimConstraint {
 /// present in the signed token's structure beyond what the token format
 /// itself needs — restricting, never expanding, what the holder of a valid
 /// ticket may get signed.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SignTicketRestrictions {
     pub allowed_audience: Option<String>,
     pub allowed_claims: Vec<ClaimConstraint>,
@@ -285,7 +296,7 @@ impl SignTicketRestrictions {
 /// selection — see `docs/zk-ticket-authorization.md`'s "PRE restrictions
 /// authorize the specified document and may restrict recipient selection.
 /// Alice can leave the recipient unknown until redemption."
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PreTicketRestrictions {
     /// Pins redemption to one specific reader key. `None` leaves the
     /// recipient unknown until redemption, per this struct's own doc
@@ -497,6 +508,220 @@ pub trait ZkGrantVerifier: Send + Sync {
         proof: &ZkProof,
     ) -> Result<()>;
 }
+
+/// The raw wire-level evidence a ZK ticket redemption carries, independent
+/// of any specific endpoint — e.g. the `ZkTicketAssertion` proto message
+/// (duplicated per service that accepts one; see `docs/zk-ticket-authorization.md`
+/// and this workspace's existing `WebAuthnAssertion`/`EmailAssertion`
+/// per-service-duplication convention). `nonce` and `proof`/`ticket_signature`
+/// are kept as plain `Vec<u8>` here, converted/validated inside
+/// [`verify_ticket_auth`] — same style this workspace's sibling mechanisms
+/// (`orbis_webauthn::WebAuthnEvidence`, `orbis_email::EmailEvidence`) use
+/// for their own wire evidence types.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ZkTicketEvidence {
+    pub ticket_id: Vec<u8>,
+    /// The ticket's own public key `T` (raw Ed25519, 32 bytes).
+    pub ticket_pubkey: Vec<u8>,
+    pub config_revision: u64,
+    /// Unix seconds; redemption is rejected once `now` passes this.
+    pub redemption_deadline: u64,
+    /// Per-grant randomness; must be exactly 16 bytes.
+    pub nonce: Vec<u8>,
+    pub proof: Vec<u8>,
+    /// Caller-supplied anti-replay tag — see [`ZkGrantVerifier::verify`]'s
+    /// own doc comment on this field.
+    pub redemption_tag: Vec<u8>,
+    /// Bob's Ed25519 signature, with `ticket_pubkey`, over
+    /// [`GrantAuthorizationStatement::canonical_bytes`] — proves possession
+    /// of the matching private key `t`, not possession of anything else
+    /// (e.g. PRE's own reader key — see `docs/zk-ticket-authorization.md`'s
+    /// "PRE" section on why both are verified independently).
+    pub ticket_signature: Vec<u8>,
+}
+
+/// Errors from [`verify_ticket_auth`] — this crate's complete ticket
+/// redemption verification path, analogous to
+/// `orbis_webauthn::WebAuthnAuthError`/`orbis_email::EmailAuthError`.
+#[derive(Debug, Error)]
+pub enum ZkTicketAuthError {
+    #[error("ticket redemption deadline has passed")]
+    Expired,
+    #[error("ticket redemption targets configuration revision {actual}, current is {expected}")]
+    RevisionMismatch { expected: u64, actual: u64 },
+    #[error("ticket evidence nonce must be 16 bytes")]
+    InvalidNonceLength,
+    #[error("ticket public key must be 32 bytes")]
+    InvalidTicketPublicKeyLength,
+    #[error("invalid Ed25519 ticket public key")]
+    MalformedTicketPublicKey,
+    #[error("ticket signature must be 64 bytes")]
+    InvalidTicketSignatureLength,
+    #[error("ticket signature verification failed")]
+    TicketSignatureInvalid,
+    #[error("{0}")]
+    Grant(#[from] ZkTicketError),
+}
+
+/// Extends an endpoint's normal (JWT) authentication shape
+/// (`authn::endpoints::EndpointAuth`) with what ZK ticket redemption needs
+/// on top. Unlike `orbis_webauthn::WebAuthnEndpoint`/
+/// `orbis_email::EmailEndpoint`, this trait supplies only the per-endpoint
+/// *shape* — ticket verification itself ([`verify_ticket_auth`]) needs the
+/// target's registered [`ZkTicketAuth`] (an async chain/Bulletin read the
+/// caller already does elsewhere in its own request pipeline) and a
+/// suite-dispatched [`ZkGrantVerifier`], neither of which a purely
+/// synchronous per-endpoint trait method could supply — see the
+/// implementation plan's 0.8 for why this differs in shape (not spirit)
+/// from those two mechanisms' own extension traits. `endpoints/` holds one
+/// file per endpoint with that endpoint's `impl ZkTicketEndpoint`,
+/// mirroring `authn::endpoints`'/`orbis_webauthn::endpoints`'s own layout.
+/// Only Sign and PRE implement this — never `StoreSecretEndpoint`: a
+/// ticket redeems an existing grant, it does not authenticate creating one
+/// (see 0.7's own correction in the implementation plan).
+pub trait ZkTicketEndpoint: authn::endpoints::EndpointAuth {
+    /// This endpoint's operation-specific restrictions type —
+    /// [`SignTicketRestrictions`] for Sign, [`PreTicketRestrictions`] for
+    /// PRE.
+    type Restrictions;
+
+    /// The id of the `KeyDerivation`/`DocumentPayload` this endpoint's
+    /// ticket redemption targets — the id the registered [`ZkTicketAuth`]
+    /// side-record is looked up under.
+    fn target_object_id(fields: &Self::Fields) -> &str;
+
+    /// Builds the typed, endpoint-specific operation this grant must
+    /// authorize, from `fields` and the assertion's own restrictions.
+    fn ticket_operation(
+        fields: &Self::Fields,
+        restrictions: Self::Restrictions,
+    ) -> ZkTicketOperation;
+
+    /// Builds the claims a ticket-authorized request's synthetic token
+    /// carries, from `fields` alone — never checked against anything
+    /// beyond what the proof itself already binds, same reasoning as
+    /// `WebAuthnEndpoint::claims`.
+    fn claims(fields: &Self::Fields) -> Self::Claims;
+}
+
+/// Everything the caller must resolve itself before calling
+/// [`verify_ticket_auth`] — the target's registered configuration (0.5's
+/// side-record) plus network/ring context — never trusted from the
+/// request, per this crate's own module doc comment.
+pub struct TicketVerificationContext<'a> {
+    pub network_id: &'a str,
+    pub ring_id: &'a str,
+    /// The same scope value the target's registered commitment was
+    /// computed over — see [`GrantAuthorizationStatement::account_scope`]'s
+    /// own doc comment.
+    pub account_scope: &'a [u8],
+    pub registered: &'a ZkTicketAuth,
+}
+
+/// Verifies ZK ticket redemption evidence for one endpoint `E` and returns
+/// a `BearerToken` carrying its synthesized claims, alongside the
+/// reconstructed statement (the caller's license to treat `redemption_tag`
+/// as a spend-tracking key — see [`ZkGrantVerifier::verify`]'s own doc
+/// comment) — the complete ZK ticket authentication path for one endpoint,
+/// self-contained in this crate. Mirrors
+/// `orbis_webauthn::verify_endpoint_auth` in role; see
+/// [`ZkTicketEndpoint`]'s own doc comment for why the signature differs.
+///
+/// Per `docs/zk-ticket-authorization.md`'s "PRE admission must explicitly
+/// integrate with ACP" line versus this implementation's actual decision:
+/// **ticket-authenticated requests skip ACP entirely** (user call,
+/// 2026-12-08 — see the implementation plan's Finding 6). This function's
+/// returned token is never fed into `request_actor`/`check_policy_access_at`
+/// by its callers; `issuer_id` is a `zk-ticket:{hex(ticket_id)}` label, not
+/// a DID, exactly because nothing downstream needs it to resolve to one.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_ticket_auth<E: ZkTicketEndpoint>(
+    fields: &E::Fields,
+    restrictions: E::Restrictions,
+    evidence: &ZkTicketEvidence,
+    ctx: &TicketVerificationContext,
+    verifier: &dyn ZkGrantVerifier,
+    current_time: u64,
+) -> std::result::Result<
+    (authn::BearerToken<E::Claims>, GrantAuthorizationStatement),
+    ZkTicketAuthError,
+> {
+    if current_time > evidence.redemption_deadline {
+        return Err(ZkTicketAuthError::Expired);
+    }
+    if evidence.config_revision != ctx.registered.revision {
+        return Err(ZkTicketAuthError::RevisionMismatch {
+            expected: ctx.registered.revision,
+            actual: evidence.config_revision,
+        });
+    }
+    let nonce: [u8; 16] = evidence
+        .nonce
+        .as_slice()
+        .try_into()
+        .map_err(|_| ZkTicketAuthError::InvalidNonceLength)?;
+
+    let operation = E::ticket_operation(fields, restrictions);
+    let statement = GrantAuthorizationStatement {
+        ticket_id: evidence.ticket_id.clone(),
+        ticket_pubkey: evidence.ticket_pubkey.clone(),
+        network_id: ctx.network_id.to_string(),
+        ring_id: ctx.ring_id.to_string(),
+        account_scope: ctx.account_scope.to_vec(),
+        config_revision: evidence.config_revision,
+        operation,
+        redemption_deadline: evidence.redemption_deadline,
+        nonce,
+    };
+    statement.validate()?;
+
+    verify_ticket_signature(&statement, &evidence.ticket_signature)?;
+
+    let proof = ZkProof::new(evidence.proof.clone())?;
+    verifier.verify(
+        &ctx.registered.verifier,
+        &ctx.registered.owner_secret_commitment,
+        &statement,
+        &evidence.redemption_tag,
+        &proof,
+    )?;
+
+    let claims = E::claims(fields);
+    let token = authn::BearerToken {
+        issuer_id: format!("zk-ticket:{}", hex::encode(&evidence.ticket_id)),
+        subject_id: None,
+        issued_time: current_time,
+        expiration_time: evidence.redemption_deadline,
+        not_before: None,
+        jwt_id: hex::encode(nonce),
+        claims,
+    };
+    Ok((token, statement))
+}
+
+/// Checks Bob's possession signature — see [`ZkTicketEvidence::ticket_signature`]'s
+/// own doc comment.
+fn verify_ticket_signature(
+    statement: &GrantAuthorizationStatement,
+    ticket_signature: &[u8],
+) -> std::result::Result<(), ZkTicketAuthError> {
+    let pubkey_bytes: [u8; 32] = statement
+        .ticket_pubkey
+        .as_slice()
+        .try_into()
+        .map_err(|_| ZkTicketAuthError::InvalidTicketPublicKeyLength)?;
+    let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_bytes)
+        .map_err(|_| ZkTicketAuthError::MalformedTicketPublicKey)?;
+    let sig_bytes: [u8; 64] = ticket_signature
+        .try_into()
+        .map_err(|_| ZkTicketAuthError::InvalidTicketSignatureLength)?;
+    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+    verifying_key
+        .verify_strict(&statement.canonical_bytes(), &signature)
+        .map_err(|_| ZkTicketAuthError::TicketSignatureInvalid)
+}
+
+pub mod endpoints;
 
 /// A present-but-empty field must not encode identically to an absent one,
 /// so this writes a presence byte before the length-prefixed bytes rather
@@ -798,5 +1023,288 @@ mod tests {
             ZkSuiteId::Groth16Bls12381V1.as_str(),
             "groth16-bls12-381-v1"
         );
+    }
+
+    #[test]
+    fn suite_id_parse_round_trips_through_as_str_and_rejects_unknown_strings() {
+        assert_eq!(
+            ZkSuiteId::parse(ZkSuiteId::Groth16Bls12381V1.as_str()),
+            Some(ZkSuiteId::Groth16Bls12381V1)
+        );
+        assert_eq!(ZkSuiteId::parse("not-a-real-suite"), None);
+    }
+
+    struct StubVerifier {
+        should_succeed: bool,
+    }
+
+    impl ZkGrantVerifier for StubVerifier {
+        fn suite_id(&self) -> ZkSuiteId {
+            ZkSuiteId::Groth16Bls12381V1
+        }
+
+        fn validate_config(&self, config: &ZkVerifierConfig) -> Result<()> {
+            config.check_size_bounds()
+        }
+
+        fn verify(
+            &self,
+            _config: &ZkVerifierConfig,
+            _owner_secret_commitment: &[u8],
+            _statement: &GrantAuthorizationStatement,
+            _redemption_tag: &[u8],
+            _proof: &ZkProof,
+        ) -> Result<()> {
+            if self.should_succeed {
+                Ok(())
+            } else {
+                Err(ZkTicketError::VerificationFailed(
+                    "stub rejected".to_string(),
+                ))
+            }
+        }
+    }
+
+    fn ticket_signing_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn ticket_sign_fields() -> authn::endpoints::sign::SignFields {
+        authn::endpoints::sign::SignFields {
+            derivation_id: "deriv-1".to_string(),
+            message_sha256: vec![1, 2, 3],
+        }
+    }
+
+    fn registered_ticket_auth() -> ZkTicketAuth {
+        ZkTicketAuth {
+            revision: 1,
+            owner_secret_commitment: vec![9; 32],
+            verifier: ZkVerifierConfig {
+                suite_id: ZkSuiteId::Groth16Bls12381V1,
+                circuit_version: 1,
+                verifying_key: vec![0u8; 128],
+                proving_artifacts_digest: None,
+            },
+        }
+    }
+
+    fn ticket_verification_context(registered: &ZkTicketAuth) -> TicketVerificationContext<'_> {
+        TicketVerificationContext {
+            network_id: "9000",
+            ring_id: "ring-1",
+            account_scope: &[4, 5, 6],
+            registered,
+        }
+    }
+
+    /// Builds a validly-signed [`ZkTicketEvidence`] for [`ticket_sign_fields`]
+    /// under `signing_key`, so each test below only has to vary the one
+    /// thing it means to test.
+    fn build_sign_evidence(
+        signing_key: &ed25519_dalek::SigningKey,
+        config_revision: u64,
+        redemption_deadline: u64,
+    ) -> ZkTicketEvidence {
+        use ed25519_dalek::Signer;
+
+        let fields = ticket_sign_fields();
+        let statement = GrantAuthorizationStatement {
+            ticket_id: vec![1, 2, 3],
+            ticket_pubkey: signing_key.verifying_key().to_bytes().to_vec(),
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            account_scope: vec![4, 5, 6],
+            config_revision,
+            operation: ZkTicketOperation::Sign {
+                derivation_id: fields.derivation_id.clone(),
+                restrictions: SignTicketRestrictions::default(),
+            },
+            redemption_deadline,
+            nonce: [7; 16],
+        };
+        let signature = signing_key.sign(&statement.canonical_bytes());
+        ZkTicketEvidence {
+            ticket_id: statement.ticket_id.clone(),
+            ticket_pubkey: statement.ticket_pubkey.clone(),
+            config_revision,
+            redemption_deadline,
+            nonce: statement.nonce.to_vec(),
+            proof: vec![0u8; 16],
+            redemption_tag: vec![1, 1, 1],
+            ticket_signature: signature.to_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn verify_ticket_auth_succeeds_with_a_valid_signature_and_verifier() {
+        let signing_key = ticket_signing_key();
+        let evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_an_expired_deadline() {
+        let signing_key = ticket_signing_key();
+        let evidence = build_sign_evidence(&signing_key, 1, 1_000_000_000);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_001,
+        );
+        assert!(matches!(result, Err(ZkTicketAuthError::Expired)));
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_a_revision_mismatch() {
+        let signing_key = ticket_signing_key();
+        let evidence = build_sign_evidence(&signing_key, 2, 1_900_000_000);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(
+            result,
+            Err(ZkTicketAuthError::RevisionMismatch {
+                expected: 1,
+                actual: 2
+            })
+        ));
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_an_invalid_nonce_length() {
+        let signing_key = ticket_signing_key();
+        let mut evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        evidence.nonce.truncate(10);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(result, Err(ZkTicketAuthError::InvalidNonceLength)));
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_a_tampered_ticket_signature() {
+        let signing_key = ticket_signing_key();
+        let mut evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        evidence.ticket_signature[0] ^= 0xFF;
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(
+            result,
+            Err(ZkTicketAuthError::TicketSignatureInvalid)
+        ));
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_a_signature_over_a_different_operation() {
+        // Same ticket key pair, but the signature was produced over a
+        // *different* grant (a different derivation_id) -- the possession
+        // check must bind the exact statement, not just the key pair.
+        let signing_key = ticket_signing_key();
+        let mut evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        let mut other_fields = ticket_sign_fields();
+        other_fields.derivation_id = "deriv-2".to_string();
+        let other_statement = GrantAuthorizationStatement {
+            ticket_id: evidence.ticket_id.clone(),
+            ticket_pubkey: evidence.ticket_pubkey.clone(),
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            account_scope: vec![4, 5, 6],
+            config_revision: 1,
+            operation: ZkTicketOperation::Sign {
+                derivation_id: other_fields.derivation_id.clone(),
+                restrictions: SignTicketRestrictions::default(),
+            },
+            redemption_deadline: 1_900_000_000,
+            nonce: [7; 16],
+        };
+        use ed25519_dalek::Signer;
+        evidence.ticket_signature = signing_key
+            .sign(&other_statement.canonical_bytes())
+            .to_bytes()
+            .to_vec();
+
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(
+            result,
+            Err(ZkTicketAuthError::TicketSignatureInvalid)
+        ));
+    }
+
+    #[test]
+    fn verify_ticket_auth_propagates_verifier_rejection() {
+        let signing_key = ticket_signing_key();
+        let evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: false,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(result, Err(ZkTicketAuthError::Grant(_))));
     }
 }

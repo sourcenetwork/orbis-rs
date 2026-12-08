@@ -38,6 +38,14 @@ pub struct PolicyContext {
     /// `webauthn_assertion` apply, also with respect to that field. See
     /// `sign::v0::email_auth`.
     pub email_assertion: Option<orbis_email::EmailEvidence>,
+    /// ZK-ticket-authorized signing evidence, in place of `token_string` —
+    /// same mutual-exclusivity and re-verification notes as
+    /// `webauthn_assertion` apply. Unlike that field, its presence also
+    /// means ACP was never run for this request at all (see
+    /// `crate::helpers::auth::resolve_request_auth_with_ticket`'s own doc
+    /// comment) — every peer re-verifies the proof itself, not a trust
+    /// claim that ACP already passed. See `sign::v0::zk_ticket_auth`.
+    pub zk_ticket_assertion: Option<crate::sign::v0::zk_ticket_auth::ZkTicketAssertionEvidence>,
     /// SHA-256 of the message being signed, computed once at stage 1.
     /// FROST's Round 1 (`handle_nonce_request`) has no message bytes of its
     /// own to hash — the JWT path defers message checking to Round 2, but
