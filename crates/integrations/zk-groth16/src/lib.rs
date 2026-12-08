@@ -1,0 +1,368 @@
+//! Groth16-over-BLS12-381 implementation of [`ZkGrantVerifier`] for ZK
+//! ticket authorization — see `orbis-zk-ticket-core`'s own module doc
+//! comment, and `docs/zk-ticket-authorization.md`, for the mechanism this
+//! is one backend of.
+//!
+//! This crate owns everything specific to one proof suite
+//! (`groth16-bls12-381-v1`): parsing a registered verifying key and a
+//! submitted proof from snarkjs' own JSON encoding (via
+//! `taceo-circom-types`), and reconstructing that suite's exact public
+//! inputs from a [`GrantAuthorizationStatement`] and the caller-supplied
+//! context `ZkGrantVerifier::verify` documents. `orbis-zk-ticket-core`
+//! itself stays free of Arkworks types so that this crate's Arkworks
+//! `0.6.x` dependency tree never has to agree with the rest of this
+//! workspace's Arkworks `0.4.x` tree — see this crate's `Cargo.toml` and
+//! `circuits/zk-ticket-auth/README.md`.
+//!
+//! The circuit this verifies against is `circuits/zk-ticket-auth/grant_binding.circom`
+//! — an explicitly **unreviewed strawman** (see that circuit's own
+//! `README.md`). The exact public-input encoding below (order, field
+//! reduction for each value) is this crate's concrete pinning of that
+//! circuit's currently-illustrative wire format; both are pending real
+//! cryptographic review together, before anything in Phase 1/2 depends on
+//! them.
+
+use ark_bls12_381::{Bls12_381, Fr};
+use ark_ff::PrimeField;
+use ark_groth16::{Groth16, Proof as ArkProof, VerifyingKey as ArkVerifyingKey};
+use ark_snark::SNARK;
+use orbis_integration_core::CanonicalOperation;
+use orbis_zk_ticket_core::{
+    GrantAuthorizationStatement, Result, ZkGrantVerifier, ZkProof, ZkSuiteId, ZkTicketError,
+    ZkVerifierConfig,
+};
+use sha2::{Digest, Sha256};
+use taceo_circom_types::groth16::{Proof as CircomProof, VerificationKey as CircomVerificationKey};
+
+/// The only circuit version this crate currently understands. Bumped
+/// whenever `grant_binding.circom`'s public-input arity or order changes
+/// incompatibly; a [`ZkVerifierConfig`] declaring any other value is
+/// rejected by [`Groth16Bls12381Verifier::validate_config`] rather than
+/// guessed at.
+pub const CIRCUIT_VERSION_V1: u32 = 1;
+
+/// Public-input count `grant_binding.circom` declares (`scope`,
+/// `commitment`, `grantHash`, `authTag`, in that order — see this crate's
+/// own module doc comment on why that order is pinned here).
+const PUBLIC_INPUT_ARITY: usize = 4;
+
+/// Verifies `groth16-bls12-381-v1` ZK ticket proofs. Stateless — safe to
+/// construct once and share (it implements [`Send`] + [`Sync`] via
+/// [`ZkGrantVerifier`]'s own bound).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Groth16Bls12381Verifier;
+
+impl Groth16Bls12381Verifier {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Runs every check [`ZkGrantVerifier::validate_config`] promises, and
+    /// also returns the parsed verifying key so [`Self::verify`] doesn't
+    /// have to parse it a second time.
+    fn checked_verifying_key(config: &ZkVerifierConfig) -> Result<ArkVerifyingKey<Bls12_381>> {
+        config.check_size_bounds()?;
+        if config.suite_id != ZkSuiteId::Groth16Bls12381V1 {
+            return Err(ZkTicketError::UnsupportedSuite(
+                config.suite_id.as_str().to_string(),
+            ));
+        }
+        if config.circuit_version != CIRCUIT_VERSION_V1 {
+            return Err(ZkTicketError::InvalidConfig(format!(
+                "unsupported circuit_version {} for suite {} (this verifier only understands {CIRCUIT_VERSION_V1})",
+                config.circuit_version,
+                config.suite_id.as_str()
+            )));
+        }
+        let circom_vk: CircomVerificationKey<Bls12_381> =
+            serde_json::from_slice(&config.verifying_key).map_err(|e| {
+                ZkTicketError::InvalidConfig(format!(
+                    "verifying key is not valid snarkjs verification_key.json: {e}"
+                ))
+            })?;
+        let vk: ArkVerifyingKey<Bls12_381> = circom_vk.into();
+        // One coefficient per public input, plus one for the constant term.
+        if vk.gamma_abc_g1.len() != PUBLIC_INPUT_ARITY + 1 {
+            return Err(ZkTicketError::InvalidConfig(format!(
+                "verifying key has {} public-input coefficients, expected {} for circuit_version {CIRCUIT_VERSION_V1}",
+                vk.gamma_abc_g1.len(),
+                PUBLIC_INPUT_ARITY + 1
+            )));
+        }
+        Ok(vk)
+    }
+
+    /// Reduces arbitrary bytes to a field element the same way for every
+    /// public input this crate reconstructs (`scope`, `commitment`, and
+    /// `authTag` via `redemption_tag`) — see this crate's own module doc
+    /// comment: the exact reduction is part of the currently-provisional
+    /// wire format.
+    fn scalar_from_bytes(bytes: &[u8]) -> Fr {
+        Fr::from_be_bytes_mod_order(bytes)
+    }
+
+    /// `grantHash`'s field-element value is never passed in by a caller —
+    /// unlike `scope`/`commitment`/`redemption_tag`, it's wholly derived
+    /// from `statement` itself, exactly like every other Orbis mechanism's
+    /// signed-operation hash.
+    fn grant_hash_scalar(statement: &GrantAuthorizationStatement) -> Fr {
+        let digest = Sha256::digest(statement.canonical_bytes());
+        Self::scalar_from_bytes(&digest)
+    }
+
+    /// Public inputs in exactly the order `grant_binding.circom` declares
+    /// them (`public [scope, commitment, grantHash, authTag]`) — changing
+    /// this order without also changing the circuit silently breaks every
+    /// proof.
+    fn public_inputs(
+        owner_secret_commitment: &[u8],
+        statement: &GrantAuthorizationStatement,
+        redemption_tag: &[u8],
+    ) -> [Fr; PUBLIC_INPUT_ARITY] {
+        [
+            Self::scalar_from_bytes(&statement.account_scope),
+            Self::scalar_from_bytes(owner_secret_commitment),
+            Self::grant_hash_scalar(statement),
+            Self::scalar_from_bytes(redemption_tag),
+        ]
+    }
+}
+
+impl ZkGrantVerifier for Groth16Bls12381Verifier {
+    fn suite_id(&self) -> ZkSuiteId {
+        ZkSuiteId::Groth16Bls12381V1
+    }
+
+    fn validate_config(&self, config: &ZkVerifierConfig) -> Result<()> {
+        Self::checked_verifying_key(config)?;
+        Ok(())
+    }
+
+    fn verify(
+        &self,
+        config: &ZkVerifierConfig,
+        owner_secret_commitment: &[u8],
+        statement: &GrantAuthorizationStatement,
+        redemption_tag: &[u8],
+        proof: &ZkProof,
+    ) -> Result<()> {
+        let vk = Self::checked_verifying_key(config)?;
+
+        let circom_proof: CircomProof<Bls12_381> = serde_json::from_slice(proof.as_bytes())
+            .map_err(|e| {
+                ZkTicketError::VerificationFailed(format!(
+                    "proof is not valid snarkjs proof.json: {e}"
+                ))
+            })?;
+        let ark_proof: ArkProof<Bls12_381> = circom_proof.into();
+
+        let inputs = Self::public_inputs(owner_secret_commitment, statement, redemption_tag);
+
+        let pvk = Groth16::<Bls12_381>::process_vk(&vk).map_err(|e| {
+            ZkTicketError::VerificationFailed(format!("failed to process verifying key: {e}"))
+        })?;
+        let ok = Groth16::<Bls12_381>::verify_proof(&pvk, &ark_proof, &inputs).map_err(|e| {
+            ZkTicketError::VerificationFailed(format!("pairing check errored: {e}"))
+        })?;
+        if !ok {
+            return Err(ZkTicketError::VerificationFailed(
+                "proof did not satisfy the verifying key for the reconstructed public inputs"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbis_zk_ticket_core::{ClaimConstraint, SignTicketRestrictions, ZkTicketOperation};
+    use std::path::Path;
+
+    const FIXTURES: &str = "../../../circuits/zk-ticket-auth/fixtures";
+
+    fn read_fixture(name: &str) -> Vec<u8> {
+        std::fs::read(Path::new(FIXTURES).join(name))
+            .unwrap_or_else(|e| panic!("reading fixture {name}: {e}"))
+    }
+
+    fn sample_config() -> ZkVerifierConfig {
+        ZkVerifierConfig {
+            suite_id: ZkSuiteId::Groth16Bls12381V1,
+            circuit_version: CIRCUIT_VERSION_V1,
+            verifying_key: read_fixture("example_verification_key.json"),
+            proving_artifacts_digest: None,
+        }
+    }
+
+    /// Exactly the statement used to produce
+    /// `fixtures/grant_example_{proof,public}.json` -- see
+    /// `circuits/zk-ticket-auth/README.md` and this crate's own module doc
+    /// comment. Changing any field here without regenerating those fixtures
+    /// will make `verifies_a_real_statement_grounded_proof` fail, which is
+    /// the point: it's exercising the real canonical-encoding ->
+    /// SHA-256 -> field-reduction path, not a mocked one.
+    fn grounded_statement() -> GrantAuthorizationStatement {
+        GrantAuthorizationStatement {
+            ticket_id: vec![0xAA, 0xBB, 0xCC],
+            ticket_pubkey: vec![0x11; 32],
+            network_id: "9000".to_string(),
+            ring_id: "ring-zk-groth16-fixture".to_string(),
+            account_scope: 111_222_333_444_555u64.to_be_bytes().to_vec(),
+            config_revision: 1,
+            operation: ZkTicketOperation::Sign {
+                derivation_id: "deriv-zk-groth16-fixture".to_string(),
+                restrictions: SignTicketRestrictions {
+                    allowed_audience: Some("defra.example".to_string()),
+                    allowed_claims: vec![ClaimConstraint {
+                        claim: "sub".to_string(),
+                        value: "agent-1".to_string(),
+                    }],
+                    max_jwt_lifetime_secs: Some(3600),
+                    absolute_jwt_deadline: None,
+                },
+            },
+            redemption_deadline: 1_900_000_000,
+            nonce: [0x42; 16],
+        }
+    }
+
+    fn hex_decode(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    // owner_secret_commitment / redemption_tag bytes below are the big-endian
+    // encoding of the exact Fr values snarkjs computed as `commitment` /
+    // `authTag` for `grounded_statement()` -- see
+    // `circuits/zk-ticket-auth/README.md`'s regeneration steps for how to
+    // reproduce these.
+    fn grounded_owner_secret_commitment() -> Vec<u8> {
+        hex_decode("7235632be31b4750393b9a4c88e8fda6ff430e761e2022567f809359ffe77ebe")
+    }
+
+    fn grounded_redemption_tag() -> Vec<u8> {
+        hex_decode("51ba247b04879995cfb18a4250ec31be1f5c08bcd443f53c69ee21f0888c32a3")
+    }
+
+    fn grounded_proof() -> ZkProof {
+        ZkProof::new(read_fixture("grant_example_proof.json")).unwrap()
+    }
+
+    #[test]
+    fn suite_id_matches() {
+        assert_eq!(
+            Groth16Bls12381Verifier::new().suite_id(),
+            ZkSuiteId::Groth16Bls12381V1
+        );
+    }
+
+    #[test]
+    fn validate_config_accepts_the_real_verifying_key() {
+        assert!(Groth16Bls12381Verifier::new()
+            .validate_config(&sample_config())
+            .is_ok());
+    }
+
+    #[test]
+    fn validate_config_rejects_wrong_circuit_version() {
+        let config = ZkVerifierConfig {
+            circuit_version: CIRCUIT_VERSION_V1 + 1,
+            ..sample_config()
+        };
+        assert!(Groth16Bls12381Verifier::new()
+            .validate_config(&config)
+            .is_err());
+    }
+
+    #[test]
+    fn validate_config_rejects_garbage_verifying_key_bytes() {
+        let config = ZkVerifierConfig {
+            verifying_key: vec![0u8; 128],
+            ..sample_config()
+        };
+        assert!(Groth16Bls12381Verifier::new()
+            .validate_config(&config)
+            .is_err());
+    }
+
+    /// The end-to-end path this crate exists for: a real
+    /// `GrantAuthorizationStatement`'s canonical bytes, hashed and reduced
+    /// exactly as `Groth16Bls12381Verifier` does internally, fed through
+    /// the real strawman circuit (circom -> snarkjs, outside this repo's
+    /// normal build), verified here via `ark-groth16`. If the Rust-side
+    /// reconstruction (field reduction, public-input order) drifts from
+    /// what the circuit actually expects, this is the test that catches it
+    /// -- unlike a test built from arbitrary mocked bytes.
+    #[test]
+    fn verifies_a_real_statement_grounded_proof() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let config = sample_config();
+        let statement = grounded_statement();
+        statement.validate().expect("fixture statement is valid");
+
+        verifier
+            .verify(
+                &config,
+                &grounded_owner_secret_commitment(),
+                &statement,
+                &grounded_redemption_tag(),
+                &grounded_proof(),
+            )
+            .expect("the real proof should verify against the real statement");
+    }
+
+    #[test]
+    fn rejects_wrong_owner_secret_commitment() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let mut wrong_commitment = grounded_owner_secret_commitment();
+        wrong_commitment[0] ^= 0xFF;
+
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &wrong_commitment,
+                &grounded_statement(),
+                &grounded_redemption_tag(),
+                &grounded_proof(),
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_redemption_tag() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let mut wrong_tag = grounded_redemption_tag();
+        wrong_tag[0] ^= 0xFF;
+
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &grounded_owner_secret_commitment(),
+                &grounded_statement(),
+                &wrong_tag,
+                &grounded_proof(),
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_a_statement_that_was_not_the_one_proved() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let mut different_statement = grounded_statement();
+        different_statement.ticket_id = vec![0xDE, 0xAD, 0xBE, 0xEF];
+
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &grounded_owner_secret_commitment(),
+                &different_statement,
+                &grounded_redemption_tag(),
+                &grounded_proof(),
+            )
+            .is_err());
+    }
+}

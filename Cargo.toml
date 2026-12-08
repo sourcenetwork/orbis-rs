@@ -21,6 +21,7 @@ members = [
     "crates/integrations/webauthn",
     "crates/integrations/email",
     "crates/integrations/zk-ticket-core",
+    "crates/integrations/zk-groth16",
     "bin/example-integrations/passkey-sign",
     "bin/example-integrations/yubikey-sign",
     "bin/example-integrations/email-decrypt",
@@ -51,6 +52,7 @@ orbis-integration-core = { path = "crates/integrations/core" }
 orbis-webauthn = { path = "crates/integrations/webauthn" }
 orbis-email = { path = "crates/integrations/email" }
 orbis-zk-ticket-core = { path = "crates/integrations/zk-ticket-core" }
+orbis-zk-groth16 = { path = "crates/integrations/zk-groth16" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }

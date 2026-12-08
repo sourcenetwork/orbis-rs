@@ -19,13 +19,15 @@
 //! without touching anything that builds a grant, resolves registered
 //! configuration, or spends a ticket.
 //!
-//! As with every other Orbis authentication mechanism, nodes resolve
-//! expected public inputs ([`GrantAuthorizationStatement`]'s own fields)
-//! from the live redemption request and the target's registered
-//! [`ZkVerifierConfig`] themselves — never from anything a caller supplies
-//! inside the proof or request. A verification result produced in one
-//! process is not proof for another: every participating Orbis node must
-//! independently verify the original proof itself.
+//! As with every other Orbis authentication mechanism, nodes resolve the
+//! bulk of what the proof must commit to ([`GrantAuthorizationStatement`]'s
+//! own fields, and the target's registered `owner_secret_commitment`) themselves
+//! — never from anything a caller supplies inside the proof or request. One
+//! value is a deliberate exception: see [`ZkGrantVerifier::verify`]'s own
+//! doc comment on `redemption_tag`, which only the caller can supply. A
+//! verification result produced in one process is not proof for another:
+//! every participating Orbis node must independently verify the original
+//! proof itself.
 
 use orbis_integration_core::CanonicalOperation;
 use thiserror::Error;
@@ -188,7 +190,7 @@ pub struct ZkTicketAuth {
     pub revision: u64,
     /// `C = H(protocol_domain, account_scope, K)` — computed and installed
     /// by the owner; this crate never sees `K` itself.
-    pub secret_commitment: Vec<u8>,
+    pub owner_secret_commitment: Vec<u8>,
     pub verifier: ZkVerifierConfig,
 }
 
@@ -374,7 +376,7 @@ pub struct GrantAuthorizationStatement {
     pub network_id: String,
     pub ring_id: String,
     /// The same scope value the target's registered commitment
-    /// (`ZkTicketAuth::secret_commitment`) was computed over. A node
+    /// (`ZkTicketAuth::owner_secret_commitment`) was computed over. A node
     /// reconstructs this from the live target being redeemed against,
     /// never from the request — see this crate's own module doc comment.
     pub account_scope: Vec<u8>,
@@ -463,14 +465,35 @@ pub trait ZkGrantVerifier: Send + Sync {
     /// only forge things about objects that owner already controls.
     fn validate_config(&self, config: &ZkVerifierConfig) -> Result<()>;
 
-    /// Verifies `proof` against `statement`, under `config`. Implementors
-    /// reconstruct every public input from `statement` and `config`
-    /// themselves — never from anything inside `proof` — per this crate's
-    /// own module doc comment.
+    /// Verifies `proof` against `statement`, under `config`, the target's
+    /// registered `owner_secret_commitment` (`ZkTicketAuth`'s own field of that
+    /// name — the `C` the owner committed to at setup time), and
+    /// `redemption_tag`.
+    ///
+    /// `owner_secret_commitment` is passed separately from `config` rather than
+    /// folded into it because a [`ZkVerifierConfig`] describes the proof
+    /// system/circuit, which an owner can reuse unchanged across objects
+    /// with different commitments; both still change together under
+    /// `ZkTicketAuth`'s own `revision`.
+    ///
+    /// `redemption_tag` is **not** reconstructed by the implementor the way
+    /// every other public input is — it's supplied by the caller (echoed
+    /// from the redemption request, alongside `proof`), because by
+    /// construction it's a value only someone who knows the owner's secret
+    /// can produce (a backend's circuit binds it to that secret and to
+    /// `statement`, e.g. by hashing them together), so the verifier cannot
+    /// derive it independently; that's what makes it safe to use as-is.
+    /// A successful `verify()` is the caller's license to treat
+    /// `redemption_tag` as that proof's own anti-replay key — e.g. as the
+    /// `redemption_digest` a `Bulletin::reserve_ticket_spend` call records,
+    /// so a second redemption presenting the same tag for the same ticket
+    /// is rejected even though it would otherwise re-verify.
     fn verify(
         &self,
         config: &ZkVerifierConfig,
+        owner_secret_commitment: &[u8],
         statement: &GrantAuthorizationStatement,
+        redemption_tag: &[u8],
         proof: &ZkProof,
     ) -> Result<()>;
 }
