@@ -224,6 +224,25 @@ impl RingShareBundle {
         Self::from_bytes(&bytes)
     }
 
+    /// Same as [`Self::load_by_pet_ring_key`], except a genuinely absent
+    /// bundle is `Ok(None)` rather than an `Err` — for a caller (the main
+    /// key's own Fresh completion, checking whether the ring's independent
+    /// FreshPet ceremony has *already* finished locally) for which "not
+    /// there yet" is an expected, non-error outcome, not a failure to
+    /// surface. A storage/decode failure is still a genuine `Err`.
+    pub fn try_load_by_pet_ring_key(
+        storage: &impl LocalStorage,
+        ring_id: &str,
+    ) -> Result<Option<Self>, String> {
+        let Some(bytes) = storage
+            .get_encrypted(LocalStorageKeys::PetRingKey(ring_id.to_string()))
+            .map_err(|e| format!("Failed to read PET RingShareBundle: {}", e))?
+        else {
+            return Ok(None);
+        };
+        Self::from_bytes(&bytes).map(Some)
+    }
+
     /// Save a ring's independent PET checking-key bundle, keyed by `ring_id`
     /// — a distinct namespace from [`Self::save_by_ring_key`]'s main-key
     /// storage (see [`LocalStorageKeys::PetRingKey`]'s doc comment).
@@ -304,6 +323,7 @@ mod tests {
                 last_pss: 42,
             },
             bulletin_post_id: "post-1".to_string(),
+            old_peer_node_keys: vec!["old-a".to_string(), "old-c".to_string()],
             expected_new_committee: vec!["old-a".to_string(), "new-b".to_string()],
             expected_new_threshold: 1,
         };
@@ -315,6 +335,10 @@ mod tests {
         assert_eq!(decoded.bundle.public_polynomial, "poly");
         assert_eq!(decoded.bundle.last_pss, 42);
         assert_eq!(decoded.bulletin_post_id, "post-1");
+        assert_eq!(
+            decoded.old_peer_node_keys,
+            vec!["old-a".to_string(), "old-c".to_string()]
+        );
         assert_eq!(
             decoded.expected_new_committee,
             vec!["old-a".to_string(), "new-b".to_string()]
@@ -410,7 +434,11 @@ mod tests {
     }
 }
 
-const PENDING_RESHARE_BUNDLE_VERSION: u8 = 0x01;
+// Bumped to 0x02 to add `old_peer_node_keys`; no backward-compat shim for
+// 0x01 — this is a pre-launch system and a stale pending bundle from before
+// the bump is safe to drop (treated as "nothing staged", the normal
+// not-yet-staged state) rather than worth preserving.
+const PENDING_RESHARE_BUNDLE_VERSION: u8 = 0x02;
 
 /// Restart-insurance copy of a reshare's staged (not-yet-promoted) `RingShareBundle`,
 /// stored encrypted under `LocalStorageKeys::PendingReshareBundle`. See that key's doc
@@ -431,6 +459,12 @@ const PENDING_RESHARE_BUNDLE_VERSION: u8 = 0x01;
 pub struct PendingReshareBundle {
     pub bundle: RingShareBundle,
     pub bulletin_post_id: String,
+    /// The old (current, pre-reshare) committee this bundle's share was
+    /// generated against — needed, alongside `expected_new_committee`/
+    /// `expected_new_threshold`, to tell apart two transitions that happen to
+    /// target the same new committee/threshold via a different lineage; see
+    /// `pending_reshare_bundle_matches_round`.
+    pub old_peer_node_keys: Vec<String>,
     pub expected_new_committee: Vec<String>,
     pub expected_new_threshold: u32,
 }
@@ -442,6 +476,7 @@ impl fmt::Debug for PendingReshareBundle {
         f.debug_struct("PendingReshareBundle")
             .field("bundle", &self.bundle)
             .field("bulletin_post_id", &self.bulletin_post_id)
+            .field("old_peer_node_keys", &self.old_peer_node_keys)
             .field("expected_new_committee", &self.expected_new_committee)
             .field("expected_new_threshold", &self.expected_new_threshold)
             .finish()
@@ -453,11 +488,21 @@ impl PendingReshareBundle {
         let bundle_bytes = self.bundle.to_bytes();
         let post_id_bytes = self.bulletin_post_id.as_bytes();
         // Not secret (ring committee membership, mirrors what's already public on
-        // the bulletin) — JSON is fine for this sub-field.
+        // the bulletin) — JSON is fine for these sub-fields.
+        let old_committee_json = serde_json::to_vec(&self.old_peer_node_keys)
+            .expect("Vec<String> serialization cannot fail");
         let committee_json = serde_json::to_vec(&self.expected_new_committee)
             .expect("Vec<String> serialization cannot fail");
-        let capacity =
-            1 + 4 + bundle_bytes.len() + 4 + post_id_bytes.len() + 4 + committee_json.len() + 4;
+        let capacity = 1
+            + 4
+            + bundle_bytes.len()
+            + 4
+            + post_id_bytes.len()
+            + 4
+            + committee_json.len()
+            + 4
+            + 4
+            + old_committee_json.len();
         let mut buf = Zeroizing::new(Vec::with_capacity(capacity));
 
         buf.push(PENDING_RESHARE_BUNDLE_VERSION);
@@ -468,6 +513,8 @@ impl PendingReshareBundle {
         buf.extend_from_slice(&(committee_json.len() as u32).to_le_bytes());
         buf.extend_from_slice(&committee_json);
         buf.extend_from_slice(&self.expected_new_threshold.to_le_bytes());
+        buf.extend_from_slice(&(old_committee_json.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&old_committee_json);
 
         buf
     }
@@ -541,10 +588,24 @@ impl PendingReshareBundle {
             .try_into()
             .map_err(|_| "PendingReshareBundle: invalid u32 encoding".to_string())?;
         let expected_new_threshold = u32::from_le_bytes(threshold_bytes);
+        cursor += 4;
+
+        let old_committee_len = read_u32(bytes, &mut cursor)? as usize;
+        if bytes.len() < cursor + old_committee_len {
+            return Err("PendingReshareBundle: buffer too short (old_peer_node_keys)".to_string());
+        }
+        let old_peer_node_keys: Vec<String> =
+            serde_json::from_slice(&bytes[cursor..cursor + old_committee_len]).map_err(|e| {
+                format!(
+                    "PendingReshareBundle: invalid old_peer_node_keys json: {}",
+                    e
+                )
+            })?;
 
         Ok(Self {
             bundle,
             bulletin_post_id,
+            old_peer_node_keys,
             expected_new_committee,
             expected_new_threshold,
         })

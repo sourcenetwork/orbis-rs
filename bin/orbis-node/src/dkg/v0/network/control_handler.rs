@@ -1,5 +1,10 @@
 use super::*;
 
+/// `dkg_error_category`'s string for `DkgError::AlreadyCompleted`. Shared
+/// with `control_client.rs`'s response decoding, which matches on this exact
+/// value to recover the variant across the wire — see `DkgControlMessage::Error::category`.
+pub(super) const ALREADY_COMPLETED_CATEGORY: &str = "already_completed";
+
 /// Stable, non-revealing category for a [`DkgError`] sent back to a peer over
 /// the control plane. The full error (which frequently interpolates ceremony
 /// IDs, attempt IDs, peer prefixes, thresholds, or other internal state) is
@@ -13,6 +18,7 @@ pub(super) fn dkg_error_category(error: &DkgError) -> &'static str {
         DkgError::SessionNotFound(_) => "session_not_found",
         DkgError::StaleAttempt { .. } => "stale_attempt",
         DkgError::SessionAlreadyExists => "session_already_exists",
+        DkgError::AlreadyCompleted(_) => ALREADY_COMPLETED_CATEGORY,
         DkgError::MaxSessionsReached => "max_sessions_reached",
         DkgError::MaxLocalRingsReached { .. } => "max_local_rings_reached",
         DkgError::InvalidInput(_) | DkgError::InvalidParticipantCount(_) => "invalid_input",
@@ -43,6 +49,7 @@ pub(super) fn wire_error(peer: &PeerId, error: &DkgError) -> DkgControlMessage {
         ceremony_id: None,
         attempt_id: None,
         message: dkg_error_category(error).to_string(),
+        category: dkg_error_category(error).to_string(),
     }
 }
 
@@ -60,6 +67,7 @@ pub(super) fn is_client_forwarded_start_request(request: &DkgControlMessage) -> 
         DkgControlMessage::StartFresh { .. }
             | DkgControlMessage::StartFreshPet { .. }
             | DkgControlMessage::StartReshare { .. }
+            | DkgControlMessage::StartResharePet { .. }
             | DkgControlMessage::StartRefresh { .. }
             | DkgControlMessage::StartRefreshPet { .. }
             | DkgControlMessage::GetSessionStatus { .. }
@@ -83,6 +91,7 @@ pub(super) fn wire_error_for_request(
         ceremony_id: None,
         attempt_id: None,
         message: error.to_string(),
+        category: dkg_error_category(error).to_string(),
     }
 }
 
@@ -100,6 +109,7 @@ pub(super) fn wire_decode_error(peer: &PeerId, error: String) -> DkgControlMessa
         ceremony_id: None,
         attempt_id: None,
         message: "malformed_request".to_string(),
+        category: "malformed_request".to_string(),
     }
 }
 
@@ -179,6 +189,9 @@ where
             ring_id,
             expected_ring_pk,
         } => on_start_reshare(state, routes, sender, ring_id, expected_ring_pk).await,
+        DkgControlMessage::StartResharePet { ring_id } => {
+            on_start_reshare_pet(state, routes, sender, ring_id).await
+        }
         DkgControlMessage::StartRefresh {
             ring_id,
             expected_ring_pk,
@@ -534,6 +547,33 @@ where
         }
     };
     Ok(DkgControlMessage::ReshareStartAccepted {
+        ceremony_id,
+        attempt_id,
+    })
+}
+
+async fn on_start_reshare_pet<D>(
+    state: Arc<AppState<D>>,
+    routes: &'static network::ProtocolRoutes,
+    sender: &PeerId,
+    ring_id: String,
+) -> Result<DkgControlMessage>
+where
+    D: CoordinatorDkg,
+    SignImpl: CoordinatorReportSigner<D>,
+{
+    validate_reshare_pet_start_sender(&state, routes, &ring_id, sender).await?;
+    let outcome = coordinate_reshare_pet(state, routes, ring_id).await?;
+    let (ceremony_id, attempt_id) = match outcome {
+        ReshareStartOutcome::Started(ceremony_id, attempt_id)
+        | ReshareStartOutcome::AlreadyActive(ceremony_id, attempt_id) => (ceremony_id, attempt_id),
+        ReshareStartOutcome::Forwarded(_, _) => {
+            return Err(DkgError::InvalidState(
+                "canonical next-committee leader forwarded a reshare PET start".into(),
+            ));
+        }
+    };
+    Ok(DkgControlMessage::ResharePetStartAccepted {
         ceremony_id,
         attempt_id,
     })

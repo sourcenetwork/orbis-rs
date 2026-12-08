@@ -53,7 +53,8 @@ use crate::constants::{PSS_GRACE_PERIOD_SECS, PSS_RING_CONCURRENCY_LIMIT};
 use crate::dkg::v0::error::DkgError;
 use crate::dkg::v0::helpers::{peer_node_keys_match, ring_payload_matches_ring_key};
 use crate::dkg::v0::network::{
-    start_refresh, start_refresh_pet, start_reshare, RefreshStartOutcome, ReshareStartOutcome,
+    start_refresh, start_refresh_pet, start_reshare, start_reshare_pet, RefreshStartOutcome,
+    ReshareStartOutcome,
 };
 use crate::helpers::auth::current_unix_time;
 use crate::helpers::protocol_version::{installed_versions_label, resolve_ring_protocol_decision};
@@ -215,6 +216,77 @@ fn report_pss_ring_outcome(
     }
 }
 
+/// Log the outcome of starting (or forwarding) the main reshare ceremony.
+fn log_reshare_start_outcome(ring_id: &str, outcome: ReshareStartOutcome) {
+    match outcome {
+        ReshareStartOutcome::Started(ceremony_id, attempt_id) => {
+            tracing::info!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                ring_id = %ring_id,
+                "PSS: reshare session initiated by canonical leader"
+            );
+        }
+        ReshareStartOutcome::AlreadyActive(ceremony_id, attempt_id) => {
+            tracing::debug!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                "PSS: canonical reshare attempt remains active"
+            );
+        }
+        ReshareStartOutcome::Forwarded(ceremony_id, attempt_id) => {
+            tracing::info!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                ring_id = %ring_id,
+                "PSS: reshare start accepted by canonical next-committee leader"
+            );
+        }
+    }
+}
+
+/// Log the outcome of the ring's independent PET checking-key reshare,
+/// started concurrently with the main reshare above. Never propagated as an
+/// error: `bulletin_update.rs`'s atomicity gate independently triggers and
+/// waits for this same ceremony before the main reshare's new-committee
+/// leader posts its bulletin update, so a failure here only loses the head
+/// start this early trigger exists to provide, not correctness.
+fn log_reshare_pet_start_result(ring_id: &str, result: Result<ReshareStartOutcome, DkgError>) {
+    match result {
+        Ok(ReshareStartOutcome::Started(ceremony_id, attempt_id)) => {
+            tracing::info!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                ring_id = %ring_id,
+                "PSS: reshare PET session initiated by canonical leader"
+            );
+        }
+        Ok(ReshareStartOutcome::AlreadyActive(ceremony_id, attempt_id)) => {
+            tracing::debug!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                "PSS: canonical reshare PET attempt remains active"
+            );
+        }
+        Ok(ReshareStartOutcome::Forwarded(ceremony_id, attempt_id)) => {
+            tracing::info!(
+                session_id = ceremony_id.0,
+                attempt_id = %hex::encode(attempt_id.0),
+                ring_id = %ring_id,
+                "PSS: reshare PET start accepted by canonical next-committee leader"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                ring_id = %ring_id,
+                %error,
+                "PSS: early reshare PET start failed; the main reshare's own \
+                 atomicity gate will retry it once it reaches that point"
+            );
+        }
+    }
+}
+
 /// Check one ring and dispatch to `trigger_reshare` or `trigger_refresh` as appropriate.
 async fn pss_ring<D>(app_state: &Arc<AppState<D>>, entry: &RingIndexEntry) -> Result<(), DkgError>
 where
@@ -298,41 +370,46 @@ where
     match protocol_routes.version {
         0 => {
             if is_reshare {
-                return match start_reshare(
-                    app_state.clone(),
-                    protocol_routes,
-                    entry.bulletin_post_id.clone(),
-                    entry.ring_pk_str.clone(),
-                )
-                .await?
-                {
-                    ReshareStartOutcome::Started(ceremony_id, attempt_id) => {
-                        tracing::info!(
-                            session_id = ceremony_id.0,
-                            attempt_id = %hex::encode(attempt_id.0),
-                            ring_id = %entry.bulletin_post_id,
-                            "PSS: reshare session initiated by canonical leader"
-                        );
-                        Ok(())
-                    }
-                    ReshareStartOutcome::AlreadyActive(ceremony_id, attempt_id) => {
-                        tracing::debug!(
-                            session_id = ceremony_id.0,
-                            attempt_id = %hex::encode(attempt_id.0),
-                            "PSS: canonical reshare attempt remains active"
-                        );
-                        Ok(())
-                    }
-                    ReshareStartOutcome::Forwarded(ceremony_id, attempt_id) => {
-                        tracing::info!(
-                            session_id = ceremony_id.0,
-                            attempt_id = %hex::encode(attempt_id.0),
-                            ring_id = %entry.bulletin_post_id,
-                            "PSS: reshare start accepted by canonical next-committee leader"
-                        );
-                        Ok(())
-                    }
-                };
+                // A `requires_pet` ring's independent PET checking key
+                // reshares on the exact same old/new committees (see
+                // `start_reshare_pet`'s doc comment). Starting both here,
+                // concurrently, rather than only after the main reshare
+                // reaches its own bulletin-update step, is what lets them
+                // run in parallel instead of doubling reshare latency —
+                // mirrors `SessionKind::FreshPet`'s own design.
+                // `bulletin_update.rs`'s atomicity gate still independently
+                // triggers and waits for the PET reshare before signing the
+                // main update, so a failure to start it early here is not
+                // fatal to this PSS tick: it only loses the head start.
+                if ring_payload.requires_pet {
+                    let (main_result, pet_result) = tokio::join!(
+                        start_reshare(
+                            app_state.clone(),
+                            protocol_routes,
+                            entry.bulletin_post_id.clone(),
+                            entry.ring_pk_str.clone(),
+                        ),
+                        start_reshare_pet(
+                            app_state.clone(),
+                            protocol_routes,
+                            entry.bulletin_post_id.clone(),
+                        ),
+                    );
+                    log_reshare_pet_start_result(&entry.bulletin_post_id, pet_result);
+                    log_reshare_start_outcome(&entry.bulletin_post_id, main_result?);
+                    return Ok(());
+                }
+                log_reshare_start_outcome(
+                    &entry.bulletin_post_id,
+                    start_reshare(
+                        app_state.clone(),
+                        protocol_routes,
+                        entry.bulletin_post_id.clone(),
+                        entry.ring_pk_str.clone(),
+                    )
+                    .await?,
+                );
+                return Ok(());
             }
 
             // Refresh: also check that enough time has elapsed since the last ceremony.

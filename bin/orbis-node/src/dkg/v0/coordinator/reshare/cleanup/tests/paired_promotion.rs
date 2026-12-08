@@ -36,6 +36,7 @@ fn pending_pet(info: &ReshareReadinessInfo) -> PendingReshareBundle {
     PendingReshareBundle {
         bundle: staged_new_bundle(),
         bulletin_post_id: POST_ID.to_string(),
+        old_peer_node_keys: vec!["old-a".to_string(), "old-c".to_string()],
         expected_new_committee: info.expected_new_committee.clone(),
         expected_new_threshold: info.expected_new_threshold,
     }

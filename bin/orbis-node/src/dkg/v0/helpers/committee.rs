@@ -82,3 +82,29 @@ pub fn peer_node_keys_match(a: &[String], b: &[String]) -> bool {
     sb.sort_unstable();
     sa == sb
 }
+
+/// Whether a staged `PendingReshareBundle` (loaded by ring id/key, so the
+/// ring itself is already pinned) corresponds to the exact reshare transition
+/// in progress — same old committee *and* same new committee/threshold.
+///
+/// New committee/threshold alone is not enough: a bundle that finished
+/// staging but whose main-key side never finalized is deliberately kept on
+/// disk, specifically so a later retry of the *same* transition can reuse it
+/// (see `reshare/cleanup.rs`'s timeout branch, which only clears on a
+/// confirmed mismatch, not a timeout). But if the ring later moves through a
+/// different old committee and eventually targets this exact new
+/// committee/threshold again, that stale bundle would otherwise match a
+/// transition it was never part of — and since each reshare draws an
+/// independent random polynomial, that stale bundle's shares are not
+/// interchangeable with the live transition's, even though both are valid
+/// shares of the same unchanged public key.
+pub fn pending_reshare_bundle_matches_round(
+    pending: &crate::ring_state::PendingReshareBundle,
+    old_peer_node_keys: &[String],
+    new_peer_node_keys: &[String],
+    new_threshold: u32,
+) -> bool {
+    peer_node_keys_match(&pending.old_peer_node_keys, old_peer_node_keys)
+        && peer_node_keys_match(&pending.expected_new_committee, new_peer_node_keys)
+        && pending.expected_new_threshold == new_threshold
+}

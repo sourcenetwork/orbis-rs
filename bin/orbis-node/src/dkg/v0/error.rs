@@ -52,6 +52,16 @@ pub enum DkgError {
     #[error("DKG session already exists")]
     SessionAlreadyExists,
 
+    /// A retry landed after this node already completed the ceremony being
+    /// (re)started and cleaned up its live attempt — e.g. a retried StartDkg
+    /// whose FreshPet leg already finished locally. Distinct from
+    /// `InvalidState`: callers that compose multiple ceremony starts (like
+    /// `start_dkg`'s combined Fresh+FreshPet start) treat this as a no-op
+    /// success rather than a failure, since there is genuinely nothing left
+    /// to do.
+    #[error("DKG ceremony already completed locally: {0}")]
+    AlreadyCompleted(String),
+
     /// Node has reached the maximum number of concurrent DKG sessions
     #[error("DKG session limit reached: cannot accept new sessions")]
     MaxSessionsReached,
@@ -143,7 +153,7 @@ impl GrpcServiceError for DkgError {
             DkgError::StaleAttempt { .. } => {
                 GrpcErrorClassification::new(Code::FailedPrecondition, Level::TRACE, false)
             }
-            DkgError::SessionAlreadyExists => {
+            DkgError::SessionAlreadyExists | DkgError::AlreadyCompleted(_) => {
                 GrpcErrorClassification::new(Code::AlreadyExists, Level::TRACE, false)
             }
             DkgError::MaxSessionsReached | DkgError::MaxLocalRingsReached { .. } => {
@@ -267,6 +277,12 @@ mod tests {
             ),
             (
                 DkgError::SessionAlreadyExists,
+                Code::AlreadyExists,
+                Level::TRACE,
+                false,
+            ),
+            (
+                DkgError::AlreadyCompleted("test".into()),
                 Code::AlreadyExists,
                 Level::TRACE,
                 false,

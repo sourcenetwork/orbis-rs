@@ -7,6 +7,7 @@ pub(super) fn control_request_scope(
         DkgControlMessage::StartFresh { .. } => ("start-fresh", None, None),
         DkgControlMessage::StartFreshPet { .. } => ("start-fresh-pet", None, None),
         DkgControlMessage::StartReshare { .. } => ("start-reshare", None, None),
+        DkgControlMessage::StartResharePet { .. } => ("start-reshare-pet", None, None),
         DkgControlMessage::StartRefresh { .. } => ("start-refresh", None, None),
         DkgControlMessage::StartRefreshPet { .. } => ("start-refresh-pet", None, None),
         DkgControlMessage::GetSessionStatus { .. } => ("get-session-status", None, None),
@@ -179,10 +180,33 @@ where
     let response = transport::decode(&response.data, MAX_CONTROL_MESSAGE_BYTES)
         .map_err(DkgError::Deserialization)
         .map_err(PeerRequestFailure::Reachable)?;
+    decode_control_response(response)
+}
+
+/// Turn a successfully-received, successfully-decoded [`DkgControlMessage`]
+/// into either the caller's response or the [`DkgError`] a peer's
+/// [`DkgControlMessage::Error`] represents.
+///
+/// `category` is always the coarse `dkg_error_category` value, even for a
+/// client-forwarded start request whose `message` carries the full error
+/// text (see `wire_error_for_request`) — so it, not `message`, is what this
+/// matches on to recover a specific variant a caller needs to act on
+/// differently than a generic protocol failure (e.g. a benign
+/// already-completed retry forwarded through a non-leader node).
+fn decode_control_response(
+    response: DkgControlMessage,
+) -> std::result::Result<DkgControlMessage, PeerRequestFailure> {
     match response {
-        DkgControlMessage::Error { message, .. } => Err(PeerRequestFailure::Reachable(
-            DkgError::ProtocolError(message),
-        )),
+        DkgControlMessage::Error {
+            message, category, ..
+        } => {
+            let error = if category == ALREADY_COMPLETED_CATEGORY {
+                DkgError::AlreadyCompleted(message)
+            } else {
+                DkgError::ProtocolError(message)
+            };
+            Err(PeerRequestFailure::Reachable(error))
+        }
         response => Ok(response),
     }
 }
@@ -275,5 +299,62 @@ where
         }
         sleep(backoff.min(remaining)).await;
         backoff = (backoff * 2).min(DKG_PREPARATION_RETRY_MAX_BACKOFF);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The core of CodeRabbit finding #2 (second round): a `StartFreshPet`
+    /// forwarded to the actual leader, whose `coordinate_fresh_pet` finds
+    /// its PET share already completed locally, must come back as
+    /// `DkgError::AlreadyCompleted` here too — not a generic
+    /// `ProtocolError` — or `service.rs`'s `start_dkg` would treat this
+    /// benign retry-after-completion as a hard RPC failure on any node
+    /// that isn't itself the PET ceremony's leader.
+    #[test]
+    fn decode_control_response_recovers_already_completed_category() {
+        let response = DkgControlMessage::Error {
+            ceremony_id: None,
+            attempt_id: None,
+            message: "DKG ceremony already completed locally: test".to_string(),
+            category: ALREADY_COMPLETED_CATEGORY.to_string(),
+        };
+
+        let result = decode_control_response(response);
+
+        assert!(
+            matches!(
+                result,
+                Err(PeerRequestFailure::Reachable(DkgError::AlreadyCompleted(_)))
+            ),
+            "expected AlreadyCompleted recovered via category, got {:?}",
+            result
+        );
+    }
+
+    /// Every other category must still surface as `ProtocolError`, exactly
+    /// as before `category` existed — only `already_completed` gets a
+    /// typed reconstruction.
+    #[test]
+    fn decode_control_response_defaults_other_categories_to_protocol_error() {
+        let response = DkgControlMessage::Error {
+            ceremony_id: None,
+            attempt_id: None,
+            message: "unauthorized: test".to_string(),
+            category: "unauthorized".to_string(),
+        };
+
+        let result = decode_control_response(response);
+
+        assert!(
+            matches!(
+                result,
+                Err(PeerRequestFailure::Reachable(DkgError::ProtocolError(_)))
+            ),
+            "expected ProtocolError for a non-already_completed category, got {:?}",
+            result
+        );
     }
 }

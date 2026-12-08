@@ -203,68 +203,56 @@ where
     }
 }
 
-/// Route a ring's PET checking-key fresh-DKG start to the canonical leader, or
-/// coordinate it locally. Never called from an external API — only from this
-/// node's own coordinator, once its main-key `Fresh` ceremony for the same
-/// ring has completed locally (see `phases::phase4`). Mirrors `start_fresh`
-/// exactly; the only differences are the PET-specific validator and
-/// `SessionKind`.
-///
-/// Returns a boxed future rather than being a plain `async fn`: calling this
-/// from `coordinator::phases::phase4` (the only caller) is the first time
-/// that module calls into this `start_fresh`-family network machinery — every
-/// existing caller is the external `StartDkg` RPC handler, outside
-/// `coordinator::phases` entirely. Awaiting a plain `async fn` here makes
-/// rustc's opaque-future type computation for `phase4`'s own completion
-/// function depend on itself (E0391), since this call chain loops back into
-/// `coordinator::phases` to run the PET ceremony's own phases. Boxing here
-/// (and in `coordinate_fresh_pet` below, which this calls) gives the compiler
-/// a concrete, non-opaque type at both new edges, breaking the cycle.
-pub fn start_fresh_pet<D>(
+/// Route a ring's PET checking-key fresh-DKG start to the canonical leader,
+/// or coordinate it locally. Called from `service.rs`'s `start_dkg` handler
+/// alongside `start_fresh`, for a `requires_pet` ring — the two run
+/// concurrently and independently (see `SessionKind::FreshPet`'s doc
+/// comment), not one gated on the other's local completion. Mirrors
+/// `start_fresh` exactly; the only differences are the PET-specific
+/// validator and `SessionKind`.
+pub async fn start_fresh_pet<D>(
     state: Arc<AppState<D>>,
     routes: &'static network::ProtocolRoutes,
     ring_id: String,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(CeremonyId, AttemptId)>> + Send>>
+) -> Result<(CeremonyId, AttemptId)>
 where
     D: CoordinatorDkg,
     SignImpl: CoordinatorReportSigner<D>,
 {
-    Box::pin(async move {
-        let ring = read_ring_for_route(&*state.bulletin, &ring_id, routes.version)
-            .await
-            .map_err(DkgError::ProtocolError)?;
-        validate_fresh_pet_dkg_ring_payload(&ring_id, &ring)?;
-        let leader = transport::canonical_leader(&ring.peer_node_keys)
-            .ok_or(DkgError::InvalidParticipantCount(0))?
-            .to_string();
-        if leader == state.node_key {
-            return coordinate_fresh_pet(state, routes, ring_id).await;
-        }
-        let resolved = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
-            .await
-            .map_err(DkgError::Unauthorized)?;
-        let leader_peer = resolved
-            .iter()
-            .find_map(|route| (route.node_key == leader).then_some(route.peer_id.as_str()))
-            .ok_or_else(|| DkgError::InvalidState("canonical leader route is missing".into()))?;
-        match control_request_with_timeout(
-            &state,
-            routes,
-            leader_peer,
-            DkgControlMessage::StartFreshPet { ring_id },
-            DKG_PREPARATION_TIMEOUT + DKG_FORWARDED_START_RESPONSE_GRACE,
-        )
-        .await?
-        {
-            DkgControlMessage::StartAccepted {
-                ceremony_id,
-                attempt_id,
-            } => Ok((ceremony_id, attempt_id)),
-            response => Err(DkgError::ProtocolError(format!(
-                "leader returned unexpected start response: {response:?}"
-            ))),
-        }
-    })
+    let ring = read_ring_for_route(&*state.bulletin, &ring_id, routes.version)
+        .await
+        .map_err(DkgError::ProtocolError)?;
+    validate_fresh_pet_dkg_ring_payload(&ring_id, &ring)?;
+    let leader = transport::canonical_leader(&ring.peer_node_keys)
+        .ok_or(DkgError::InvalidParticipantCount(0))?
+        .to_string();
+    if leader == state.node_key {
+        return coordinate_fresh_pet(state, routes, ring_id).await;
+    }
+    let resolved = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
+        .await
+        .map_err(DkgError::Unauthorized)?;
+    let leader_peer = resolved
+        .iter()
+        .find_map(|route| (route.node_key == leader).then_some(route.peer_id.as_str()))
+        .ok_or_else(|| DkgError::InvalidState("canonical leader route is missing".into()))?;
+    match control_request_with_timeout(
+        &state,
+        routes,
+        leader_peer,
+        DkgControlMessage::StartFreshPet { ring_id },
+        DKG_PREPARATION_TIMEOUT + DKG_FORWARDED_START_RESPONSE_GRACE,
+    )
+    .await?
+    {
+        DkgControlMessage::StartAccepted {
+            ceremony_id,
+            attempt_id,
+        } => Ok((ceremony_id, attempt_id)),
+        response => Err(DkgError::ProtocolError(format!(
+            "leader returned unexpected start response: {response:?}"
+        ))),
+    }
 }
 
 /// Fresh-DKG-only status query for a client that called `start_fresh`/`StartDkg` and wants to
@@ -703,17 +691,171 @@ pub(super) fn pending_reshare_pet_parameters(ring: &RingPayload) -> Result<(Vec<
     Ok((next_keys, next_threshold))
 }
 
+/// Same as [`start_reshare`], for a ring's independent PET checking key.
+/// Called from the PSS scheduler (see `pss_ring`) alongside `start_reshare`
+/// itself, for a `requires_pet` ring with a pending transition — the two
+/// reshares run concurrently and independently, neither gated on the
+/// other's local completion (mirrors `SessionKind::FreshPet`'s design).
+/// `bulletin_update.rs`'s atomicity gate still separately triggers and
+/// waits for this before the main reshare's new-committee leader posts its
+/// bulletin update; that late trigger is a redundant, idempotent safety net
+/// for the case this early one failed or the ring only became due between
+/// ticks, not the only path to completion.
+pub(crate) async fn start_reshare_pet<D>(
+    state: Arc<AppState<D>>,
+    routes: &'static network::ProtocolRoutes,
+    ring_id: String,
+) -> Result<ReshareStartOutcome>
+where
+    D: CoordinatorDkg,
+    SignImpl: CoordinatorReportSigner<D>,
+{
+    let ring = read_ring_for_route(&*state.bulletin, &ring_id, routes.version)
+        .await
+        .map_err(DkgError::ProtocolError)?;
+    let (next_keys, next_threshold) = pending_reshare_pet_parameters(&ring)?;
+    if !ring.peer_node_keys.contains(&state.node_key) {
+        return Err(DkgError::Unauthorized(
+            "only a current-committee member may request reshare PET start".into(),
+        ));
+    }
+    let ceremony = CeremonyId(derive_reshare_pet_session_id(
+        &ring_id,
+        &ring.peer_node_keys,
+        &next_keys,
+        next_threshold,
+    )?);
+    if let Some(attempt) = state.dkg_session_state.transport_attempt(&ceremony.0).await {
+        crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_duplicate");
+        return Ok(ReshareStartOutcome::AlreadyActive(ceremony, attempt));
+    }
+
+    let leader = transport::canonical_leader(&next_keys)
+        .ok_or(DkgError::InvalidParticipantCount(0))?
+        .to_string();
+    crate::metrics::record_dkg_transport_event("control", "reshare_pet_next_leader_selected");
+    if leader == state.node_key {
+        return coordinate_reshare_pet(state, routes, ring_id).await;
+    }
+
+    let next_routes = resolve_node_routes(&state.bulletin, &next_keys)
+        .await
+        .map_err(DkgError::Unauthorized)?;
+    let leader_peer = next_routes
+        .iter()
+        .find_map(|route| (route.node_key == leader).then_some(route.peer_id.clone()))
+        .ok_or_else(|| DkgError::InvalidState("next-committee leader route is missing".into()))?;
+    crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_forwarded");
+    tracing::info!(
+        ring_id = %ring_id,
+        leader = %leader,
+        "forwarding pending reshare PET to canonical next-committee leader"
+    );
+    let next_assignments =
+        canonical_node_id_assignments_from_node_keys(&next_keys).map_err(DkgError::InvalidInput)?;
+    let leader_participant = next_assignments
+        .get(&leader)
+        .copied()
+        .map(ParticipantRef::next)
+        .ok_or_else(|| DkgError::InvalidState("next leader assignment is missing".into()))?;
+    let kind = SessionKind::ResharePet {
+        ring_id: ring_id.clone(),
+        new_peer_node_keys: next_keys,
+        new_threshold: next_threshold,
+    };
+    let forwarding_deadline =
+        Instant::now() + DKG_PREPARATION_TIMEOUT + DKG_FORWARDED_START_RESPONSE_GRACE;
+    let response = retry_preparation_control_classified(
+        &state,
+        routes,
+        &leader_peer,
+        DkgControlMessage::StartResharePet {
+            ring_id: ring_id.clone(),
+        },
+        forwarding_deadline,
+    )
+    .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            if error.is_unreachable() {
+                spawn_pss_offline_observations(
+                    state.clone(),
+                    routes,
+                    PssOfflineObservationSeed::direct(
+                        ceremony,
+                        kind,
+                        ring_id,
+                        routes.version,
+                        PssOfflineStage::StartForward,
+                        [(leader_participant, leader, leader_peer)],
+                    ),
+                );
+            }
+            return Err(error.into_error());
+        }
+    };
+    match response {
+        DkgControlMessage::ResharePetStartAccepted {
+            ceremony_id,
+            attempt_id,
+        } if ceremony_id == ceremony => Ok(ReshareStartOutcome::Forwarded(ceremony_id, attempt_id)),
+        response => Err(DkgError::ProtocolError(format!(
+            "next-committee leader returned unexpected reshare PET start response: {response:?}"
+        ))),
+    }
+}
+
+pub(super) async fn validate_reshare_pet_start_sender<D>(
+    state: &Arc<AppState<D>>,
+    routes: &'static network::ProtocolRoutes,
+    ring_id: &str,
+    sender: &PeerId,
+) -> Result<()>
+where
+    D: CoordinatorDkg,
+{
+    let ring = read_ring_for_route(&*state.bulletin, ring_id, routes.version)
+        .await
+        .map_err(DkgError::ProtocolError)?;
+    let (next_keys, _) = pending_reshare_pet_parameters(&ring)?;
+    let expected_leader =
+        transport::canonical_leader(&next_keys).ok_or(DkgError::InvalidParticipantCount(0))?;
+    if expected_leader != state.node_key {
+        crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_rejected");
+        return Err(DkgError::Unauthorized(
+            "StartResharePet reached a nonleader next-committee receiver".into(),
+        ));
+    }
+    let current_routes = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
+        .await
+        .map_err(DkgError::Unauthorized)?;
+    if current_routes
+        .iter()
+        .all(|route| !peer_matches_route(sender, &route.peer_id))
+    {
+        crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_rejected");
+        return Err(DkgError::Unauthorized(
+            "StartResharePet sender is not in the current committee".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Coordinate the pending PET reshare transition as the canonical
 /// next-committee receiver. Only this function creates an attempt ID.
 ///
-/// `pub(crate)`, not `pub(super)`: called directly by `bulletin_update.rs`'s
-/// atomicity gate, whose caller has already independently established that
-/// it *is* the canonical new-committee leader (it only reaches that branch
-/// when `reshare_new_node_id == 1`) — that leader need not have been a
-/// member of the old committee at all (e.g. a full committee replacement),
-/// so this function's own `leader != state.node_key` check, with no
-/// old-committee-membership requirement, is the right gate for that
-/// already-established trust.
+/// Two callers: [`start_reshare_pet`] above, when it finds the local node is
+/// already the canonical new-committee leader (the common early-trigger
+/// path — see its own doc comment); and `bulletin_update.rs`'s atomicity
+/// gate directly, as a late, idempotent safety net, whose caller has
+/// already independently established that it *is* the canonical
+/// new-committee leader (it only reaches that branch when
+/// `reshare_new_node_id == 1`) — that leader need not have been a member of
+/// the old committee at all (e.g. a full committee replacement), so this
+/// function's own `leader != state.node_key` check, with no
+/// old-committee-membership requirement, is the right gate for either
+/// caller's already-established trust.
 ///
 /// Boxed for the same reason `start_fresh_pet` is: the `bulletin_update.rs`
 /// caller sits inside `coordinator::phases::phase4`'s own call chain, so
@@ -757,6 +899,55 @@ where
         if let Some(attempt) = state.dkg_session_state.transport_attempt(&ceremony.0).await {
             crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_duplicate");
             return Ok(ReshareStartOutcome::AlreadyActive(ceremony, attempt));
+        }
+        // The live-attempt checks above only catch a *concurrent* second
+        // start: once this node's own attempt finishes, Phase 4 stages its
+        // bundle and detaches the transport (see `complete_reshare_pet_phase4`),
+        // so a later PSS tick (this node's own, or one forwarded from any
+        // other current-committee member — the PSS scheduler keeps retrying
+        // for as long as the ring reports a pending reshare, which can
+        // easily outlast this node's own PET completion) would otherwise
+        // sail through both checks and start a brand new attempt with fresh
+        // dealer randomness. That's not a harmless duplicate the way a
+        // repeated Fresh/Refresh start is: a reshare's new final share
+        // depends on the specific masking randomness each dealer picked for
+        // *that* attempt, so a second attempt's shares are not
+        // Lagrange-compatible with the first's, even though both attempts'
+        // *public* key matches (each dealer's constant term is fixed by
+        // their own existing share). If different new-committee members end
+        // up promoting bundles staged from different attempts, their
+        // "shares of the same key" would not actually interpolate together.
+        // `save_pet` has no such check of its own — it just overwrites — so
+        // this has to be caught here, under the same lock that already
+        // serializes concurrent starts, before a second attempt is ever
+        // broadcast.
+        match PendingReshareBundle::load_pet(&state.local_storage, &ring_id) {
+            Ok(Some(pending))
+                if pending_reshare_bundle_matches_round(
+                    &pending,
+                    &ring.peer_node_keys,
+                    &next_keys,
+                    next_threshold,
+                ) =>
+            {
+                return Err(DkgError::AlreadyCompleted(format!(
+                    "Reshare PET for ring {ring_id} already staged a bundle for this exact \
+                     transition locally; refusing to start a second attempt that would stage a \
+                     different, Lagrange-incompatible share"
+                )));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // Same fail-closed reasoning as `coordinate_fresh_pet`'s
+                // equivalent check: unable to tell whether a matching bundle
+                // is already staged, so a second attempt could just as
+                // easily be the exact double-stage this check exists to
+                // prevent.
+                return Err(DkgError::Storage(format!(
+                    "Reshare PET for ring {ring_id}: failed to check for an already-staged \
+                     bundle before starting; refusing to proceed without that check: {error}"
+                )));
+            }
         }
 
         let current_routes = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
@@ -1487,88 +1678,197 @@ where
 /// Coordinate a ring's PET checking-key fresh-DKG start as the canonical
 /// leader. Mirrors `coordinate_fresh` exactly except for the PET-specific
 /// validator, session-id derivation, and `SessionKind`.
-///
-/// Boxed for the same reason as `start_fresh_pet` above, which calls this:
-/// this is the first time `coordinator::phases` (via that caller) reaches
-/// this network module's `coordinate_prepared` machinery from a context that
-/// itself must complete before `coordinator::phases::phase4` can finish,
-/// which otherwise cycles rustc's opaque-future inference (E0391).
-pub(super) fn coordinate_fresh_pet<D>(
+pub(super) async fn coordinate_fresh_pet<D>(
     state: Arc<AppState<D>>,
     routes: &'static network::ProtocolRoutes,
     ring_id: String,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(CeremonyId, AttemptId)>> + Send>>
+) -> Result<(CeremonyId, AttemptId)>
 where
     D: CoordinatorDkg,
     SignImpl: CoordinatorReportSigner<D>,
 {
-    Box::pin(async move {
-        let ring = read_ring_for_route(&*state.bulletin, &ring_id, routes.version)
-            .await
-            .map_err(DkgError::ProtocolError)?;
-        validate_fresh_pet_dkg_ring_payload(&ring_id, &ring)?;
-        let leader = transport::canonical_leader(&ring.peer_node_keys)
-            .ok_or(DkgError::InvalidParticipantCount(0))?
-            .to_string();
-        if leader != state.node_key {
-            return Err(DkgError::Unauthorized(
-                "StartFreshPet must be handled by the canonical leader".into(),
-            ));
+    let ring = read_ring_for_route(&*state.bulletin, &ring_id, routes.version)
+        .await
+        .map_err(DkgError::ProtocolError)?;
+    validate_fresh_pet_dkg_ring_payload(&ring_id, &ring)?;
+    let leader = transport::canonical_leader(&ring.peer_node_keys)
+        .ok_or(DkgError::InvalidParticipantCount(0))?
+        .to_string();
+    if leader != state.node_key {
+        return Err(DkgError::Unauthorized(
+            "StartFreshPet must be handled by the canonical leader".into(),
+        ));
+    }
+    let session_id = derive_fresh_pet_dkg_session_id(&ring_id)?;
+    let _start_guard = lock_ceremony_start(&state, CeremonyId(session_id)).await;
+    if let Some(attempt_id) = state.dkg_session_state.transport_attempt(&session_id).await {
+        return Ok((CeremonyId(session_id), attempt_id));
+    }
+    // A retried StartDkg can land after this node's own FreshPet attempt
+    // already finished and was cleaned up (`complete_transport_attempt`
+    // removes it from `states` on completion, so the live-attempt check
+    // above sees nothing) while the ring's main `Fresh` ceremony is still
+    // pending — `validate_fresh_pet_dkg_ring_payload` only rejects on
+    // `ring_pk` being set, which it isn't yet in that window. Unlike
+    // `Reshare`/`ResharePet`, Fresh/FreshPet has no staged, not-yet-promoted
+    // intermediate to recheck against: a completed run writes straight to
+    // the live `PetRingKey` slot. So reject outright rather than starting a
+    // second ceremony, which would silently overwrite that slot with
+    // different key material via `save_by_pet_ring_key`'s unconditional
+    // write — once the still-pending main `Fresh` ceremony also finishes
+    // locally, phase4's own `finalize_pet_ring_if_main_already_done` check
+    // picks up this existing PET result and posts the combined finalize;
+    // nothing is lost by rejecting the retry here.
+    // Fail closed on a storage error, same as finding a bundle: we can't
+    // tell whether a PET share already exists, so starting a second
+    // ceremony here could just as easily be the exact overwrite this check
+    // exists to prevent — treat "can't tell" the same as "it's there".
+    match RingShareBundle::try_load_by_pet_ring_key(&state.local_storage, &ring_id) {
+        Ok(Some(_)) => {
+            return Err(DkgError::AlreadyCompleted(format!(
+                "Fresh PET DKG for ring {ring_id} already completed locally; refusing to \
+                 start a second PET ceremony that would replace the existing PET share"
+            )));
         }
-        let session_id = derive_fresh_pet_dkg_session_id(&ring_id)?;
-        let _start_guard = lock_ceremony_start(&state, CeremonyId(session_id)).await;
-        if let Some(attempt_id) = state.dkg_session_state.transport_attempt(&session_id).await {
-            return Ok((CeremonyId(session_id), attempt_id));
+        Err(error) => {
+            return Err(DkgError::Storage(format!(
+                "Fresh PET DKG for ring {ring_id}: failed to check for an existing local PET \
+                 share before starting; refusing to proceed without that check: {error}"
+            )));
         }
-        let ceremony_id = CeremonyId(session_id);
-        let attempt_id = AttemptId::random();
-        let committee = transport::ceremony_committee_digest(&ring.peer_node_keys, None);
-        let resolved = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
-            .await
-            .map_err(DkgError::Unauthorized)?;
-        let peer_ids = peer_ids_from_routes(&resolved);
-        let assignments = canonical_node_id_assignments_from_node_keys(&ring.peer_node_keys)
-            .map_err(DkgError::InvalidInput)?;
-        let topic = transport::derive_topic_id(
-            &state.bulletin.chain_id(),
-            &ring_id,
-            &committee,
-            ceremony_id,
-            attempt_id,
-        );
-        let mut prepare = PrepareSession {
-            ceremony_id,
-            attempt_id,
-            config_digest: [0; 32],
-            topic_id: *topic.as_bytes(),
-            leader_node_key: leader,
-            committees: CeremonyConfig {
-                current: CommitteeConfig {
-                    node_keys: ring.peer_node_keys.clone(),
-                    peer_routes: peer_ids.clone(),
-                    node_id_assignments: assignments,
-                    threshold: ring.threshold,
-                },
-                next: None,
+        Ok(None) => {}
+    }
+    let ceremony_id = CeremonyId(session_id);
+    let attempt_id = AttemptId::random();
+    let committee = transport::ceremony_committee_digest(&ring.peer_node_keys, None);
+    let resolved = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
+        .await
+        .map_err(DkgError::Unauthorized)?;
+    let peer_ids = peer_ids_from_routes(&resolved);
+    let assignments = canonical_node_id_assignments_from_node_keys(&ring.peer_node_keys)
+        .map_err(DkgError::InvalidInput)?;
+    let topic = transport::derive_topic_id(
+        &state.bulletin.chain_id(),
+        &ring_id,
+        &committee,
+        ceremony_id,
+        attempt_id,
+    );
+    let mut prepare = PrepareSession {
+        ceremony_id,
+        attempt_id,
+        config_digest: [0; 32],
+        topic_id: *topic.as_bytes(),
+        leader_node_key: leader,
+        committees: CeremonyConfig {
+            current: CommitteeConfig {
+                node_keys: ring.peer_node_keys.clone(),
+                peer_routes: peer_ids.clone(),
+                node_id_assignments: assignments,
+                threshold: ring.threshold,
             },
-            kind: SessionKind::FreshPet {
-                ring_id: ring_id.clone(),
-            },
-            pss_interval: ring.pss_interval,
-            policy_id: ring.policy_id.clone(),
-            ring_id,
-            report_signature: None,
-        };
-        prepare.config_digest =
-            transport::config_digest(&prepare).map_err(DkgError::Serialization)?;
-        prepare.report_signature = Some(sign_control_message(
-            &state,
-            prepare.ceremony_id,
-            prepare.attempt_id,
-            "prepare",
-            prepare.config_digest,
-        )?);
+            next: None,
+        },
+        kind: SessionKind::FreshPet {
+            ring_id: ring_id.clone(),
+        },
+        pss_interval: ring.pss_interval,
+        policy_id: ring.policy_id.clone(),
+        ring_id,
+        report_signature: None,
+    };
+    prepare.config_digest = transport::config_digest(&prepare).map_err(DkgError::Serialization)?;
+    prepare.report_signature = Some(sign_control_message(
+        &state,
+        prepare.ceremony_id,
+        prepare.attempt_id,
+        "prepare",
+        prepare.config_digest,
+    )?);
 
-        coordinate_prepared(state, routes, prepare).await
-    })
+    coordinate_prepared(state, routes, prepare).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::test_helpers::{cleanup_db, test_db_path};
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    /// CodeRabbit (3rd round): `coordinate_reshare_pet`'s dedup only checks
+    /// *live* transport, not a bundle already staged for this exact
+    /// transition. Once this node's own attempt finishes, Phase 4 stages
+    /// its bundle and detaches the transport — so a later PSS tick (which
+    /// keeps retrying for as long as the ring reports a pending reshare,
+    /// easily outlasting this node's own PET completion) must not sail
+    /// through and start a second attempt with fresh dealer randomness:
+    /// a reshare's final share is attempt-specific, not just
+    /// committee/threshold-specific, so a second attempt's shares are not
+    /// Lagrange-compatible with the first's even though both match the same
+    /// *public* key.
+    #[tokio::test]
+    async fn coordinate_reshare_pet_rejects_a_second_start_once_staged() {
+        let db_name = "coordinate_reshare_pet_rejects_second_start_once_staged";
+        let db_path = test_db_path(db_name);
+        let bulletin = Arc::new(DummyBulletin::new().await.expect("DummyBulletin::new"));
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let our_key = app_state.node_key.clone();
+        let ring_id = "reshare-pet-second-start-ring";
+        let old_peer_node_keys = vec!["other-old-node".to_string()];
+        let next_keys = vec![our_key.clone()];
+
+        bulletin
+            .set_ring(
+                ring_id.to_string(),
+                RingPayload {
+                    upgrade_info: Default::default(),
+                    ring_pk: "second-start-ring-pk".to_string(),
+                    peer_node_keys: old_peer_node_keys.clone(),
+                    new_peer_node_keys: Some(next_keys.clone()),
+                    new_threshold: Some(1),
+                    threshold: 1,
+                    pss_interval: 86400,
+                    block_number_nonce: 0,
+                    policy_id: Some("test-policy".to_string()),
+                    trusted_auth_relay_dids: None,
+                    reporting: Default::default(),
+                    requires_pet: true,
+                    pet_pk: Some("second-start-ring-pet-pk".to_string()),
+                    pre_share_endpoints: vec![],
+                },
+            )
+            .expect("seed PET reshare announcement");
+
+        // This node's own (hypothetical) first attempt already completed
+        // and staged a bundle for this exact transition — with its
+        // transport attempt already detached, exactly as
+        // `complete_reshare_pet_phase4` leaves it.
+        PendingReshareBundle {
+            bundle: RingShareBundle {
+                share_bytes: Zeroizing::new(vec![1, 2, 3]),
+                public_polynomial: "poly".to_string(),
+                last_pss: 0,
+            },
+            bulletin_post_id: ring_id.to_string(),
+            old_peer_node_keys: old_peer_node_keys.clone(),
+            expected_new_committee: next_keys.clone(),
+            expected_new_threshold: 1,
+        }
+        .save_pet(&app_state.local_storage, ring_id)
+        .expect("seed already-staged PET bundle");
+
+        let result = coordinate_reshare_pet(app_state, &::network::V0, ring_id.to_string()).await;
+
+        assert!(
+            matches!(result, Err(DkgError::AlreadyCompleted(_))),
+            "a second start for an already-staged transition must be rejected via the \
+             completed-result guard, not sail through and start a second attempt with fresh \
+             dealer randomness; got {:?}",
+            result
+        );
+
+        cleanup_db(&db_path);
+    }
 }

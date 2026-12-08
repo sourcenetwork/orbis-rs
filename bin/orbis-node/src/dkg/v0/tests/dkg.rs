@@ -4,8 +4,9 @@ use crate::dkg::v0::service::DkgServiceImpl;
 use crate::dkg::v0::{
     coordinator::DkgCoordinator,
     error::DkgError,
-    helpers::derive_fresh_dkg_session_id,
+    helpers::{derive_fresh_dkg_session_id, derive_fresh_pet_dkg_session_id},
     messages::SessionKind,
+    network::start_fresh_pet,
     session_state::{CreateSessionOutcome, DkgPhase, SessionStateManager},
 };
 use crate::helpers::identity::extract_node_part;
@@ -16,9 +17,9 @@ use crate::helpers::test_helpers::{
     create_test_app_state_with_bulletin, get_test_ring_post, setup_three_node_network,
     test_db_path, TestKeyPair,
 };
-use crate::ring_state::RingIndexEntry;
+use crate::ring_state::{RingIndexEntry, RingShareBundle};
 use bulletin::dummy::DummyBulletin;
-use bulletin::r#trait::{NodeInfo, RingPayload};
+use bulletin::r#trait::{Bulletin, BulletinKind, NodeInfo, RingPayload};
 use crypto::r#trait::{CryptoDeserialize, Dkg, DkgRole};
 use local_storage::r#trait::{LocalStorage, LocalStorageKeys};
 use proto::v0::dkg::{
@@ -915,6 +916,281 @@ async fn test_start_dkg_succeeds_on_all_connections() {
     println!(
         "Test passed: Service correctly succeeded when all connections worked and DKG completed"
     );
+}
+
+/// Confirms the `requires_pet` parallelization end to end through the real
+/// `start_dkg` RPC: the main-key `Fresh` ceremony and the PET checking-key
+/// `FreshPet` ceremony are started concurrently (see `service.rs`'s
+/// `start_dkg`), run completely independently, and whichever finishes
+/// second on each node submits one combined `FinalizeRing` carrying both
+/// keys — never two separate finalize rounds.
+#[tokio::test]
+async fn test_start_dkg_requires_pet_runs_fresh_and_fresh_pet_concurrently() {
+    let db_name = "test_start_dkg_requires_pet_parallel";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let ring_id = "test-requires-pet-ring";
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .as_ref()
+        .expect("DKG tests require DummyBulletin");
+    let peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    // Reuses "test-policy", which every seeded NodeInfo already whitelists
+    // (see `seed_three_node_dummy_bulletin`), so this new ring needs no
+    // separate NodeInfo changes to authorize StartDkg for it.
+    dummy_bulletin
+        .set_ring(
+            ring_id.to_string(),
+            RingPayload {
+                ring_pk: String::new(),
+                peer_node_keys,
+                threshold: 2,
+                policy_id: Some("test-policy".to_string()),
+                requires_pet: true,
+                pet_pk: None,
+                ..Default::default()
+            },
+        )
+        .expect("seed requires_pet ring fixture");
+
+    let alice_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let request = StartDkgRequest {
+        ring_id: ring_id.to_string(),
+    };
+    let test_keys = TestKeyPair::new();
+    let token = test_keys
+        .create_dkg_jwt(ring_id)
+        .expect("Failed to create JWT");
+    let tonic_request = create_authenticated_request(request, &token).unwrap();
+
+    alice_service
+        .start_dkg(tonic_request)
+        .await
+        .expect("start_dkg should start both ceremonies for a requires_pet ring");
+
+    let check_interval = Duration::from_millis(500);
+    let max_wait = Duration::from_secs(50);
+    let start = Instant::now();
+    loop {
+        let post = dummy_bulletin
+            .read(ring_id.to_string(), BulletinKind::Ring)
+            .await
+            .expect("read ring post");
+        let ring_payload: RingPayload = post.try_into().expect("parse RingPayload");
+
+        if !ring_payload.ring_pk.is_empty() && ring_payload.pet_pk.is_some() {
+            println!("requires_pet DKG complete: both keys finalized together");
+
+            let ring_pk_bytes = hex::decode(&ring_payload.ring_pk).expect("decode hex");
+            let aggregate_key = <DkgImpl as Dkg>::PublicKey::from_bytes(&ring_pk_bytes)
+                .expect("deserialize public key");
+            let key_string = aggregate_key.to_string();
+
+            let nodes = [
+                ("Alice", &network.alice.app_state),
+                ("Bob", &network.bob.app_state),
+                ("Charlie", &network.charlie.app_state),
+            ];
+            for (name, state) in nodes {
+                assert!(
+                    state
+                        .local_storage
+                        .get_encrypted(LocalStorageKeys::RingKey(key_string.clone()))
+                        .expect("read main bundle")
+                        .is_some(),
+                    "{name} should have stored the main-key share"
+                );
+                assert!(
+                    state
+                        .local_storage
+                        .get_encrypted(LocalStorageKeys::PetRingKey(ring_id.to_string()))
+                        .expect("read PET bundle")
+                        .is_some(),
+                    "{name} should have stored the PET checking-key share"
+                );
+            }
+
+            assert_eq!(
+                dummy_bulletin.finalization_count(ring_id),
+                3,
+                "each participant should submit one combined finalize carrying both keys"
+            );
+            break;
+        }
+
+        if start.elapsed() > max_wait {
+            panic!(
+                "requires_pet DKG did not complete within {} seconds",
+                max_wait.as_secs()
+            );
+        }
+        sleep(check_interval).await;
+    }
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+}
+
+/// A retried StartDkg's PET leg landing after this node's own `FreshPet`
+/// ceremony already fully completed locally (and cleaned up its transport
+/// attempt) — while the ring's main `Fresh` ceremony is still pending, so
+/// `validate_fresh_pet_dkg_ring_payload` still sees `ring_pk` empty and lets
+/// the retry through — must not start a second `FreshPet` ceremony. Before
+/// the fix, `coordinate_fresh_pet`'s dedup checked only the live transport
+/// attempt (gone by then), and `save_by_pet_ring_key` overwrote
+/// unconditionally — silently replacing this node's PET share with
+/// different key material that could end up not matching whatever
+/// eventually gets finalized once the main `Fresh` ceremony also completes.
+#[tokio::test]
+async fn test_fresh_pet_retry_after_local_completion_does_not_overwrite_share() {
+    let db_name = "test_fresh_pet_retry_after_local_completion";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let ring_id = "test-fresh-pet-retry-ring";
+
+    let dummy_bulletin = network
+        .dummy_bulletin
+        .as_ref()
+        .expect("DKG tests require DummyBulletin");
+    let peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    dummy_bulletin
+        .set_ring(
+            ring_id.to_string(),
+            RingPayload {
+                ring_pk: String::new(),
+                peer_node_keys,
+                threshold: 2,
+                policy_id: Some("test-policy".to_string()),
+                requires_pet: true,
+                pet_pk: None,
+                ..Default::default()
+            },
+        )
+        .expect("seed requires_pet ring fixture, main key left pending");
+
+    // Run FreshPet to completion on its own — no Fresh call anywhere in
+    // this test, so the ring's main key stays pending and
+    // `validate_fresh_pet_dkg_ring_payload` keeps accepting a retry.
+    start_fresh_pet(
+        Arc::new(network.alice.app_state.clone()),
+        &network::V0,
+        ring_id.to_string(),
+    )
+    .await
+    .expect("first FreshPet start should succeed");
+
+    let max_wait = Duration::from_secs(30);
+    let start = Instant::now();
+    loop {
+        if RingShareBundle::try_load_by_pet_ring_key(
+            &network.alice.app_state.local_storage,
+            ring_id,
+        )
+        .expect("PET bundle lookup must not error")
+        .is_some()
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "first FreshPet ceremony did not locally complete within {}s",
+            max_wait.as_secs()
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let share_after_first =
+        RingShareBundle::load_by_pet_ring_key(&network.alice.app_state.local_storage, ring_id)
+            .expect("load PET bundle after first completion")
+            .share_bytes
+            .clone();
+
+    // The bundle save (phase4) happens before the transport attempt is
+    // removed from `states`, with several more async steps in between — so
+    // "bundle exists" alone doesn't guarantee the live-attempt dedup has
+    // also cleared yet. Wait for that too before retrying, so the retry
+    // deterministically reaches the completed-result guard this test means
+    // to exercise rather than possibly being satisfied by the pre-existing
+    // live-attempt check instead (which would also return `Ok`, just with
+    // the first call's own attempt id, not a sign anything was rejected).
+    let pet_session_id = derive_fresh_pet_dkg_session_id(ring_id).expect("derive session id");
+    loop {
+        if network
+            .alice
+            .app_state
+            .dkg_session_state
+            .transport_attempt(&pet_session_id)
+            .await
+            .is_none()
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "first FreshPet ceremony's transport attempt was not cleaned up within {}s",
+            max_wait.as_secs()
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    // Retry: the ring is still pending (Fresh never ran), and the first
+    // FreshPet's transport attempt is already gone — this is exactly the
+    // race a retried StartDkg's PET leg could land in.
+    let retry_result = start_fresh_pet(
+        Arc::new(network.alice.app_state.clone()),
+        &network::V0,
+        ring_id.to_string(),
+    )
+    .await;
+    assert!(
+        matches!(retry_result, Err(DkgError::AlreadyCompleted(_))),
+        "a retry after local completion must be rejected via the completed-result guard, not \
+         silently start a second ceremony (via the live-attempt check) or fail some other \
+         way; got {retry_result:?}"
+    );
+
+    let share_after_retry =
+        RingShareBundle::load_by_pet_ring_key(&network.alice.app_state.local_storage, ring_id)
+            .expect("load PET bundle after retry")
+            .share_bytes
+            .clone();
+    assert_eq!(
+        share_after_retry, share_after_first,
+        "the retry must not have replaced the first ceremony's PET share"
+    );
+
+    network
+        .shutdown_routers()
+        .await
+        .expect("Failed to shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
 }
 
 /// Test: Verify that SessionInit with params not matching the bulletin ring is rejected.

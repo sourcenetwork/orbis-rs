@@ -16,12 +16,16 @@ use crate::reporting::v0::types::DkgShareStatement;
 pub enum SessionKind {
     /// Standard fresh DKG — all nodes are symmetric, new random secret.
     Fresh,
-    /// Fresh DKG for a ring's independent PET checking key, run sequentially
-    /// after the ring's main-key `Fresh` ceremony finalizes (never in
-    /// parallel with it). Same peer set/threshold as the main ceremony;
-    /// unlike `Fresh`, this carries a storage-key override because `ring_id`
-    /// is known before the ceremony starts while the resulting `pet_pk` is
-    /// not. This key is never used for signing, including health checks.
+    /// Fresh DKG for a ring's independent PET checking key, started
+    /// alongside the ring's main-key `Fresh` ceremony (see `service.rs`'s
+    /// `start_dkg`) and otherwise run completely independently — neither
+    /// ceremony waits on the other locally; whichever finishes second on a
+    /// given node is the one that submits the combined on-chain finalize
+    /// (see `ring_storage.rs`'s `finalize_pet_ring_if_*_already_done`). Same
+    /// peer set/threshold as the main ceremony; unlike `Fresh`, this carries
+    /// a storage-key override because `ring_id` is known before the
+    /// ceremony starts while the resulting `pet_pk` is not. This key is
+    /// never used for signing, including health checks.
     FreshPet {
         /// Local-storage key for the resulting PET `RingShareBundle`.
         /// `ring_id`, not a public key: the PET checking key doesn't exist
@@ -66,11 +70,16 @@ pub enum SessionKind {
     /// instead of the main share. No separate `bulletin_post_id` field:
     /// unlike `Reshare`, `ring_id` alone resolves the ring directly (matching
     /// `FreshPet`/`RefreshPet`'s own resolution shape), so it already serves
-    /// that purpose. Triggered directly by the new-committee leader as an
-    /// atomicity gate before it signs and posts the main `Reshare`'s
-    /// bulletin update (see `bulletin_update.rs`) — the PET key must reshare
+    /// that purpose. Started by the PSS scheduler alongside the ring's
+    /// main-key `Reshare` (see `pss_ring`), not one gated on the other's
+    /// local completion — the two run completely independently, mirroring
+    /// `Fresh`/`FreshPet`'s own design. The main reshare's new-committee
+    /// leader still separately triggers (idempotently) and waits for this
+    /// before signing and posting its bulletin update (see
+    /// `bulletin_update.rs`'s atomicity gate) — the PET key must reshare
     /// together with the main key, or not at all, since skipping it would
-    /// leave the ring's PET check broken for both old and new committees.
+    /// leave the ring's PET check broken for both old and new committees;
+    /// that late trigger is a safety net for this one, not the only path.
     ResharePet {
         /// Local-storage key for the PET `RingShareBundle` being reshared
         /// (`ring_id` — see `FreshPet`'s doc comment).

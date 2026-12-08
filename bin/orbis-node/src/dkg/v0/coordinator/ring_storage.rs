@@ -9,11 +9,12 @@ use crate::dkg::v0::messages::SessionKind;
 use crate::dkg::v0::session_state::DkgPhase;
 use crate::dkg::v0::transport::AttemptKey;
 use crate::helpers::auth::current_unix_time;
-use crate::ring_state::RingIndexEntry;
+use crate::ring_state::{RingIndexEntry, RingShareBundle};
 use bulletin::r#trait::{
     Bulletin, BulletinKind, BulletinWriteKind, RingFinalizationPayload, RingPayload,
 };
-use crypto::r#trait::Dkg;
+use crypto::r#trait::{CryptoDeserialize, Dkg, PubPoly as PubPolyTrait};
+use crypto::CryptoSerialize;
 use local_storage::r#trait::{LocalStorage, LocalStorageKeys};
 use std::sync::Arc;
 use tokio::time::{sleep, timeout_at, Instant};
@@ -253,10 +254,11 @@ where
 /// Look up this node's own local record of a ring's main key by `ring_id`,
 /// via its `RingIndex` (populated by `add_ring_index_entry` when the main
 /// key's own `Fresh` ceremony completed). Returns `None` if this node has no
-/// such record — e.g. its own main-key ceremony hasn't completed (yet, or at
-/// all), which can happen if this node is unusually slow or joined late; the
-/// caller (the PET ceremony's own phase 4 completion) treats that as a
-/// retryable failure to submit the combined finalize, not a protocol error.
+/// such record — e.g. its own main-key ceremony hasn't completed here yet,
+/// which [`finalize_pet_ring_if_main_already_done`] (called from the PET
+/// ceremony's own Phase 4 completion) treats as "nothing to do yet", not an
+/// error: `Fresh` and `FreshPet` run independently and in parallel, so which
+/// of the two finishes first on a given node is not determined.
 pub fn local_ring_pk_by_ring_id(
     storage: &impl LocalStorage,
     ring_id: &str,
@@ -266,6 +268,110 @@ pub fn local_ring_pk_by_ring_id(
         .into_iter()
         .find(|entry| entry.bulletin_post_id == ring_id)
         .map(|entry| entry.ring_pk_str))
+}
+
+/// Called from the main key's own `Fresh` completion, once it knows its own
+/// `main_ring_pk_bytes`: if this node's independent `FreshPet` ceremony for
+/// the same ring has *already* finished locally — its bundle is already on
+/// disk under the PET namespace, written unconditionally by `FreshPet`'s own
+/// completion before this could ever run — both halves are now present on
+/// this node, so submit the combined finalize immediately. If not, there is
+/// nothing more to do here: `Fresh` and `FreshPet` run independently and in
+/// parallel (see `dkg/v0/service.rs`'s `start_dkg`), so whichever of the two
+/// finishes *second* on this node is the one that finds both halves present
+/// and acts — see [`finalize_pet_ring_if_main_already_done`] for the
+/// symmetric check on the PET side.
+///
+/// Deliberately no lock between this and the PET-side check: each side
+/// durably persists its own marker (this function's caller already wrote
+/// the `RingIndexEntry` [`local_ring_pk_by_ring_id`] reads; `FreshPet`'s
+/// caller already wrote the bundle [`RingShareBundle::try_load_by_pet_ring_key`]
+/// reads) *before* running its own check — plain program order, not
+/// synchronization. `redb` commits a write transaction before `set_encrypted`
+/// returns, and a committed write is immediately visible to any later read
+/// transaction, so there is no staleness window to race against. A missed
+/// signal would need this check to run before `FreshPet`'s own persist *and*
+/// `FreshPet`'s check to run before this side's own persist — chaining both
+/// sides' own persist-before-check order would then require this call to
+/// precede itself in real time, which is impossible. Whichever side's check
+/// runs last is therefore guaranteed to observe the other's write; if both
+/// happen to run after both persists, both post — already idempotent (see
+/// `post_fresh_pet_ring_finalization`'s retry loop), just redundant.
+pub async fn finalize_pet_ring_if_pet_already_done<D>(
+    coord: &DkgCoordinator<D>,
+    ring_id: &str,
+    main_ring_pk_bytes: &[u8],
+) -> Result<()>
+where
+    D: CoordinatorDkg,
+{
+    let Some(pet_bundle) =
+        RingShareBundle::try_load_by_pet_ring_key(&coord.app_state.local_storage, ring_id)
+            .map_err(DkgError::Storage)?
+    else {
+        return Ok(());
+    };
+    let pet_pk_bytes = pub_poly_constant_term_bytes::<D>(&pet_bundle.public_polynomial)?;
+    post_fresh_pet_ring_finalization(
+        coord,
+        ring_id,
+        &hex::encode(main_ring_pk_bytes),
+        &pet_pk_bytes,
+    )
+    .await
+}
+
+/// Called from the PET checking key's own `FreshPet` completion, once it
+/// knows its own `pet_pk_bytes` — the symmetric check to
+/// [`finalize_pet_ring_if_pet_already_done`], from the other side. If this
+/// node's own main-key `Fresh` ceremony has already finished locally (found
+/// via [`local_ring_pk_by_ring_id`]), submit the combined finalize now,
+/// using *this node's own* independently-computed main key, re-derived from
+/// its stored bundle — never one relayed over the wire by whichever peer led
+/// either ceremony's `SessionInit`. If not, there's nothing more to do:
+/// whichever ceremony finishes second on this node is the one that acts. See
+/// [`finalize_pet_ring_if_pet_already_done`]'s doc comment for why this
+/// needs no lock against the other side's check.
+pub async fn finalize_pet_ring_if_main_already_done<D>(
+    coord: &DkgCoordinator<D>,
+    ring_id: &str,
+    pet_pk_bytes: &[u8],
+) -> Result<()>
+where
+    D: CoordinatorDkg,
+{
+    let Some(main_ring_pk_str) = local_ring_pk_by_ring_id(&coord.app_state.local_storage, ring_id)?
+    else {
+        return Ok(());
+    };
+    let main_bundle =
+        RingShareBundle::load_by_ring_key(&coord.app_state.local_storage, &main_ring_pk_str)
+            .map_err(DkgError::Bulletin)?;
+    let main_ring_pk_bytes = pub_poly_constant_term_bytes::<D>(&main_bundle.public_polynomial)?;
+    post_fresh_pet_ring_finalization(
+        coord,
+        ring_id,
+        &hex::encode(&main_ring_pk_bytes),
+        pet_pk_bytes,
+    )
+    .await
+}
+
+/// Decode a stored hex-encoded public polynomial and evaluate it at index 0
+/// — the ring's public key — re-serialized to bytes. Shared by both
+/// directions of the `requires_pet` combined-finalize check above.
+fn pub_poly_constant_term_bytes<D: CoordinatorDkg>(public_polynomial_hex: &str) -> Result<Vec<u8>> {
+    let poly_bytes = hex::decode(public_polynomial_hex).map_err(|e| {
+        DkgError::Deserialization(format!("failed to decode stored public polynomial: {}", e))
+    })?;
+    let pub_poly = <D::PubPoly>::from_bytes(&poly_bytes).map_err(|e| {
+        DkgError::Deserialization(format!(
+            "failed to deserialize stored public polynomial: {}",
+            e
+        ))
+    })?;
+    CryptoSerialize::to_bytes(&pub_poly.eval(0))
+        .map_err(|e| DkgError::Serialization(format!("failed to serialize public key: {}", e)))
 }
 
 async fn post_and_verify_fresh_ring_finalization(
