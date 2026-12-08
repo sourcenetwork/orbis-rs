@@ -1128,7 +1128,28 @@ async fn test_pss_ring_requires_pet_reshare_dispatches_both_concurrently() {
     };
 
     let entry = post_ring_and_seed_index(&app_state, &bulletin, &ring_payload).await;
+
+    // `start_reshare_pet` records this metric right after deriving the PET
+    // ceremony's next-committee leader — before any network I/O, and not
+    // rolled back on a later failure — so it fires if and only if
+    // `pss_ring` actually dispatched the PET reshare. Checking the error
+    // shape alone (below) cannot tell the two apart: the fallthrough
+    // non-PET reshare path produces the exact same `Storage` error on its
+    // own, so a regression that stopped dispatching the PET reshare
+    // entirely would otherwise still pass this test.
+    let pet_leader_selected_before = crate::metrics::DKG_TRANSPORT_EVENTS_TOTAL
+        .with_label_values(&["control", "reshare_pet_next_leader_selected"])
+        .get();
+
     let result = super::pss_ring(&Arc::new(app_state), &entry).await;
+
+    assert_eq!(
+        crate::metrics::DKG_TRANSPORT_EVENTS_TOTAL
+            .with_label_values(&["control", "reshare_pet_next_leader_selected"])
+            .get(),
+        pet_leader_selected_before + 1.0,
+        "the PET reshare must actually have been dispatched alongside the main one"
+    );
 
     // Same expected shape as `test_pss_ring_reshare_bypasses_interval`: the
     // main reshare reaches `coordinate_reshare` locally (this node is the

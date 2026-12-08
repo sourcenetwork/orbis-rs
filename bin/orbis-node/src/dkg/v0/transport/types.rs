@@ -1052,6 +1052,14 @@ pub enum DkgControlMessage {
         ceremony_id: Option<CeremonyId>,
         attempt_id: Option<AttemptId>,
         message: String,
+        /// Stable category from `dkg_error_category`, always present even
+        /// when `message` carries the full error text (a client-forwarded
+        /// start request — see `wire_error_for_request`). Lets the
+        /// receiving side recover specific `DkgError` variants it needs to
+        /// act on (e.g. `AlreadyCompleted`, to tell a benign no-op apart
+        /// from a real failure) without parsing `message`, which is
+        /// free-form and not meant to be machine-matched.
+        category: String,
     },
 }
 

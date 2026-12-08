@@ -1,5 +1,10 @@
 use super::*;
 
+/// `dkg_error_category`'s string for `DkgError::AlreadyCompleted`. Shared
+/// with `control_client.rs`'s response decoding, which matches on this exact
+/// value to recover the variant across the wire — see `DkgControlMessage::Error::category`.
+pub(super) const ALREADY_COMPLETED_CATEGORY: &str = "already_completed";
+
 /// Stable, non-revealing category for a [`DkgError`] sent back to a peer over
 /// the control plane. The full error (which frequently interpolates ceremony
 /// IDs, attempt IDs, peer prefixes, thresholds, or other internal state) is
@@ -13,7 +18,7 @@ pub(super) fn dkg_error_category(error: &DkgError) -> &'static str {
         DkgError::SessionNotFound(_) => "session_not_found",
         DkgError::StaleAttempt { .. } => "stale_attempt",
         DkgError::SessionAlreadyExists => "session_already_exists",
-        DkgError::AlreadyCompleted(_) => "already_completed",
+        DkgError::AlreadyCompleted(_) => ALREADY_COMPLETED_CATEGORY,
         DkgError::MaxSessionsReached => "max_sessions_reached",
         DkgError::MaxLocalRingsReached { .. } => "max_local_rings_reached",
         DkgError::InvalidInput(_) | DkgError::InvalidParticipantCount(_) => "invalid_input",
@@ -44,6 +49,7 @@ pub(super) fn wire_error(peer: &PeerId, error: &DkgError) -> DkgControlMessage {
         ceremony_id: None,
         attempt_id: None,
         message: dkg_error_category(error).to_string(),
+        category: dkg_error_category(error).to_string(),
     }
 }
 
@@ -85,6 +91,7 @@ pub(super) fn wire_error_for_request(
         ceremony_id: None,
         attempt_id: None,
         message: error.to_string(),
+        category: dkg_error_category(error).to_string(),
     }
 }
 
@@ -102,6 +109,7 @@ pub(super) fn wire_decode_error(peer: &PeerId, error: String) -> DkgControlMessa
         ceremony_id: None,
         attempt_id: None,
         message: "malformed_request".to_string(),
+        category: "malformed_request".to_string(),
     }
 }
 
