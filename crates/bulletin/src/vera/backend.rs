@@ -5,7 +5,7 @@ use crate::{
     error::{BulletinError, Result},
     r#trait::{
         Bulletin, BulletinGovernanceUpdateSubmission, BulletinKind, BulletinWriteKind,
-        RingCancellationPayload, RingFinalizationPayload,
+        RingCancellationPayload, RingFinalizationPayload, ZkTicketAuthPayload, ZkTicketAuthRecord,
     },
 };
 use async_trait::async_trait;
@@ -38,6 +38,30 @@ fn now() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .map(|t| t.as_secs())
         .map_err(error)
+}
+
+fn native_zk_ticket_auth_payload(
+    payload: &ZkTicketAuthPayload,
+) -> vera_client::zk_ticket_auth::ZkTicketAuthPayload {
+    vera_client::zk_ticket_auth::ZkTicketAuthPayload {
+        owner_secret_commitment: payload.owner_secret_commitment.clone(),
+        suite_id: payload.suite_id.clone(),
+        circuit_version: payload.circuit_version as u64,
+        verifying_key: payload.verifying_key.clone(),
+        proving_artifacts_digest: payload.proving_artifacts_digest.clone(),
+    }
+}
+
+fn bulletin_zk_ticket_auth_payload(
+    payload: vera_client::zk_ticket_auth::ZkTicketAuthPayload,
+) -> ZkTicketAuthPayload {
+    ZkTicketAuthPayload {
+        owner_secret_commitment: payload.owner_secret_commitment,
+        suite_id: payload.suite_id,
+        circuit_version: payload.circuit_version as u32,
+        verifying_key: payload.verifying_key,
+        proving_artifacts_digest: payload.proving_artifacts_digest,
+    }
 }
 
 fn prepare_finalization(
@@ -182,6 +206,20 @@ impl VeraBulletin {
             .map_err(error)?;
         self.observe(requested_minimum, response.revision, response.timestamp)?;
         Ok(response.record)
+    }
+
+    async fn zk_ticket_auth_record(
+        &self,
+        object_id: &str,
+    ) -> Result<vera_client::zk_ticket_auth::ZkTicketAuthRead> {
+        let requested_minimum = self.minimum.load(Ordering::Acquire);
+        let response = self
+            .reader
+            .read_zk_ticket_auth(object_id, requested_minimum, &self.trusted)
+            .await
+            .map_err(error)?;
+        self.observe(requested_minimum, response.revision, response.timestamp)?;
+        Ok(response)
     }
 
     async fn completion(
@@ -543,6 +581,109 @@ impl Bulletin for VeraBulletin {
         })
         .await
         .map_err(|_| error("native report session read deadline exceeded"))?
+    }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: String,
+        payload: ZkTicketAuthPayload,
+        expected_revision: u64,
+    ) -> Result<u64> {
+        tokio::time::timeout(self.timeout, async {
+            let next_revision = expected_revision
+                .checked_add(1)
+                .ok_or_else(|| error("zk ticket auth revision overflow"))?;
+            let native_payload = native_zk_ticket_auth_payload(&payload);
+            let current = self.zk_ticket_auth_record(&object_id).await?;
+            if let Some(record) = &current.record {
+                if record.revision == next_revision && record.payload == native_payload {
+                    return Ok(next_revision);
+                }
+            }
+            let request = vera_client::zk_ticket_auth::SetZkTicketAuthRequest {
+                object_id: object_id.clone(),
+                expected_revision,
+                payload: native_payload,
+            };
+            let mut writer = self.writer.lock().await;
+            self.settle(&mut writer).await?;
+            let expiry = now()?
+                .checked_add(120)
+                .ok_or_else(|| error("request expiry overflow"))?;
+            let token = create_scoped_bearer_token(
+                &writer.authority,
+                writer.worker.did(),
+                writer.worker.deployment_id(),
+                now()?,
+                expiry,
+                DelegationScope::SetZkTicketAuth,
+            )
+            .map_err(error)?;
+            writer
+                .prepare_call(
+                    vera_client::zk_ticket_auth::encode_set_zk_ticket_auth(&request, &token)
+                        .map_err(error)?,
+                )
+                .map_err(error)?;
+            self.finish(&mut writer).await?;
+            Ok(next_revision)
+        })
+        .await
+        .map_err(|_| {
+            error("native zk ticket auth deadline exceeded; any pending submission remains durable")
+        })?
+    }
+
+    async fn retire_zk_ticket_auth(&self, object_id: String, expected_revision: u64) -> Result<()> {
+        tokio::time::timeout(self.timeout, async {
+            let current = self.zk_ticket_auth_record(&object_id).await?;
+            if current.record.is_none() {
+                return Ok(());
+            }
+            let request = vera_client::zk_ticket_auth::RetireZkTicketAuthRequest {
+                object_id: object_id.clone(),
+                expected_revision,
+            };
+            let mut writer = self.writer.lock().await;
+            self.settle(&mut writer).await?;
+            let expiry = now()?
+                .checked_add(120)
+                .ok_or_else(|| error("request expiry overflow"))?;
+            let token = create_scoped_bearer_token(
+                &writer.authority,
+                writer.worker.did(),
+                writer.worker.deployment_id(),
+                now()?,
+                expiry,
+                DelegationScope::RetireZkTicketAuth,
+            )
+            .map_err(error)?;
+            writer
+                .prepare_call(
+                    vera_client::zk_ticket_auth::encode_retire_zk_ticket_auth(&request, &token)
+                        .map_err(error)?,
+                )
+                .map_err(error)?;
+            self.finish(&mut writer).await
+        })
+        .await
+        .map_err(|_| {
+            error(
+                "native zk ticket auth retire deadline exceeded; any pending submission remains durable",
+            )
+        })?
+    }
+
+    async fn zk_ticket_auth(&self, object_id: String) -> Result<Option<ZkTicketAuthRecord>> {
+        tokio::time::timeout(self.timeout, async {
+            let current = self.zk_ticket_auth_record(&object_id).await?;
+            Ok(current.record.map(|record| ZkTicketAuthRecord {
+                revision: record.revision,
+                payload: bulletin_zk_ticket_auth_payload(record.payload),
+            }))
+        })
+        .await
+        .map_err(|_| error("native zk ticket auth read deadline exceeded"))?
     }
 
     async fn read(&self, id: String, kind: BulletinKind) -> Result<BulletinPost> {

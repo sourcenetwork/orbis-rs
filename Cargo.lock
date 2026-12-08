@@ -5934,7 +5934,6 @@ dependencies = [
 [[package]]
 name = "jsonrpsee-server"
 version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "futures-util",
  "http",
@@ -11782,7 +11781,6 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vera-app"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11808,7 +11806,6 @@ dependencies = [
 [[package]]
 name = "vera-backend"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11830,7 +11827,6 @@ dependencies = [
 [[package]]
 name = "vera-cli"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "libc",
 ]
@@ -11838,8 +11834,6 @@ dependencies = [
 [[package]]
 name = "vera-client"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0a9ddf6b38c341e29624982bc55f8cdedb7bbca760c46e337a2bc4de806bffa"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11872,7 +11866,6 @@ dependencies = [
 [[package]]
 name = "vera-config"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -11887,7 +11880,6 @@ dependencies = [
 [[package]]
 name = "vera-consensus"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "commonware-codec",
  "parking_lot",
@@ -11898,8 +11890,6 @@ dependencies = [
 [[package]]
 name = "vera-crypto"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbd460fee5bd82f382a9c5434969497f9aacc467bccc9869a2d11b83decb10da"
 dependencies = [
  "ark-bls12-381 0.4.0",
  "ark-ec 0.4.2",
@@ -11924,8 +11914,6 @@ dependencies = [
 [[package]]
 name = "vera-domain"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54985e5917446e9f6aba9c53ab6f86036bbedc7fd3a9fdb6e1e3bcb050409b13"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11946,7 +11934,6 @@ dependencies = [
 [[package]]
 name = "vera-executor"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11968,7 +11955,6 @@ dependencies = [
 [[package]]
 name = "vera-genesis"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11986,7 +11972,6 @@ dependencies = [
 [[package]]
 name = "vera-harness"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -12015,8 +12000,6 @@ dependencies = [
 [[package]]
 name = "vera-identity"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74d6f349f96f9d47b5b17a05ad867eb9ef1acd54a16b5ed9d41b7e21917e7244"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -12025,7 +12008,6 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
@@ -12037,7 +12019,6 @@ dependencies = [
 [[package]]
 name = "vera-jsonrpc"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -12061,8 +12042,6 @@ dependencies = [
 [[package]]
 name = "vera-light-client"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de3376d3a3052209bcdb7346030caf665126bc940db6ccb7bdfb872b46765be7"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -12085,8 +12064,6 @@ dependencies = [
 [[package]]
 name = "vera-modules"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebca491e86c69dcc639477fecd582a5179bfe431f12237cdf52f3870a622708a"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -12110,7 +12087,6 @@ dependencies = [
 [[package]]
 name = "vera-node"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -12163,8 +12139,6 @@ dependencies = [
 [[package]]
 name = "vera-permission"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d45b9a4e35b99adc6e4ecb3d7b81220169a1b28cf33944cb0d5190426965c899"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -12182,7 +12156,6 @@ dependencies = [
 [[package]]
 name = "vera-test-infra"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=966394b4ff600722df6c001427aa9af7d9d196c3#966394b4ff600722df6c001427aa9af7d9d196c3"
 dependencies = [
  "eyre",
  "libc",

@@ -4,9 +4,11 @@ use super::{
     decode_store_document_id, decode_store_key_derivation_id, generate_document_id,
     ring_reshare_sign_state_hash, DemeritConfig, MsgAddRingTrustedAuthRelayByAcp,
     MsgCancelPendingRing, MsgCreateRing, MsgFinalizeRing,
-    MsgFinalizeRingReshareByThresholdSignature, MsgStoreDocumentResponse,
-    MsgStoreKeyDerivationResponse, QueryNodeDemeritsRequest, QueryNodeDemeritsResponse,
-    ReportingConfig, Ring, RingReshareSignState, UpgradeInfo,
+    MsgFinalizeRingReshareByThresholdSignature, MsgRetireZkTicketAuth, MsgSetZkTicketAuth,
+    MsgSetZkTicketAuthResponse, MsgStoreDocumentResponse, MsgStoreKeyDerivationResponse,
+    QueryNodeDemeritsRequest, QueryNodeDemeritsResponse, QueryZkTicketAuthRequest,
+    QueryZkTicketAuthResponse, ReportingConfig, Ring, RingReshareSignState, UpgradeInfo,
+    ZkTicketAuth,
 };
 
 /// Cross-implementation vector: `generate_document_id` must agree byte-for-byte
@@ -344,6 +346,63 @@ fn finalize_ring_reshare_wire_fields_match_vera_proto() {
     assert_eq!(
         hex::encode(msg.encode_to_vec()),
         "0a01631201721a017322020102"
+    );
+}
+
+#[test]
+fn zk_ticket_auth_wire_fields_match_vera_proto() {
+    let msg = MsgSetZkTicketAuth {
+        creator: "c".to_string(),
+        object_id: "o".to_string(),
+        expected_revision: 5,
+        owner_secret_commitment: "aa".to_string(),
+        suite_id: "s".to_string(),
+        circuit_version: 1,
+        verifying_key: "k".to_string(),
+        proving_artifacts_digest: String::new(),
+    };
+    assert_eq!(
+        MsgSetZkTicketAuth::TYPE_URL,
+        "/vera.orbis.MsgSetZkTicketAuth"
+    );
+    assert_eq!(
+        hex::encode(msg.encode_to_vec()),
+        "0a016312016f1805220261612a017330013a016b"
+    );
+
+    let resp = MsgSetZkTicketAuthResponse { revision: 3 };
+    assert_eq!(hex::encode(resp.encode_to_vec()), "0803");
+
+    let msg = MsgRetireZkTicketAuth {
+        creator: "c".to_string(),
+        object_id: "o".to_string(),
+        expected_revision: 2,
+    };
+    assert_eq!(
+        MsgRetireZkTicketAuth::TYPE_URL,
+        "/vera.orbis.MsgRetireZkTicketAuth"
+    );
+    assert_eq!(hex::encode(msg.encode_to_vec()), "0a016312016f1802");
+
+    let req = QueryZkTicketAuthRequest {
+        object_id: "o".to_string(),
+    };
+    assert_eq!(hex::encode(req.encode_to_vec()), "0a016f");
+
+    let resp = QueryZkTicketAuthResponse {
+        zk_ticket_auth: Some(ZkTicketAuth {
+            object_id: "o".to_string(),
+            revision: 3,
+            owner_secret_commitment: "aa".to_string(),
+            suite_id: "s".to_string(),
+            circuit_version: 1,
+            verifying_key: "k".to_string(),
+            proving_artifacts_digest: String::new(),
+        }),
+    };
+    assert_eq!(
+        hex::encode(resp.encode_to_vec()),
+        "0a110a016f10031a026161220173280132016b"
     );
 }
 
