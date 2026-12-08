@@ -237,9 +237,9 @@ impl GatewayNetwork {
         let url = cluster.node(0).rpc_url();
         let client = VeraClient::new(&url);
         let first = client.read_finalized_revision(1, &trusted).await.unwrap();
-        let headers = acp_light_client::header_sync::HeaderChain::connect(
+        let headers = vera_light_client::header_sync::HeaderChain::connect(
             &url.replacen("http://", "ws://", 1),
-            acp_light_client::ProofClient::new(&url, &hex::encode(trusted.encode())).unwrap(),
+            vera_light_client::ProofClient::new(&url, &hex::encode(trusted.encode())).unwrap(),
         )
         .await
         .unwrap();
