@@ -13,6 +13,7 @@ pub mod protocol_version;
 pub mod response_manager;
 pub mod ring;
 pub mod ring_poly_protocol;
+pub mod ticket_spend_cache;
 pub mod wire;
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use crate::dkg::v0::session_state::SessionStateManager;
 use crate::dkg::v0::transport::{CeremonyConfig, MessageId};
 use crate::helpers::defra::DefraNodeConfig;
 use crate::helpers::jti_replay::JtiReplayGuard;
+use crate::helpers::ticket_spend_cache::TicketSpendCache;
 use crate::pet::v0::pending_blind::PetPendingBlindingStore;
 use crate::pet::v0::response_state::PetResponseManager;
 use crate::pre::v0::response_state::PreResponseManager;
@@ -356,6 +357,11 @@ where
     /// own signing key), used when a ring's `pre_share_endpoints` selects Defra-backed
     /// PRE share storage.
     pub defra: Arc<DefraNodeConfig>,
+    /// Node-local double-spend tracking for ZK ticket redemptions, shared
+    /// between the Sign and PRE coordinators -- not chain state, not
+    /// consensus-backed; see [`crate::helpers::ticket_spend_cache`]'s own
+    /// doc comment for why.
+    pub ticket_spend_cache: Arc<TicketSpendCache>,
     /// Relying-party ID this node expects in a passkey-authorized Sign
     /// request's WebAuthn assertion (see `sign::v0::webauthn_auth`). `None`
     /// rejects every such request on this node — the safe default for a
@@ -417,6 +423,7 @@ where
             reporting_state: Arc::new(ReportingState::new()),
             jti_guard: Arc::new(JtiReplayGuard::new()),
             defra: Arc::new(DefraNodeConfig::new()),
+            ticket_spend_cache: Arc::new(TicketSpendCache::new()),
             webauthn_rp_id,
             webauthn_origin,
             email_authenticator,
@@ -441,6 +448,7 @@ where
             .field("sign_response_state", &"<SignResponseManager>")
             .field("reporting_state", &"<ReportingState>")
             .field("defra", &"<DefraNodeConfig>")
+            .field("ticket_spend_cache", &"<TicketSpendCache>")
             .field("webauthn_rp_id", &self.webauthn_rp_id)
             .field("webauthn_origin", &self.webauthn_origin)
             .field("email_authenticator", &self.email_authenticator.is_some())
