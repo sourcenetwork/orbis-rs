@@ -247,7 +247,7 @@ jobs:
   # debug warm-up wouldn't populate the cache the release run reads from).
   compile:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-compile-${{ strategy.job-index }}/spot=pco/cpu=16+32/family=c6*+c7*/disk=large/extras=s3-cache
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-compile-${{ strategy.job-index }}/spot=pco/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     strategy:
@@ -304,7 +304,7 @@ jobs:
   unit:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     needs: compile
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-unit-${{ strategy.job-index }}/spot=pco/cpu=16+32/family=c6*+c7*/disk=large/extras=s3-cache
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-unit-${{ strategy.job-index }}/spot=pco/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     strategy:
@@ -384,7 +384,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'vera'
     name: Integration (${{ matrix.backend }}, ${{ matrix.crypto }}, shard ${{ matrix.shard }}/7)
     needs: [compile, image, vera-image]
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-integration-${{ strategy.job-index }}/spot=false/cpu=16+32/family=c6*+c7*/disk=large/extras=s3-cache
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-integration-${{ strategy.job-index }}/spot=false/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
