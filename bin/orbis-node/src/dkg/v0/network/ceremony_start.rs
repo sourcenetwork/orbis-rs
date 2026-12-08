@@ -900,6 +900,55 @@ where
             crate::metrics::record_dkg_transport_event("control", "reshare_pet_start_duplicate");
             return Ok(ReshareStartOutcome::AlreadyActive(ceremony, attempt));
         }
+        // The live-attempt checks above only catch a *concurrent* second
+        // start: once this node's own attempt finishes, Phase 4 stages its
+        // bundle and detaches the transport (see `complete_reshare_pet_phase4`),
+        // so a later PSS tick (this node's own, or one forwarded from any
+        // other current-committee member — the PSS scheduler keeps retrying
+        // for as long as the ring reports a pending reshare, which can
+        // easily outlast this node's own PET completion) would otherwise
+        // sail through both checks and start a brand new attempt with fresh
+        // dealer randomness. That's not a harmless duplicate the way a
+        // repeated Fresh/Refresh start is: a reshare's new final share
+        // depends on the specific masking randomness each dealer picked for
+        // *that* attempt, so a second attempt's shares are not
+        // Lagrange-compatible with the first's, even though both attempts'
+        // *public* key matches (each dealer's constant term is fixed by
+        // their own existing share). If different new-committee members end
+        // up promoting bundles staged from different attempts, their
+        // "shares of the same key" would not actually interpolate together.
+        // `save_pet` has no such check of its own — it just overwrites — so
+        // this has to be caught here, under the same lock that already
+        // serializes concurrent starts, before a second attempt is ever
+        // broadcast.
+        match PendingReshareBundle::load_pet(&state.local_storage, &ring_id) {
+            Ok(Some(pending))
+                if pending_reshare_bundle_matches_round(
+                    &pending,
+                    &ring.peer_node_keys,
+                    &next_keys,
+                    next_threshold,
+                ) =>
+            {
+                return Err(DkgError::AlreadyCompleted(format!(
+                    "Reshare PET for ring {ring_id} already staged a bundle for this exact \
+                     transition locally; refusing to start a second attempt that would stage a \
+                     different, Lagrange-incompatible share"
+                )));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // Same fail-closed reasoning as `coordinate_fresh_pet`'s
+                // equivalent check: unable to tell whether a matching bundle
+                // is already staged, so a second attempt could just as
+                // easily be the exact double-stage this check exists to
+                // prevent.
+                return Err(DkgError::Storage(format!(
+                    "Reshare PET for ring {ring_id}: failed to check for an already-staged \
+                     bundle before starting; refusing to proceed without that check: {error}"
+                )));
+            }
+        }
 
         let current_routes = resolve_node_routes(&state.bulletin, &ring.peer_node_keys)
             .await
@@ -1738,4 +1787,88 @@ where
     )?);
 
     coordinate_prepared(state, routes, prepare).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::test_helpers::{cleanup_db, test_db_path};
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    /// CodeRabbit (3rd round): `coordinate_reshare_pet`'s dedup only checks
+    /// *live* transport, not a bundle already staged for this exact
+    /// transition. Once this node's own attempt finishes, Phase 4 stages
+    /// its bundle and detaches the transport — so a later PSS tick (which
+    /// keeps retrying for as long as the ring reports a pending reshare,
+    /// easily outlasting this node's own PET completion) must not sail
+    /// through and start a second attempt with fresh dealer randomness:
+    /// a reshare's final share is attempt-specific, not just
+    /// committee/threshold-specific, so a second attempt's shares are not
+    /// Lagrange-compatible with the first's even though both match the same
+    /// *public* key.
+    #[tokio::test]
+    async fn coordinate_reshare_pet_rejects_a_second_start_once_staged() {
+        let db_name = "coordinate_reshare_pet_rejects_second_start_once_staged";
+        let db_path = test_db_path(db_name);
+        let bulletin = Arc::new(DummyBulletin::new().await.expect("DummyBulletin::new"));
+        let app_state =
+            Arc::new(create_test_app_state_with_bulletin(true, bulletin.clone(), db_name).await);
+        let our_key = app_state.node_key.clone();
+        let ring_id = "reshare-pet-second-start-ring";
+        let old_peer_node_keys = vec!["other-old-node".to_string()];
+        let next_keys = vec![our_key.clone()];
+
+        bulletin
+            .set_ring(
+                ring_id.to_string(),
+                RingPayload {
+                    upgrade_info: Default::default(),
+                    ring_pk: "second-start-ring-pk".to_string(),
+                    peer_node_keys: old_peer_node_keys.clone(),
+                    new_peer_node_keys: Some(next_keys.clone()),
+                    new_threshold: Some(1),
+                    threshold: 1,
+                    pss_interval: 86400,
+                    block_number_nonce: 0,
+                    policy_id: Some("test-policy".to_string()),
+                    trusted_auth_relay_dids: None,
+                    reporting: Default::default(),
+                    requires_pet: true,
+                    pet_pk: Some("second-start-ring-pet-pk".to_string()),
+                    pre_share_endpoints: vec![],
+                },
+            )
+            .expect("seed PET reshare announcement");
+
+        // This node's own (hypothetical) first attempt already completed
+        // and staged a bundle for this exact transition — with its
+        // transport attempt already detached, exactly as
+        // `complete_reshare_pet_phase4` leaves it.
+        PendingReshareBundle {
+            bundle: RingShareBundle {
+                share_bytes: Zeroizing::new(vec![1, 2, 3]),
+                public_polynomial: "poly".to_string(),
+                last_pss: 0,
+            },
+            bulletin_post_id: ring_id.to_string(),
+            old_peer_node_keys: old_peer_node_keys.clone(),
+            expected_new_committee: next_keys.clone(),
+            expected_new_threshold: 1,
+        }
+        .save_pet(&app_state.local_storage, ring_id)
+        .expect("seed already-staged PET bundle");
+
+        let result = coordinate_reshare_pet(app_state, &::network::V0, ring_id.to_string()).await;
+
+        assert!(
+            matches!(result, Err(DkgError::AlreadyCompleted(_))),
+            "a second start for an already-staged transition must be rejected via the \
+             completed-result guard, not sail through and start a second attempt with fresh \
+             dealer randomness; got {:?}",
+            result
+        );
+
+        cleanup_db(&db_path);
+    }
 }

@@ -1104,6 +1104,7 @@ async fn test_pss_ring_reshare_bypasses_interval() {
 /// gate is still there as a safety net, so only the main reshare's own
 /// outcome should determine the result.
 #[tokio::test]
+#[serial_test::serial]
 async fn test_pss_ring_requires_pet_reshare_dispatches_both_concurrently() {
     let db_name = "pss_reshare_pet_dispatches_concurrently";
     let (app_state, our_hex, db_path, bulletin) = make_initiator_state(db_name).await;
