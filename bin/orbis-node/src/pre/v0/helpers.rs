@@ -227,11 +227,28 @@ pub fn build_ciphertext_context(
 /// `token.jwt_id` must be non-empty: there is no legacy tolerance for a token
 /// minted before `jti` existed, since a request-unbound signature is exactly
 /// the vulnerability this context exists to close.
+///
+/// `is_ticket_authenticated` must be `true` iff `token` came from
+/// `verify_ticket_evidence`'s ZK ticket branch, not the ordinary JWT path.
+/// A ticket-derived `BearerToken::issued_time` is this *server's* wall-clock
+/// arrival time (`verify_ticket_auth` sets it to the `current_time` the
+/// caller was processing the request at — see `orbis_zk_ticket_core`'s own
+/// doc comment), which the client signing `sign_reader_authorization` has no
+/// way to predict before sending the request — unlike every other
+/// ticket-derived field here (`jwt_id`/`jwt_expiration_time`/`jwt_issuer`/
+/// `resolved_actor` all come straight from the ticket's own
+/// `nonce`/`redemption_deadline`/`ticket_id`, which Bob already knows). So
+/// for a ticket-authenticated request this binds a fixed `0` instead of
+/// `token.issued_time` — freshness still comes from `jwt_expiration_time`
+/// (the ticket's `redemption_deadline`) and `jwt_id` (the ticket's `nonce`),
+/// both already bound here; this field was only ever doing transcript
+/// domain-separation, not freshness, in the ticket path.
 #[allow(clippy::too_many_arguments)]
 pub fn build_reader_authorization_context(
     chain_id: String,
     ring_pk_hex: &str,
     token: &BearerToken<PreClaims>,
+    is_ticket_authenticated: bool,
     resolved_actor: &str,
     object_id: &str,
     rdr_pk_bytes: &[u8],
@@ -255,7 +272,11 @@ pub fn build_reader_authorization_context(
         jwt_subject: token.subject_id.clone(),
         resolved_actor: resolved_actor.to_string(),
         jwt_id: token.jwt_id.clone(),
-        jwt_issued_time: token.issued_time,
+        jwt_issued_time: if is_ticket_authenticated {
+            0
+        } else {
+            token.issued_time
+        },
         jwt_expiration_time: token.expiration_time,
         jwt_not_before: token.not_before,
         object_id: object_id.to_string(),
@@ -352,7 +373,18 @@ pub(crate) async fn requires_pet(
         .map_err(|e| PreError::AuthZ(e.to_string()))?)
 }
 
-/// Recheck the grant for this release mode and the document permission before computing a share.
+/// Recheck the grant for this release mode and the document permission
+/// before computing a share.
+///
+/// Ticket-authenticated requests never run ACP at all (the plan's Finding
+/// 6) -- same skip as `authorize_pre_request`'s and
+/// `handle_reencrypt_request`'s own identical guards around their
+/// `check_policy_access` calls. This is a fourth, independent call site
+/// those two didn't cover: a real gap, found via `zk_ticket_pre_scenario.rs`
+/// actually running this path end to end against a 3-node cluster (a
+/// single-node/local-only run never reaches the inter-node share-request
+/// path this guards). The PET-required re-check above is unaffected either
+/// way, matching the other two call sites' own doc comments on why.
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
     ring: &RingPayload,
@@ -390,14 +422,17 @@ pub(super) async fn check_share_access(
             ));
         }
     }
-    check_policy_access(
-        authz,
-        document,
-        &ctx.object_id,
-        actor,
-        ctx.valid_window.clone(),
-    )
-    .await
+    if ctx.zk_ticket_assertion.is_none() {
+        check_policy_access(
+            authz,
+            document,
+            &ctx.object_id,
+            actor,
+            ctx.valid_window.clone(),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// PET exemption never exempts the document's tag-knowledge proof.

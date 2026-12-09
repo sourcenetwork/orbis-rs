@@ -446,6 +446,7 @@ where
             self.state.bulletin.chain_id(),
             &bulletin_state.ring_payload.ring_pk,
             &authenticated.token,
+            authenticated.zk_ticket_assertion.is_some(),
             &bulletin_state.actor_id,
             &authenticated.object_id,
             &authenticated.rdr_pk,

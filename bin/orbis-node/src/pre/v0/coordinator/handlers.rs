@@ -256,6 +256,7 @@ where
             self.app_state.bulletin.chain_id(),
             &ring_payload.ring_pk,
             &token,
+            ctx.zk_ticket_assertion.is_some(),
             &actor_id,
             &ctx.object_id,
             &ctx.rdr_pk_bytes,

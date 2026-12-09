@@ -423,6 +423,150 @@ impl OrbisClient {
         .await
     }
 
+    /// Calls `PreService.StartPre` with a ZK ticket in place of a JWT/
+    /// WebAuthn/email identity, and decrypts the result locally. Mirrors
+    /// `OrbisClient::submit_sign_with_ticket`'s one-shot shape (Finding 5:
+    /// no node-issued challenge, freshness comes entirely from the
+    /// ticket's own deadline/nonce) for the ticket itself, but keeps PRE's
+    /// usual two-phase ephemeral-reader-keypair shape — Bob still
+    /// generates a fresh reader keypair for this one PRE operation,
+    /// completely independent of the ticket (see `build_pre_challenge`'s
+    /// own doc comment on why key reuse is unsafe; this has nothing to do
+    /// with the ticket being single-use). `object_id`'s target must have a
+    /// registered `ZkTicketAuth` at `ticket`'s own config revision; no ACP
+    /// grant and no bearer JWT are involved — the verified proof plus
+    /// Bob's possession of `t` is the complete authorization (Finding 6).
+    ///
+    /// The reader-key possession check (`rdr_pk_signature`) is built and
+    /// verified exactly as every other PRE path: it proves possession of
+    /// the reader private key, a fact completely independent of ticket
+    /// possession (plan's 2.1 — both are checked, neither substitutes for
+    /// the other). Its transcript's `jwt_issuer`/`resolved_actor` match
+    /// the `zk-ticket:{hex(ticket_id)}` label the server's own
+    /// ticket-derived token carries (`orbis_zk_ticket_core::verify_ticket_auth`);
+    /// `jwt_id` is the ticket's own nonce (hex-encoded, matching the
+    /// server's identical derivation); `jwt_issued_time` is a fixed `0`
+    /// rather than any real timestamp — see
+    /// `orbis-node`'s `build_reader_authorization_context` doc comment for
+    /// why: unlike every other field here, a ticket-derived token's real
+    /// `issued_time` is the *server's own* wall-clock arrival time, which
+    /// this client has no way to predict before signing.
+    #[cfg(feature = "zk-ticket")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_pre_with_ticket(
+        &self,
+        chain_id: String,
+        ring_pk: String,
+        object_id: String,
+        derivation: Option<Vec<u8>>,
+        salt: Option<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &orbis_zk_ticket_core::ZkTicket,
+        restrictions: orbis_zk_ticket_core::PreTicketRestrictions,
+    ) -> Result<Vec<u8>> {
+        // Step 1: always a fresh ephemeral reader keypair — see
+        // `build_pre_challenge`'s doc comment for why reuse is unsafe.
+        let (reader_sk_scalar, reader_pk_point) = crypto::helpers::generate_keypair()
+            .map_err(|e| SdkError::Crypto(format!("failed to generate reader keypair: {e}")))?;
+        let reader_pk_bytes = CryptoSerialize::to_bytes(&reader_pk_point).map_err(|e| {
+            SdkError::Encoding(format!("failed to serialize reader public key: {e}"))
+        })?;
+
+        // Step 2: redeem the ticket for this request's fields. The proof
+        // itself never depends on `rdr_pk` (only the reader-authorization
+        // signature below does) — still computed fresh per call, like
+        // every other field here, never cached across requests.
+        let fields = authn::endpoints::pre::PreFields {
+            object_id: object_id.clone(),
+            rdr_pk: reader_pk_bytes.clone(),
+            derivation: derivation.clone(),
+            salt: salt.clone(),
+        };
+        let evidence =
+            ticket.redeem::<authn::endpoints::pre::PreEndpoint>(&fields, restrictions.clone());
+        let zk_ticket_assertion = Some(proto::v0::pre::ZkTicketAssertion {
+            ticket_id: evidence.ticket_id.clone(),
+            ticket_pubkey: evidence.ticket_pubkey,
+            config_revision: evidence.config_revision,
+            redemption_deadline: evidence.redemption_deadline,
+            nonce: evidence.nonce.clone(),
+            proof: evidence.proof,
+            redemption_tag: evidence.redemption_tag,
+            ticket_signature: evidence.ticket_signature,
+            restrictions: Some(proto::v0::pre::PreTicketRestrictions {
+                allowed_reader_pubkey: restrictions.allowed_reader_pubkey,
+            }),
+        });
+
+        // Step 3: build and sign the request-bound reader-authorization
+        // transcript, matching exactly what the server independently
+        // rebuilds for a ticket-authenticated request (see this method's
+        // own doc comment above for each field's reasoning).
+        let ring_pk_bytes = hex::decode(&ring_pk)
+            .map_err(|e| SdkError::Encoding(format!("failed to decode ring_pk hex: {e}")))?;
+        let valid_window_binding = match (valid_window_start, valid_window_end) {
+            (Some(start), Some(end)) => Some(ValidWindowBinding { start, end }),
+            _ => None,
+        };
+        let ticket_issuer = format!("zk-ticket:{}", hex::encode(&evidence.ticket_id));
+        let reader_auth_context = ReaderAuthorizationContext {
+            chain_id,
+            ring_pk: ring_pk_bytes.clone(),
+            jwt_issuer: ticket_issuer.clone(),
+            jwt_subject: None,
+            resolved_actor: ticket_issuer,
+            jwt_id: hex::encode(&evidence.nonce),
+            jwt_issued_time: 0,
+            jwt_expiration_time: evidence.redemption_deadline,
+            jwt_not_before: None,
+            object_id: object_id.clone(),
+            recipient_pk: reader_pk_bytes.clone(),
+            derivation: derivation.clone(),
+            salt: salt.clone(),
+            valid_window: valid_window_binding,
+            audit_target_object_id: None,
+        };
+        let rdr_pk_signature = ThresholdDealerNode::sign_reader_authorization(
+            &reader_sk_scalar,
+            &reader_pk_point,
+            &reader_auth_context,
+        )
+        .map_err(|e| SdkError::Crypto(format!("failed to sign reader authorization: {e}")))?;
+
+        // Step 4: send to the PRE service for re-encryption.
+        let mut client = PreServiceClient::new(self.channel());
+        let request = StartPreRequest {
+            rdr_pk: reader_pk_bytes,
+            object_id,
+            derivation: derivation.clone(),
+            salt,
+            valid_window: valid_window(valid_window_start, valid_window_end),
+            document: None,
+            rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+                challenge: rdr_pk_signature.challenge,
+                response: rdr_pk_signature.response,
+            }),
+            audit_target_object_id: None,
+            webauthn_assertion: None,
+            email_assertion: None,
+            zk_ticket_assertion,
+        };
+        let response = client
+            .start_pre(tonic::Request::new(request))
+            .await?
+            .into_inner();
+        let pre_response = parse_pre_response(response.encrypted_secret)?;
+
+        decrypt_pre_response(
+            pre_response,
+            reader_sk_scalar,
+            &ring_pk_bytes,
+            derivation.as_deref(),
+        )
+        .await
+    }
+
     /// Runs the on-wire part of a JWT-authenticated PRE request — ephemeral
     /// reader keypair, JWT, signed reader-authorization transcript, the
     /// actual `StartPre` call — and returns the parsed response plus the

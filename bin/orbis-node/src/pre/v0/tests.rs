@@ -151,6 +151,7 @@ fn sign_pre_request(
         dummy_bulletin.chain_id(),
         &ring_payload.ring_pk,
         &decoded_token,
+        false,
         &resolved_actor,
         object_id,
         &reader_pk_bytes,
