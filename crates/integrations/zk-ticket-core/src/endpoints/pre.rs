@@ -28,4 +28,10 @@ impl ZkTicketEndpoint for PreEndpoint {
             salt: fields.salt.clone(),
         }
     }
+
+    fn request_binding(_fields: &PreFields) -> Vec<u8> {
+        // Already bound by `ReaderAuthorizationSignature`'s own, pre-existing
+        // challenge — see `ZkTicketEndpoint::request_binding`'s doc comment.
+        Vec::new()
+    }
 }

@@ -432,6 +432,25 @@ impl GrantAuthorizationStatement {
         }
         Ok(())
     }
+
+    /// The exact bytes Bob signs with `t` to claim this ticket: this
+    /// statement's own canonical encoding, followed by a length-prefixed
+    /// binding to the live request's own content
+    /// (`request_binding` — see [`ZkTicketEndpoint::request_binding`]'s own
+    /// doc comment for why this can't be folded into the statement itself,
+    /// bound into the ZK proof, the way every other field here is). Alice
+    /// fixes every field of the statement offline, before Bob or his
+    /// request exist; `request_binding` is the one piece Bob supplies
+    /// fresh, at redemption, which is exactly why it has to be covered by
+    /// his live signature rather than her offline proof. Both this crate's
+    /// own [`verify_ticket_auth`] and whatever produces `ticket_signature`
+    /// (the SDK/WASM layer, not this crate) must compute this identically —
+    /// the single source of truth for what `t` actually signs.
+    pub fn signing_payload(&self, request_binding: &[u8]) -> Vec<u8> {
+        let mut out = self.canonical_bytes();
+        write_len_prefixed(&mut out, request_binding);
+        out
+    }
 }
 
 impl CanonicalOperation for GrantAuthorizationStatement {
@@ -602,6 +621,25 @@ pub trait ZkTicketEndpoint: authn::endpoints::EndpointAuth {
     /// beyond what the proof itself already binds, same reasoning as
     /// `WebAuthnEndpoint::claims`.
     fn claims(fields: &Self::Fields) -> Self::Claims;
+
+    /// The live request's own content that Bob's `ticket_signature` must
+    /// cover in addition to the statement itself (see
+    /// [`GrantAuthorizationStatement::signing_payload`]) — never part of
+    /// `ticket_operation`'s result, because that's bound into the ZK proof,
+    /// which Alice computes *offline, before this request exists*. Without
+    /// this, `ticket_signature` would cover only fields Alice already fixed
+    /// in advance, making a valid assertion a static blob replayable
+    /// against a *different* request of an observer's choosing — the
+    /// request binding closes exactly that gap.
+    ///
+    /// Sign returns `fields.message_sha256`: nothing else about a Sign
+    /// request varies independently of the statement. PRE returns an empty
+    /// binding: `ReaderAuthorizationSignature` already binds `object_id`
+    /// into its own, pre-existing, ticket-independent challenge (see that
+    /// type's own doc comment for the identical substitution attack it was
+    /// already built to close), so there is nothing left for a ticket to
+    /// additionally bind.
+    fn request_binding(fields: &Self::Fields) -> Vec<u8>;
 }
 
 /// Everything the caller must resolve itself before calling
@@ -675,7 +713,8 @@ pub fn verify_ticket_auth<E: ZkTicketEndpoint>(
     };
     statement.validate()?;
 
-    verify_ticket_signature(&statement, &evidence.ticket_signature)?;
+    let request_binding = E::request_binding(fields);
+    verify_ticket_signature(&statement, &request_binding, &evidence.ticket_signature)?;
 
     let proof = ZkProof::new(evidence.proof.clone())?;
     verifier.verify(
@@ -700,9 +739,11 @@ pub fn verify_ticket_auth<E: ZkTicketEndpoint>(
 }
 
 /// Checks Bob's possession signature — see [`ZkTicketEvidence::ticket_signature`]'s
-/// own doc comment.
+/// own doc comment and [`GrantAuthorizationStatement::signing_payload`] for
+/// why `request_binding` is checked here too, not just the statement.
 fn verify_ticket_signature(
     statement: &GrantAuthorizationStatement,
+    request_binding: &[u8],
     ticket_signature: &[u8],
 ) -> std::result::Result<(), ZkTicketAuthError> {
     let pubkey_bytes: [u8; 32] = statement
@@ -717,7 +758,7 @@ fn verify_ticket_signature(
         .map_err(|_| ZkTicketAuthError::InvalidTicketSignatureLength)?;
     let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
     verifying_key
-        .verify_strict(&statement.canonical_bytes(), &signature)
+        .verify_strict(&statement.signing_payload(request_binding), &signature)
         .map_err(|_| ZkTicketAuthError::TicketSignatureInvalid)
 }
 
@@ -798,6 +839,20 @@ mod tests {
             redemption_deadline: 1_900_000_000,
             nonce: [7; 16],
         }
+    }
+
+    #[test]
+    fn signing_payload_is_deterministic_and_varies_with_request_binding() {
+        let statement = sample_sign();
+        assert_eq!(
+            statement.signing_payload(b"msg-a"),
+            statement.signing_payload(b"msg-a")
+        );
+        assert_ne!(
+            statement.signing_payload(b"msg-a"),
+            statement.signing_payload(b"msg-b")
+        );
+        assert_ne!(statement.signing_payload(b""), statement.canonical_bytes());
     }
 
     #[test]
@@ -1123,7 +1178,7 @@ mod tests {
             redemption_deadline,
             nonce: [7; 16],
         };
-        let signature = signing_key.sign(&statement.canonical_bytes());
+        let signature = signing_key.sign(&statement.signing_payload(&fields.message_sha256));
         ZkTicketEvidence {
             ticket_id: statement.ticket_id.clone(),
             ticket_pubkey: statement.ticket_pubkey.clone(),
@@ -1277,6 +1332,35 @@ mod tests {
         };
         let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
             &ticket_sign_fields(),
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ticket_verification_context(&registered),
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(matches!(
+            result,
+            Err(ZkTicketAuthError::TicketSignatureInvalid)
+        ));
+    }
+
+    #[test]
+    fn verify_ticket_auth_rejects_a_signature_replayed_against_a_different_message() {
+        // The exact substitution attack `request_binding` exists to close:
+        // a validly-signed assertion for one message must not verify
+        // against a *different* message presented at redemption, even
+        // though the statement itself (derivation_id, restrictions, etc.)
+        // is identical either way.
+        let signing_key = ticket_signing_key();
+        let evidence = build_sign_evidence(&signing_key, 1, 1_900_000_000);
+        let registered = registered_ticket_auth();
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let mut other_fields = ticket_sign_fields();
+        other_fields.message_sha256 = vec![9, 9, 9];
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &other_fields,
             SignTicketRestrictions::default(),
             &evidence,
             &ticket_verification_context(&registered),

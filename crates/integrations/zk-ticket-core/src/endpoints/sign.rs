@@ -26,4 +26,8 @@ impl ZkTicketEndpoint for SignEndpoint {
             message_sha256: fields.message_sha256.clone(),
         }
     }
+
+    fn request_binding(fields: &SignFields) -> Vec<u8> {
+        fields.message_sha256.clone()
+    }
 }
