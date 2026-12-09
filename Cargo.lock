@@ -7776,6 +7776,7 @@ dependencies = [
  "orbis-email",
  "orbis-integration-core",
  "orbis-webauthn",
+ "orbis-zk-ticket-core",
  "pre-share",
  "proto",
  "rand 0.8.8",

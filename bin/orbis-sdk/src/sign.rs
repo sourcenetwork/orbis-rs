@@ -186,6 +186,78 @@ impl OrbisClient {
         })
     }
 
+    /// Calls `SignService.StartSign` authorized by redeeming a ZK ticket
+    /// — Finding 5 in the implementation plan: unlike the WebAuthn/email
+    /// paths, there's no node-issued challenge to build ahead of time, so
+    /// this is one call rather than `build_*_challenge` +
+    /// `submit_*_with_evidence`. `ticket` is everything Alice handed Bob
+    /// out of band (see [`orbis_zk_ticket_core::ZkTicket`]'s own doc
+    /// comment); `restrictions` must be the exact value her proof
+    /// authorized, or verification fails closed on every node. No ACP
+    /// grant and no bearer JWT are involved — the verified proof plus
+    /// Bob's possession of `t` is the complete authorization (Finding 6).
+    #[cfg(feature = "zk-ticket")]
+    pub async fn submit_sign_with_ticket(
+        &self,
+        message: Vec<u8>,
+        derivation_id: impl Into<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &orbis_zk_ticket_core::ZkTicket,
+        restrictions: orbis_zk_ticket_core::SignTicketRestrictions,
+    ) -> Result<SignResult> {
+        let derivation_id = derivation_id.into();
+        let fields = authn::endpoints::sign::SignFields {
+            derivation_id: derivation_id.clone(),
+            message_sha256: Sha256::digest(&message).to_vec(),
+        };
+        let evidence =
+            ticket.redeem::<authn::endpoints::sign::SignEndpoint>(&fields, restrictions.clone());
+        let zk_ticket_assertion = Some(proto::v0::sign::ZkTicketAssertion {
+            ticket_id: evidence.ticket_id,
+            ticket_pubkey: evidence.ticket_pubkey,
+            config_revision: evidence.config_revision,
+            redemption_deadline: evidence.redemption_deadline,
+            nonce: evidence.nonce,
+            proof: evidence.proof,
+            redemption_tag: evidence.redemption_tag,
+            ticket_signature: evidence.ticket_signature,
+            restrictions: Some(proto::v0::sign::SignTicketRestrictions {
+                allowed_audience: restrictions.allowed_audience,
+                allowed_claims: restrictions
+                    .allowed_claims
+                    .into_iter()
+                    .map(|c| proto::v0::sign::ZkTicketClaimConstraint {
+                        claim: c.claim,
+                        value: c.value,
+                    })
+                    .collect(),
+                max_jwt_lifetime_secs: restrictions.max_jwt_lifetime_secs,
+                absolute_jwt_deadline: restrictions.absolute_jwt_deadline,
+            }),
+        });
+
+        let mut client = SignServiceClient::new(self.channel());
+        let request = StartSignRequest {
+            message,
+            derivation_id,
+            valid_window: valid_window(valid_window_start, valid_window_end),
+            webauthn_assertion: None,
+            email_assertion: None,
+            zk_ticket_assertion,
+        };
+        let response = client
+            .start_sign(tonic::Request::new(request))
+            .await?
+            .into_inner();
+        Ok(SignResult {
+            status: response.status,
+            message: response.message,
+            created_at: response.created_at,
+            signature: response.signature,
+        })
+    }
+
     /// Calls `SignService.StartSign` with evidence produced for
     /// `pending`'s challenge. `derivation_id` must have been granted (via
     /// ACP) to the identity `evidence` authenticates as; there is no

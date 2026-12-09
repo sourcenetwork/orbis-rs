@@ -552,11 +552,94 @@ pub struct ZkTicketEvidence {
     /// own doc comment on this field.
     pub redemption_tag: Vec<u8>,
     /// Bob's Ed25519 signature, with `ticket_pubkey`, over
-    /// [`GrantAuthorizationStatement::canonical_bytes`] — proves possession
+    /// [`GrantAuthorizationStatement::signing_payload`] — proves possession
     /// of the matching private key `t`, not possession of anything else
     /// (e.g. PRE's own reader key — see `docs/zk-ticket-authorization.md`'s
-    /// "PRE" section on why both are verified independently).
+    /// "PRE" section on why both are verified independently), *and* intent
+    /// behind this exact live request (see [`ZkTicketEndpoint::request_binding`]).
     pub ticket_signature: Vec<u8>,
+}
+
+/// Everything Alice hands Bob out of band to redeem one grant: her
+/// offline-fixed statement fields, the proof she generated against them,
+/// and the private half (`t`) of the ticket key pair she authorized —
+/// everything [`ZkTicketEvidence`] carries except `ticket_signature`
+/// itself, which only Bob (holding `t`) can produce, and only once his
+/// live request's own content exists to bind (see
+/// [`ZkTicketEndpoint::request_binding`]). Nothing here varies between
+/// redemption attempts of the same ticket — [`ZkTicket::redeem`] is a pure
+/// function of this plus the live request.
+///
+/// Lives here, not in the SDK or WASM crate, so both share the exact same
+/// signing logic — the same "one source of truth" reasoning as this
+/// crate's own canonical encoding (see the module doc comment, and 0.11's
+/// own plan note on why the browser package wraps this crate's logic
+/// rather than reimplementing it).
+#[derive(Debug, Clone)]
+pub struct ZkTicket {
+    pub ticket_id: Vec<u8>,
+    /// The ticket's own private key `t` (raw Ed25519 seed, 32 bytes).
+    /// Alice generates this fresh per ticket and never keeps a copy —
+    /// handing it to Bob *is* what authorizes him, and only him, to
+    /// redeem this one grant.
+    pub ticket_signing_key: [u8; 32],
+    pub network_id: String,
+    pub ring_id: String,
+    pub config_revision: u64,
+    pub redemption_deadline: u64,
+    pub nonce: [u8; 16],
+    pub proof: Vec<u8>,
+    pub redemption_tag: Vec<u8>,
+}
+
+impl ZkTicket {
+    /// Builds the exact [`GrantAuthorizationStatement`] this ticket's proof
+    /// was generated against (`account_scope` reconstructed from `fields`
+    /// exactly as a node would — see [`ZkTicketEndpoint::target_object_id`]
+    /// and Finding 7 in the implementation plan), signs its
+    /// [`GrantAuthorizationStatement::signing_payload`] with `t`, and
+    /// returns the complete [`ZkTicketEvidence`] ready to attach to a
+    /// request. Call once per redemption — a single-use ticket has nothing
+    /// to gain from calling this twice for the same request, and calling
+    /// it for two *different* requests produces two independently-rejected
+    /// redemptions once the node-local `TicketSpendCache` (the
+    /// implementation plan's 0.6) sees the first.
+    pub fn redeem<E: ZkTicketEndpoint>(
+        &self,
+        fields: &E::Fields,
+        restrictions: E::Restrictions,
+    ) -> ZkTicketEvidence {
+        use ed25519_dalek::Signer;
+
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&self.ticket_signing_key);
+        let ticket_pubkey = signing_key.verifying_key().to_bytes().to_vec();
+        let statement = GrantAuthorizationStatement {
+            ticket_id: self.ticket_id.clone(),
+            ticket_pubkey: ticket_pubkey.clone(),
+            network_id: self.network_id.clone(),
+            ring_id: self.ring_id.clone(),
+            account_scope: E::target_object_id(fields).as_bytes().to_vec(),
+            config_revision: self.config_revision,
+            operation: E::ticket_operation(fields, restrictions),
+            redemption_deadline: self.redemption_deadline,
+            nonce: self.nonce,
+        };
+        let request_binding = E::request_binding(fields);
+        let ticket_signature = signing_key
+            .sign(&statement.signing_payload(&request_binding))
+            .to_bytes()
+            .to_vec();
+        ZkTicketEvidence {
+            ticket_id: self.ticket_id.clone(),
+            ticket_pubkey,
+            config_revision: self.config_revision,
+            redemption_deadline: self.redemption_deadline,
+            nonce: self.nonce.to_vec(),
+            proof: self.proof.clone(),
+            redemption_tag: self.redemption_tag.clone(),
+            ticket_signature,
+        }
+    }
 }
 
 /// Errors from [`verify_ticket_auth`] — this crate's complete ticket
@@ -1342,6 +1425,60 @@ mod tests {
             result,
             Err(ZkTicketAuthError::TicketSignatureInvalid)
         ));
+    }
+
+    #[test]
+    fn zk_ticket_redeem_produces_evidence_verify_ticket_auth_accepts() {
+        // The client-side half (`ZkTicket::redeem`) and the server-side
+        // half (`verify_ticket_auth`) must agree on exactly what gets
+        // signed — this is the one test that exercises both together,
+        // rather than each independently against hand-built fixtures.
+        let signing_key = ticket_signing_key();
+        let ticket = ZkTicket {
+            ticket_id: vec![1, 2, 3],
+            ticket_signing_key: signing_key.to_bytes(),
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            config_revision: 1,
+            redemption_deadline: 1_900_000_000,
+            nonce: [7; 16],
+            proof: vec![0u8; 16],
+            redemption_tag: vec![1, 1, 1],
+        };
+        let fields = ticket_sign_fields();
+        let evidence = ticket.redeem::<authn::endpoints::sign::SignEndpoint>(
+            &fields,
+            SignTicketRestrictions::default(),
+        );
+
+        let registered = ZkTicketAuth {
+            revision: 1,
+            owner_secret_commitment: vec![9; 32],
+            verifier: ZkVerifierConfig {
+                suite_id: ZkSuiteId::Groth16Bls12381V1,
+                circuit_version: 1,
+                verifying_key: vec![0u8; 128],
+                proving_artifacts_digest: None,
+            },
+        };
+        let ctx = TicketVerificationContext {
+            network_id: "9000",
+            ring_id: "ring-1",
+            account_scope: fields.derivation_id.as_bytes(),
+            registered: &registered,
+        };
+        let verifier = StubVerifier {
+            should_succeed: true,
+        };
+        let result = verify_ticket_auth::<authn::endpoints::sign::SignEndpoint>(
+            &fields,
+            SignTicketRestrictions::default(),
+            &evidence,
+            &ctx,
+            &verifier,
+            1_000_000_000,
+        );
+        assert!(result.is_ok());
     }
 
     #[test]
