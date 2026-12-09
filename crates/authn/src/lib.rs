@@ -2,16 +2,27 @@ mod did_key;
 
 pub mod endpoints;
 pub mod error;
+// `JwtSigner` needs `ring` (no `wasm32-unknown-unknown` support -- it
+// shells out to a C compiler); `extract_bearer_token`/`add_auth_header`/
+// `create_authenticated_request` need `tonic` (and so `tokio`/`mio`, also
+// unavailable there). Both live in this one module, gated together behind
+// `native` -- see that feature's own doc comment in `Cargo.toml`.
+#[cfg(feature = "native")]
 pub mod jwt_builder;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use error::{AuthNError, Result};
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fmt::Debug;
+#[cfg(feature = "native")]
+use {
+    base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine},
+    jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation},
+    serde::de::DeserializeOwned,
+    std::fmt::Debug,
+};
 
 // Re-export commonly used items from jwt_builder
+#[cfg(feature = "native")]
 pub use jwt_builder::{
     add_auth_header, create_authenticated_request, extract_bearer_token, JwtSigner, TokenMetadata,
 };
@@ -154,6 +165,7 @@ pub fn did_from_email_address(address: &str) -> String {
 /// let token: BearerToken<()> =
 ///     resolve_jwt_did(token_str, current_time, max_lifetime, max_jwt_bytes, clock_skew)?;
 /// ```
+#[cfg(feature = "native")]
 pub fn resolve_jwt_did<T>(
     token_str: &str,
     current_time: u64,

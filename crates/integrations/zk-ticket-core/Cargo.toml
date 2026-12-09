@@ -9,7 +9,7 @@ readme = "README.md"
 
 [dependencies]
 orbis-integration-core = { workspace = true }
-authn = { path = "../../authn" }
+authn = { path = "../../authn", default-features = false }
 # Ticket-possession verification (Bob's signature over the exact
 # redemption, proving he holds `t` matching the ticket's own `T`) is
 # suite-independent protocol logic, not an Arkworks/BLS type -- it stays
@@ -19,6 +19,17 @@ ed25519-dalek = "3"
 hex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+# Forwarded straight through to `authn`'s own identically-named feature —
+# this crate itself never touches `authn`'s `JwtSigner`/gRPC request helpers
+# (only its plain `SignFields`/`PreFields`/`*Endpoint` types), but
+# `orbis-node` depends on this crate *and* on `authn`'s native side
+# directly, so the default stays on for that existing, unmodified caller.
+# `orbis-zk-ticket-wasm` (its own standalone crate, not a workspace member
+# -- see its own `Cargo.toml`) is the one consumer that turns it off.
+[features]
+default = ["native"]
+native = ["authn/native"]
 
 [lints]
 workspace = true

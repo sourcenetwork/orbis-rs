@@ -7,19 +7,40 @@ license.workspace = true
 
 [dependencies]
 bs58 = "0.5"
-ring = "0.17"
+ring = { version = "0.17", optional = true }
 ed25519-dalek = "3"
 p256.workspace = true
 thiserror = { workspace = true }
 serde = { workspace = true }
-base64 = { workspace = true }
-jsonwebtoken = "9"
-pkcs8 = { version = "0.10.2", features = ["alloc"] }
-tonic = { workspace = true }
-zeroize = { workspace = true }
+base64 = { workspace = true, optional = true }
+# `ring` (via `jsonwebtoken`'s own unconditional dependency on it) has no
+# `wasm32-unknown-unknown` support at all -- it shells out to a C compiler
+# for its crypto primitives. See the `native` feature's own doc comment.
+jsonwebtoken = { version = "9", optional = true }
+pkcs8 = { version = "0.10.2", features = ["alloc"], optional = true }
+tonic = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 sha2 = { workspace = true }
-rand = { workspace = true }
+rand = { workspace = true, optional = true }
 hex = { workspace = true }
+
+# On by default (every existing native caller wants `resolve_jwt_did`'s real
+# JWT verification and `jwt_builder`'s `JwtSigner`/gRPC request helpers --
+# the whole chain pulls `ring` and `tonic`, and so `tokio`/`mio`); off for a
+# `wasm32-unknown-unknown` consumer like `orbis-zk-ticket-wasm`, which only
+# needs the plain claims/endpoint types below and never validates or mints
+# a real JWT itself.
+[features]
+default = ["native"]
+native = [
+    "dep:tonic",
+    "dep:ring",
+    "dep:jsonwebtoken",
+    "dep:base64",
+    "dep:pkcs8",
+    "dep:zeroize",
+    "dep:rand",
+]
 
 [lints]
 workspace = true
