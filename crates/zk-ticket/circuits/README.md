@@ -4,7 +4,7 @@ This is task 0.4 of the ZK ticket authorization plan
 (`docs/zk-ticket-authorization.md`): a strawman Circom circuit implementing
 the grant-binding relation, drafted for review before anything
 production-facing depends on its exact shape. Task 0.3
-(`crates/integrations/zk-groth16`, package `orbis-zk-groth16`) is now built
+(`crates/zk-ticket/groth16`, package `orbis-zk-groth16`) is now built
 against it — see that crate's own README — but the circuit itself is still
 the unreviewed strawman described here; everything in Phase 1/2 still
 depends on both together being reviewed before going live.
@@ -65,7 +65,7 @@ reference Poseidon implementation over this field.
 
 ## Why Groth16 verification needs its own dependency tree
 
-`orbis-zk-groth16` (task 0.3, built in `crates/integrations/zk-groth16`)
+`orbis-zk-groth16` (task 0.3, built in `crates/zk-ticket/groth16`)
 uses `ark-groth16` + `ark-bls12-381` + `taceo-circom-types` (the last one
 converts snarkjs' JSON proof/vk format into Arkworks types). `taceo-circom-types` hard-pins
 arkworks `0.6.x`. The rest of this workspace (`crates/crypto`, etc.) is on
@@ -134,6 +134,40 @@ powers-of-tau and circuit-specific setup that produced
 (no real multi-party ceremony) — whoever ran it knows the toxic waste, so
 anyone who reused this exact setup for anything real could forge proofs
 against it.
+
+## `e2e-setup/`
+
+A second, separate circuit-specific setup (own powers-of-tau, own zkey, own
+verifying key — not the same ceremony as `fixtures/`'s), built the same
+throwaway, single-party way and committed for the same reason: generating
+it needs the real `circom`/`snarkjs` toolchain, which a test shouldn't have
+to redo on every run. Used by
+`bin/orbis-node/src/tests/e2e/zk_ticket_sign_scenario.rs` (and, once built,
+its PRE counterpart) to generate a *fresh* witness/proof at test time,
+bound to whatever `network_id`/`ring_id` that specific test run's
+provisioned environment actually gets — unlike `fixtures/`'s proofs, which
+are for a fixed, hand-chosen statement, this setup's proving/verifying
+keys are reused across runs but every proof itself is generated live.
+
+- `grant_binding.wasm` + `generate_witness.js` + `witness_calculator.js` —
+  the witness calculator (circom's `build/grant_binding_js/` output; all
+  three files are required together — `generate_witness.js` loads
+  `witness_calculator.js` as a sibling).
+- `circuit_final.zkey` — the proving key. Larger than anything else
+  committed in this directory (~1.2 MB) because, unlike `fixtures/`'s
+  verifying-key-only artifacts, generating a *fresh* proof per test run
+  needs the proving key itself, not just the means to verify one — safe to
+  commit only because this setup is already throwaway by construction, the
+  same reasoning as `example_verification_key.json` above.
+- `verification_key.json` — registered on-chain (via `set_zk_ticket_auth`)
+  for the test's `KeyDerivation`, the same raw-JSON-bytes format
+  `orbis-zk-groth16::checked_verifying_key` already expects.
+
+Confirmed working end to end when generated (2026-12-09): a witness built
+from the existing `fixtures/example_input.json` and proved against
+`circuit_final.zkey` produces the exact same public inputs as
+`fixtures/example_public.json`, and `snarkjs groth16 verify` against
+`verification_key.json` succeeds.
 
 ## What's still open (beyond the domain separator and Poseidon review above)
 

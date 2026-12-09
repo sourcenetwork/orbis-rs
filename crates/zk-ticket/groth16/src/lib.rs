@@ -12,9 +12,9 @@
 //! itself stays free of Arkworks types so that this crate's Arkworks
 //! `0.6.x` dependency tree never has to agree with the rest of this
 //! workspace's Arkworks `0.4.x` tree — see this crate's `Cargo.toml` and
-//! `circuits/zk-ticket-auth/README.md`.
+//! `crates/zk-ticket/circuits/README.md`.
 //!
-//! The circuit this verifies against is `circuits/zk-ticket-auth/grant_binding.circom`
+//! The circuit this verifies against is `crates/zk-ticket/circuits/grant_binding.circom`
 //! — an explicitly **unreviewed strawman** (see that circuit's own
 //! `README.md`). The exact public-input encoding below (order, field
 //! reduction for each value) is this crate's concrete pinning of that
@@ -180,7 +180,7 @@ mod tests {
     use orbis_zk_ticket_core::{ClaimConstraint, SignTicketRestrictions, ZkTicketOperation};
     use std::path::Path;
 
-    const FIXTURES: &str = "../../../circuits/zk-ticket-auth/fixtures";
+    const FIXTURES: &str = "../../../crates/zk-ticket/circuits/fixtures";
 
     fn read_fixture(name: &str) -> Vec<u8> {
         std::fs::read(Path::new(FIXTURES).join(name))
@@ -198,7 +198,7 @@ mod tests {
 
     /// Exactly the statement used to produce
     /// `fixtures/grant_example_{proof,public}.json` -- see
-    /// `circuits/zk-ticket-auth/README.md` and this crate's own module doc
+    /// `crates/zk-ticket/circuits/README.md` and this crate's own module doc
     /// comment. Changing any field here without regenerating those fixtures
     /// will make `verifies_a_real_statement_grounded_proof` fail, which is
     /// the point: it's exercising the real canonical-encoding ->
@@ -238,7 +238,7 @@ mod tests {
     // owner_secret_commitment / redemption_tag bytes below are the big-endian
     // encoding of the exact Fr values snarkjs computed as `commitment` /
     // `authTag` for `grounded_statement()` -- see
-    // `circuits/zk-ticket-auth/README.md`'s regeneration steps for how to
+    // `crates/zk-ticket/circuits/README.md`'s regeneration steps for how to
     // reproduce these.
     fn grounded_owner_secret_commitment() -> Vec<u8> {
         hex_decode("7235632be31b4750393b9a4c88e8fda6ff430e761e2022567f809359ffe77ebe")

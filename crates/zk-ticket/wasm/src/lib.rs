@@ -24,11 +24,15 @@
 //!
 //! Every exported function takes/returns plain JSON strings rather than
 //! `#[wasm_bindgen]`-annotated structs — simpler marshaling, and the exact
-//! same shapes a native Rust caller (`cli-tool`'s future test support,
-//! 0.12) can use without going through JS at all.
+//! same shapes a native Rust caller could use without going through JS at
+//! all (0.12, a `cli-tool` command built on exactly that, was investigated
+//! and dropped — see the implementation plan's own note on why a ticket's
+//! proof can never be redeemed against an arbitrary node this way; the
+//! real end-to-end proof moved to 1.5's Docker e2e test instead, which
+//! reuses this crate's math via `orbis-zk-ticket-poseidon` below, not this
+//! crate itself).
 
-mod poseidon;
-mod poseidon_constants;
+use orbis_zk_ticket_poseidon as poseidon;
 
 use authn::endpoints::sign::SignEndpoint;
 use ff::PrimeField;
@@ -83,7 +87,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 /// bytes, far more than the ~255-bit field modulus needs for negligible
 /// bias — then folded into a field element, since this strawman's `K` is a
 /// bare field element, not bytes hashed down to one; see
-/// `circuits/zk-ticket-auth/README.md`'s "Private witness" note) and
+/// `crates/zk-ticket/circuits/README.md`'s "Private witness" note) and
 /// computes the commitment `C = Poseidon(DOMAIN, scope, K)` she registers
 /// via `set_zk_ticket_auth`. `account_scope` must be the exact string a
 /// future grant's target will use (Finding 7 in the implementation plan:

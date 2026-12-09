@@ -1,14 +1,22 @@
 //! Poseidon-over-BLS12-381 permutation, mirroring
-//! `circuits/zk-ticket-auth/poseidon_bls12381.circom` exactly (same
+//! `crates/zk-ticket/circuits/poseidon_bls12381.circom` exactly (same
 //! constants, same round schedule, same S-box placement) — this crate's
 //! own copy, not a reimplementation of a different design. **NOT
 //! reviewed** — see that circuit's own `README.md`: this hand-rolled
 //! permutation is "the first security-relevant choice in this strawman
 //! that most needs real review." Correctness here is checked only against
 //! this workspace's own committed fixtures
-//! (`circuits/zk-ticket-auth/fixtures/example_{input,public}.json`), which
+//! (`crates/zk-ticket/circuits/fixtures/example_{input,public}.json`), which
 //! were themselves produced by the real circom/snarkjs toolchain — see
 //! this module's own tests.
+//!
+//! Lives in its own crate (not inlined into `zk-ticket-wasm` or an e2e
+//! test) specifically so there is exactly one of these: both the browser
+//! package (`crates/zk-ticket/wasm`, via a path dependency
+//! crossing back into this crate from its own standalone `[workspace]`)
+//! and native test code that needs to generate a real witness (e.g. the
+//! `zk_ticket_sign_scenario` Docker e2e test) share this one
+//! implementation rather than each carrying a drifting copy.
 //!
 //! `jubjub::Fq` (`== bls12_381::Scalar`) is the field, matching this
 //! workspace's existing convention for BLS12-381 scalar-field arithmetic
@@ -68,13 +76,13 @@ fn permute<const T: usize>(mut state: [Fq; T], c: &[[&str; T]; 64], m: &[[&str; 
 
 /// `PoseidonBls12381T3([a, b])` — two-input hash (state width 3: a leading
 /// zero plus the two inputs).
-pub(crate) fn poseidon_t3(inputs: [Fq; 2]) -> Fq {
+pub fn poseidon_t3(inputs: [Fq; 2]) -> Fq {
     let state = [Fq::ZERO, inputs[0], inputs[1]];
     permute::<3>(state, &T3_C, &T3_M)[0]
 }
 
 /// `PoseidonBls12381T4([a, b, c])` — three-input hash (state width 4).
-pub(crate) fn poseidon_t4(inputs: [Fq; 3]) -> Fq {
+pub fn poseidon_t4(inputs: [Fq; 3]) -> Fq {
     let state = [Fq::ZERO, inputs[0], inputs[1], inputs[2]];
     permute::<4>(state, &T4_C, &T4_M)[0]
 }
@@ -88,7 +96,7 @@ pub(crate) fn poseidon_t4(inputs: [Fq; 3]) -> Fq {
 /// `redemption_tag`. Works for any byte length, unlike a fixed-width
 /// little-endian trick, since `account_scope` in particular is an
 /// arbitrary-length UTF-8 object id.
-pub(crate) fn scalar_from_be_bytes_mod_order(bytes: &[u8]) -> Fq {
+pub fn scalar_from_be_bytes_mod_order(bytes: &[u8]) -> Fq {
     let base = Fq::from(256u64);
     bytes
         .iter()
@@ -98,7 +106,7 @@ pub(crate) fn scalar_from_be_bytes_mod_order(bytes: &[u8]) -> Fq {
 /// This crate's own copy of the circuit's hardcoded domain separator —
 /// see `grant_binding.circom`'s own comment: "STRAWMAN placeholder -- not
 /// a reviewed domain separator."
-pub(crate) const DOMAIN: u64 = 424_242_424_242;
+pub const DOMAIN: u64 = 424_242_424_242;
 
 #[cfg(test)]
 mod tests {
@@ -108,7 +116,7 @@ mod tests {
         Fq::from_str_vartime(s).unwrap()
     }
 
-    /// `circuits/zk-ticket-auth/fixtures/example_input.json`/`example_public.json`
+    /// `crates/zk-ticket/circuits/fixtures/example_input.json`/`example_public.json`
     /// — a hand-chosen, full witness (`k`, `scope`, `grantHash` private/public
     /// inputs plus the `commitment`/`authTag` the real circom/snarkjs
     /// toolchain computed for them). Matching this exactly is what proves
@@ -127,7 +135,7 @@ mod tests {
         assert_eq!(poseidon_t3([k, grant_hash]), expected_auth_tag);
     }
 
-    /// `circuits/zk-ticket-auth/fixtures/grant_example_public.json`'s
+    /// `crates/zk-ticket/circuits/fixtures/grant_example_public.json`'s
     /// `grantHash` entry — the real `SHA-256(canonical_bytes(statement))`
     /// of `orbis-zk-groth16`'s own `grounded_statement()` fixture
     /// (reproduced here verbatim; see that crate's test module), reduced

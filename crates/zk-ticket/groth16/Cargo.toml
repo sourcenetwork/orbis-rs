@@ -14,7 +14,7 @@ readme = "README.md"
 # 0.6.x itself, and the two Arkworks major versions produce incompatible
 # Rust types across a crate boundary. `orbis-zk-ticket-core` (the trait this
 # crate implements) stays Arkworks-free by design precisely so this split is
-# possible -- see circuits/zk-ticket-auth/README.md for the full story
+# possible -- see crates/zk-ticket/circuits/README.md for the full story
 # (confirmed by a hands-on toolchain spike before this crate was written).
 [dependencies]
 orbis-integration-core = { workspace = true }

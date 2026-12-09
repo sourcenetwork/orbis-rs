@@ -20,8 +20,9 @@ members = [
     "crates/integrations/core",
     "crates/integrations/webauthn",
     "crates/integrations/email",
-    "crates/integrations/zk-ticket-core",
-    "crates/integrations/zk-groth16",
+    "crates/zk-ticket/core",
+    "crates/zk-ticket/poseidon",
+    "crates/zk-ticket/groth16",
     "bin/example-integrations/passkey-sign",
     "bin/example-integrations/yubikey-sign",
     "bin/example-integrations/email-decrypt",
@@ -51,8 +52,9 @@ license = "MIT OR Apache-2.0"
 orbis-integration-core = { path = "crates/integrations/core" }
 orbis-webauthn = { path = "crates/integrations/webauthn" }
 orbis-email = { path = "crates/integrations/email" }
-orbis-zk-ticket-core = { path = "crates/integrations/zk-ticket-core" }
-orbis-zk-groth16 = { path = "crates/integrations/zk-groth16" }
+orbis-zk-ticket-core = { path = "crates/zk-ticket/core" }
+orbis-zk-ticket-poseidon = { path = "crates/zk-ticket/poseidon" }
+orbis-zk-groth16 = { path = "crates/zk-ticket/groth16" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
@@ -63,10 +65,10 @@ acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 vera-client = "=0.2.0"
 vera-crypto = "=0.2.0"
 vera-domain = "=0.2.0"
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
 vera-identity = "=0.2.0"
 vera-modules = "=0.2.0"
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -116,31 +118,27 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tempfile = "3"
 
-# TEMPORARY, for zk-ticket-auth development: every vera.rs crate below is
-# pinned to the local checkout at ../vera.rs instead of the published
-# crates.io 0.2.0 release / the git rev pin above, so this repo can build
-# against in-progress vera.rs changes (zk_ticket_auth) before they're
-# released. Pinning only the touched crates and leaving the rest on
-# crates.io/the old git rev produces duplicate-type errors (the local
-# checkout has drifted from that rev), so all of them move together. Revert
-# this whole block and restore the plain "=0.2.0"/git-rev pins above once
-# vera.rs publishes a release that includes these changes.
-[patch."https://github.com/sourcenetwork/vera.rs"]
-vera-client = { path = "../vera.rs/crates/vera-client" }
-vera-crypto = { path = "../vera.rs/crates/vera-crypto" }
-vera-domain = { path = "../vera.rs/crates/vera-domain" }
-vera-harness = { path = "../vera.rs/crates/vera-harness" }
-vera-identity = { path = "../vera.rs/crates/vera-identity" }
-vera-light-client = { path = "../vera.rs/crates/vera-light-client" }
-vera-modules = { path = "../vera.rs/crates/vera-modules" }
-vera-node = { path = "../vera.rs/crates/vera-node" }
-vera-permission = { path = "../vera.rs/crates/vera-permission" }
-
+# TEMPORARY, for zk-ticket-auth development: `vera-harness`/`vera-node`
+# above are pinned directly to a specific commit on the in-progress,
+# unmerged `add-zk-ticket-auth` branch (pushed to origin), not the old
+# merged-and-released rev -- every other vera.rs crate they path-depend on
+# internally (vera-client, vera-crypto, ...) resolves transitively through
+# that same git checkout, so bumping just these two is enough; Cargo
+# rejects a `[patch]` entry that points a git dependency at a different rev
+# of the very same repository URL ("patches must point to different
+# sources"), so this can't be done as a patch the way the crates.io side
+# below is. The crates below that still default to crates.io's published
+# 0.2.0 release (not reached via `vera-harness`/`vera-node`'s own internal
+# graph) are patched the normal way, to the same commit, so every copy of
+# each one resolves to one single version instead of two drifted ones.
+# Revert all of this -- the rev bump above and the patch block below --
+# and restore the plain "=0.2.0"/old git-rev pins once vera.rs publishes a
+# release that includes these changes.
 [patch.crates-io]
-vera-client = { path = "../vera.rs/crates/vera-client" }
-vera-crypto = { path = "../vera.rs/crates/vera-crypto" }
-vera-domain = { path = "../vera.rs/crates/vera-domain" }
-vera-identity = { path = "../vera.rs/crates/vera-identity" }
-vera-light-client = { path = "../vera.rs/crates/vera-light-client" }
-vera-modules = { path = "../vera.rs/crates/vera-modules" }
-vera-permission = { path = "../vera.rs/crates/vera-permission" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }

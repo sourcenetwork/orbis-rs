@@ -21,11 +21,11 @@ to Arkworks types) hard-pins Arkworks `0.6.x`. The rest of this workspace
 produce incompatible Rust types across a crate boundary, so this crate's
 `0.6.x` dependency tree stays isolated here — `orbis-zk-ticket-core` never
 sees an Arkworks type. This was confirmed with a hands-on toolchain spike
-before any of this was built; see `circuits/zk-ticket-auth/README.md`.
+before any of this was built; see `crates/zk-ticket/circuits/README.md`.
 
 ## Status
 
-The circuit this verifies against (`circuits/zk-ticket-auth/grant_binding.circom`)
+The circuit this verifies against (`crates/zk-ticket/circuits/grant_binding.circom`)
 is an explicit, unreviewed strawman. This crate's exact public-input
 encoding is this crate's own concrete pinning of that circuit's
 currently-illustrative wire format — both are pending real cryptographic
@@ -40,6 +40,6 @@ outside this crate's own build) against the exact public inputs this
 crate's own code derives from that statement. If the Rust-side
 reconstruction (field reduction, public-input order) ever drifts from what
 the circuit expects, this is the test that catches it. The fixture proof,
-public inputs, and verifying key live in `circuits/zk-ticket-auth/fixtures/`
+public inputs, and verifying key live in `crates/zk-ticket/circuits/fixtures/`
 — see that directory's README for how they were produced and how to
 regenerate them.

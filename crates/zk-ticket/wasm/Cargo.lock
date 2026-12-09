@@ -531,6 +531,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbis-zk-ticket-poseidon"
+version = "0.0.1"
+dependencies = [
+ "ff",
+ "jubjub",
+]
+
+[[package]]
 name = "orbis-zk-ticket-wasm"
 version = "0.0.1"
 dependencies = [
@@ -544,6 +552,7 @@ dependencies = [
  "num-bigint",
  "orbis-integration-core",
  "orbis-zk-ticket-core",
+ "orbis-zk-ticket-poseidon",
  "rand",
  "serde",
  "serde_json",

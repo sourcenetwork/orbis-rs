@@ -24,8 +24,17 @@ license = "MIT OR Apache-2.0"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-orbis-zk-ticket-core = { path = "../zk-ticket-core", default-features = false }
-orbis-integration-core = { path = "../core" }
+orbis-zk-ticket-core = { path = "../core", default-features = false }
+orbis-integration-core = { path = "../../integrations/core" }
+# The Poseidon-over-BLS12-381 permutation itself — factored into its own
+# crate (an ordinary main-workspace member, not standalone like this one;
+# it has none of this crate's problem dependencies) so native test code
+# that also needs to generate a real witness (the `zk_ticket_sign_scenario`
+# Docker e2e test) shares this exact implementation instead of carrying a
+# second, drifting copy. This path dependency crosses back into the main
+# workspace from this crate's own independent resolve root — the same
+# direction already proven safe for `orbis-zk-ticket-core`/`authn` above.
+orbis-zk-ticket-poseidon = { path = "../poseidon" }
 # `default-features = false` drops `authn`'s `grpc` feature (and so `tonic`,
 # and so `tokio`/`mio` — a native-only async IO stack that cannot compile
 # for `wasm32-unknown-unknown` at all). This crate only needs `authn`'s
@@ -52,14 +61,14 @@ getrandom-0_4 = { package = "getrandom", version = "0.4", features = ["wasm_js"]
 # `jubjub::Fq` (== `bls12_381::Scalar`, this workspace's existing convention
 # for BLS12-381 scalar-field arithmetic — see
 # `crates/crypto/src/jubjub/poseidon.rs`) is the field this crate's Poseidon
-# permutation runs over, matching `circuits/zk-ticket-auth/poseidon_bls12381.circom`
+# permutation runs over, matching `crates/zk-ticket/circuits/poseidon_bls12381.circom`
 # exactly. See that module's own doc comment for why this crate needs its
 # own hand-rolled permutation rather than reusing `crates/crypto`'s.
 jubjub = "0.11.1"
 ff = "0.14"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 # Decimal-string encoding for circuit witness inputs (snarkjs' own JSON
-# convention — see `circuits/zk-ticket-auth/fixtures/example_input.json`).
+# convention — see `crates/zk-ticket/circuits/fixtures/example_input.json`).
 # `ff`/`jubjub` give canonical byte representations, not decimal strings.
 num-bigint = "0.4"
 sha2 = "0.10"

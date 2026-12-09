@@ -12,7 +12,7 @@ publish = false
 # (../../bls12381_poseidon_constants.circom), not production code. Keeping it
 # out of the workspace keeps poseidon-paramgen's arkworks 0.4.x dependency
 # tree from ever being resolved alongside orbis-zk-groth16's arkworks 0.6.x
-# tree (see circuits/zk-ticket-auth/README.md).
+# tree (see crates/zk-ticket/circuits/README.md).
 
 [dependencies]
 ark-bls12-381 = "0.4"

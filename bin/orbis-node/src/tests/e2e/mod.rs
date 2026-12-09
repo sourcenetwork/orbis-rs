@@ -77,6 +77,7 @@ mod scheduled_refresh;
 mod sign_scenario;
 mod standard_dkg_pre;
 mod upgrade;
+mod zk_ticket_sign_scenario;
 
 // Corrupts node3's own BLS share directly. FROST's threshold-sized signing
 // set would deterministically exclude node3 from Sign, so this test only

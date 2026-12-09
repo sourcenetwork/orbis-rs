@@ -18,7 +18,7 @@ use crate::fixture::{
 use crate::network::{select_publish_port, CosmosNetwork, NodeInfo};
 use crate::node_readiness::wait_for_nodes_ready;
 use bulletin::r#trait::{
-    Bulletin, BulletinKind, BulletinWriteKind, DocumentPayload, KeyDerivation,
+    Bulletin, BulletinKind, BulletinWriteKind, DocumentPayload, KeyDerivation, ZkTicketAuthPayload,
 };
 use bulletin::vera_go::VeraGoBulletin;
 use common::blockchain::{
@@ -778,6 +778,32 @@ impl BulletinTestDriver for CosmosTestEnvironment {
             .post(BulletinWriteKind::KeyDerivation, payload)
             .await
             .expect("post shared Sign key derivation")
+    }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+    ) -> u64 {
+        self.signed_bulletin()
+            .await
+            .set_zk_ticket_auth(
+                object_id.to_string(),
+                ZkTicketAuthPayload {
+                    owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                    suite_id: suite_id.to_string(),
+                    circuit_version,
+                    verifying_key: verifying_key_hex.to_string(),
+                    proving_artifacts_digest: None,
+                },
+                expected_revision,
+            )
+            .await
+            .expect("set zk ticket auth")
     }
 
     async fn register_document(
