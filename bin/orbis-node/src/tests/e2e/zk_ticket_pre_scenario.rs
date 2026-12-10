@@ -480,6 +480,51 @@ async fn test_zk_ticket_authorized_pre() {
          closed: {restrictions_mismatch:?}"
     );
 
+    // Rejection: live reader-key pin mismatch (2.1b). A ticket issued with
+    // `allowed_reader_pubkey` pinned to one specific reader key, redeemed
+    // with that *exact* restriction -- so unlike the case just above, the
+    // proof/statement layer accepts it -- but `submit_pre_with_ticket`
+    // always generates its own fresh, unrelated ephemeral reader keypair
+    // internally, so the live request's `rdr_pk` is never the pinned one.
+    // This exercises 2.1b's own enforcement specifically, not the proof
+    // layer: before that check existed, this exact request would have
+    // succeeded, since nothing compared the pin against what was
+    // actually redeemed with.
+    let pinned_pubkey = {
+        let (_sk, pk) = crypto::helpers::generate_keypair().expect("generate a reader keypair");
+        crypto::CryptoSerialize::to_bytes(&pk).expect("serialize reader public key")
+    };
+    let pinned_restrictions = PreTicketRestrictions {
+        allowed_reader_pubkey: Some(pinned_pubkey),
+    };
+    let pinned_ticket = issue_ticket(
+        k,
+        network_id.clone(),
+        ring_id.0.clone(),
+        &object_id,
+        revision,
+        pinned_restrictions.clone(),
+    )
+    .await;
+    let pinned_mismatch = client
+        .submit_pre_with_ticket(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            None,
+            None,
+            None,
+            None,
+            &pinned_ticket,
+            pinned_restrictions,
+        )
+        .await;
+    assert!(
+        pinned_mismatch.is_err(),
+        "a ticket pinned to one reader key must not redeem with a different live rdr_pk: \
+         {pinned_mismatch:?}"
+    );
+
     // Rejection: config/commitment substitution. The owner rotates
     // `object_id`'s registered `ZkTicketAuth` to a brand-new secret/
     // commitment (revision 1 -> 2) -- simulating, e.g., a compromised

@@ -187,21 +187,28 @@ where
         .await?;
 
         let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
-            Some(
-                crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
-                    authn::endpoints::pre::PreEndpoint,
-                >(
-                    &*self.app_state.bulletin,
-                    &*self.app_state.zk_ticket_verifier,
-                    &ctx.object_id,
-                    &document_payload.ring_id,
-                    &fields,
-                    &ticket.evidence,
-                    ticket.restrictions.clone(),
-                    current_time,
+            if let Err(mismatch) = crate::pre::v0::helpers::check_reader_pubkey_restriction(
+                &ticket.restrictions,
+                &fields.rdr_pk,
+            ) {
+                Some(Err(mismatch))
+            } else {
+                Some(
+                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                        authn::endpoints::pre::PreEndpoint,
+                    >(
+                        &*self.app_state.bulletin,
+                        &*self.app_state.zk_ticket_verifier,
+                        &ctx.object_id,
+                        &document_payload.ring_id,
+                        &fields,
+                        &ticket.evidence,
+                        ticket.restrictions.clone(),
+                        current_time,
+                    )
+                    .await,
                 )
-                .await,
-            )
+            }
         } else {
             None
         };
