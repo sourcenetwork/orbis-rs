@@ -59,26 +59,17 @@ hyper-util = { workspace = true }
 
 [dev-dependencies]
 wiremock = "0.6"
-# `zk-ticket`: needed by `tests::e2e::zk_ticket_sign_scenario`, the only
-# test-side caller of `OrbisClient::submit_sign_with_ticket`.
+# `zk-ticket`: needed by `tests::e2e::zk_ticket_sign_scenario`/
+# `zk_ticket_pre_scenario`, the only test-side callers of
+# `OrbisClient::submit_sign_with_ticket`/`submit_pre_with_ticket`. Ticket
+# *issuance* in those tests no longer computes its own Poseidon math
+# natively -- it shells out to `crates/zk-ticket/wasm`'s own real,
+# production `configure`/`issue_*_ticket_request`/`finish_*_ticket`
+# functions (a subprocess, not a dependency here at all -- see those
+# tests' own `zk_ticket_wasm_cli` helper for why), so this crate needs no
+# `jubjub`/`ff`/`num-bigint`/`orbis-zk-ticket-poseidon`/`ed25519-dalek` of
+# its own anymore.
 orbis-sdk = { workspace = true, features = ["zk-ticket"] }
-# Shared Poseidon-over-BLS12-381 permutation (see that crate's own doc
-# comment) -- the same math `zk-ticket-wasm` uses, needed here to build a
-# real witness for `zk_ticket_sign_scenario`'s live proof generation. Pinned
-# to the exact same `jubjub`/`ff` versions `orbis-zk-ticket-poseidon` itself
-# uses -- `Fq` from a different `jubjub` version is a different Rust type,
-# even if semantically identical.
-orbis-zk-ticket-poseidon = { workspace = true }
-jubjub = "0.11.1"
-ff = "0.14"
-# Decimal-string encoding for circuit witness inputs (snarkjs' own JSON
-# convention) -- same role this plays in `zk-ticket-wasm`'s own `Cargo.toml`.
-num-bigint = "0.4"
-# The ticket's own disposable keypair `(t, T)` -- built from raw random
-# bytes via `from_bytes`, never `generate`, so this stays independent of
-# which `rand`/`rand_core` major version this crate's own `rand = "0.9.2"`
-# happens to pin.
-ed25519-dalek = "3"
 defra-edge = { package = "edge", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
 vera-light-client = "=0.2.0"
 defra-node = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["p2p"] }

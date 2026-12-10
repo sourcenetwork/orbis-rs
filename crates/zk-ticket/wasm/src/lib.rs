@@ -39,7 +39,8 @@ use ff::PrimeField;
 use jubjub::Fq;
 use num_bigint::BigUint;
 use orbis_zk_ticket_core::{
-    GrantAuthorizationStatement, SignTicketRestrictions, ZkTicket, ZkTicketOperation,
+    GrantAuthorizationStatement, PreTicketRestrictions, SignTicketRestrictions, ZkTicket,
+    ZkTicketOperation,
 };
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -139,7 +140,87 @@ struct IssueSignTicketParams {
 pub fn issue_sign_ticket_request(params_json: &str) -> Result<String, JsValue> {
     let params: IssueSignTicketParams =
         serde_json::from_str(params_json).map_err(|e| err(format!("invalid params: {e}")))?;
-    let k_bytes = hex_decode(&params.owner_secret_hex)?;
+    let derivation_id = params.derivation_id.clone();
+    issue_ticket_request(
+        &params.owner_secret_hex,
+        params.network_id,
+        params.ring_id,
+        &derivation_id,
+        params.config_revision,
+        params.redemption_deadline,
+        ZkTicketOperation::Sign {
+            derivation_id: params.derivation_id,
+            restrictions: params.restrictions.clone(),
+        },
+        params.restrictions,
+    )
+}
+
+#[derive(Deserialize)]
+struct IssuePreTicketParams {
+    owner_secret_hex: String,
+    network_id: String,
+    ring_id: String,
+    object_id: String,
+    config_revision: u64,
+    redemption_deadline: u64,
+    #[serde(default)]
+    restrictions: PreTicketRestrictions,
+}
+
+/// PRE's counterpart to [`issue_sign_ticket_request`] — identical in every
+/// respect except which [`ZkTicketOperation`] variant and restrictions
+/// type it builds: the circuit's grant-binding relation has no notion of
+/// Sign vs. PRE at all, only the grant hash it's computed over (confirmed
+/// against `bin/orbis-node/src/tests/e2e/zk_ticket_pre_scenario.rs`'s own
+/// native `issue_ticket` test helper, which independently computes the
+/// identical statement/commitment/auth-tag this way — this function is
+/// that same, already-proven logic, exposed for real rather than
+/// duplicated test-local). PRE's own two-phase redemption shape (an
+/// ephemeral reader keypair, unrelated to the ticket itself) stays
+/// backend-mediated — see this crate's own module doc comment and
+/// `orbis_sdk::OrbisClient::submit_pre_with_ticket` — so there is no
+/// PRE-shaped [`build_redemption`] here.
+///
+/// Returns `{"witness_input": {...}, "pending_ticket": {...}}`, same shape
+/// as [`issue_sign_ticket_request`]'s own.
+#[wasm_bindgen]
+pub fn issue_pre_ticket_request(params_json: &str) -> Result<String, JsValue> {
+    let params: IssuePreTicketParams =
+        serde_json::from_str(params_json).map_err(|e| err(format!("invalid params: {e}")))?;
+    let object_id = params.object_id.clone();
+    issue_ticket_request(
+        &params.owner_secret_hex,
+        params.network_id,
+        params.ring_id,
+        &object_id,
+        params.config_revision,
+        params.redemption_deadline,
+        ZkTicketOperation::Pre {
+            object_id: params.object_id,
+            restrictions: params.restrictions.clone(),
+        },
+        params.restrictions,
+    )
+}
+
+/// Shared by [`issue_sign_ticket_request`]/[`issue_pre_ticket_request`] --
+/// everything about issuing a grant that doesn't depend on which operation
+/// it's for: the statement, the witness, and the pending ticket. `scope`
+/// is always the target's own id (`derivation_id` for Sign, `object_id`
+/// for PRE) — see `docs/zk-ticket-authorization.md` and this crate's own
+/// `configure` doc comment for why.
+fn issue_ticket_request<R: Serialize>(
+    owner_secret_hex: &str,
+    network_id: String,
+    ring_id: String,
+    scope: &str,
+    config_revision: u64,
+    redemption_deadline: u64,
+    operation: ZkTicketOperation,
+    restrictions: R,
+) -> Result<String, JsValue> {
+    let k_bytes = hex_decode(owner_secret_hex)?;
     let k = poseidon::scalar_from_be_bytes_mod_order(&k_bytes);
 
     let ticket_signing_key = ed25519_dalek::SigningKey::generate(&mut system_rng());
@@ -150,15 +231,12 @@ pub fn issue_sign_ticket_request(params_json: &str) -> Result<String, JsValue> {
     let statement = GrantAuthorizationStatement {
         ticket_id: ticket_id.to_vec(),
         ticket_pubkey: ticket_pubkey.to_vec(),
-        network_id: params.network_id.clone(),
-        ring_id: params.ring_id.clone(),
-        account_scope: params.derivation_id.as_bytes().to_vec(),
-        config_revision: params.config_revision,
-        operation: ZkTicketOperation::Sign {
-            derivation_id: params.derivation_id.clone(),
-            restrictions: params.restrictions.clone(),
-        },
-        redemption_deadline: params.redemption_deadline,
+        network_id: network_id.clone(),
+        ring_id: ring_id.clone(),
+        account_scope: scope.as_bytes().to_vec(),
+        config_revision,
+        operation,
+        redemption_deadline,
         nonce,
     };
     statement
@@ -182,13 +260,13 @@ pub fn issue_sign_ticket_request(params_json: &str) -> Result<String, JsValue> {
     let pending_ticket = PendingTicketJson {
         ticket_id_hex: hex::encode(ticket_id),
         ticket_signing_key_hex: hex::encode(ticket_signing_key.to_bytes()),
-        network_id: params.network_id,
-        ring_id: params.ring_id,
-        config_revision: params.config_revision,
-        redemption_deadline: params.redemption_deadline,
+        network_id,
+        ring_id,
+        config_revision,
+        redemption_deadline,
         nonce_hex: hex::encode(nonce),
         redemption_tag_hex: hex::encode(fq_to_be_bytes(auth_tag)),
-        restrictions: params.restrictions,
+        restrictions,
     };
     Ok(serde_json::json!({
         "witness_input": witness_input,
@@ -198,7 +276,7 @@ pub fn issue_sign_ticket_request(params_json: &str) -> Result<String, JsValue> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct PendingTicketJson {
+struct PendingTicketJson<R> {
     ticket_id_hex: String,
     ticket_signing_key_hex: String,
     network_id: String,
@@ -207,21 +285,20 @@ struct PendingTicketJson {
     redemption_deadline: u64,
     nonce_hex: String,
     redemption_tag_hex: String,
-    restrictions: SignTicketRestrictions,
+    restrictions: R,
 }
 
+/// `ticket`'s own keys flatten directly into this struct's JSON object --
+/// it's always exactly [`ZkTicket::to_wire_json`]'s own shape -- sitting
+/// beside `restrictions`, which [`ZkTicket`] itself has no field for at
+/// all (restrictions are a parameter to [`ZkTicket::redeem`], applied at
+/// redemption time, not stored in the ticket -- see that method's own doc
+/// comment).
 #[derive(Serialize, Deserialize)]
-struct IssuedTicketJson {
-    ticket_id_hex: String,
-    ticket_signing_key_hex: String,
-    network_id: String,
-    ring_id: String,
-    config_revision: u64,
-    redemption_deadline: u64,
-    nonce_hex: String,
-    proof: serde_json::Value,
-    redemption_tag_hex: String,
-    restrictions: SignTicketRestrictions,
+struct IssuedTicketJson<R> {
+    #[serde(flatten)]
+    ticket: serde_json::Value,
+    restrictions: R,
 }
 
 /// Alice's grant-issuance step, part two: folds the proof snarkjs produced
@@ -235,44 +312,58 @@ struct IssuedTicketJson {
 /// Orbis node later parses as `ZkProof`.
 #[wasm_bindgen]
 pub fn finish_sign_ticket(pending_ticket_json: &str, proof_json: &str) -> Result<String, JsValue> {
-    let pending: PendingTicketJson = serde_json::from_str(pending_ticket_json)
+    finish_ticket::<SignTicketRestrictions>(pending_ticket_json, proof_json)
+}
+
+/// PRE's counterpart to [`finish_sign_ticket`] — identical, parameterized
+/// only by [`PreTicketRestrictions`] instead of [`SignTicketRestrictions`].
+#[wasm_bindgen]
+pub fn finish_pre_ticket(pending_ticket_json: &str, proof_json: &str) -> Result<String, JsValue> {
+    finish_ticket::<PreTicketRestrictions>(pending_ticket_json, proof_json)
+}
+
+fn finish_ticket<R: Serialize + for<'de> Deserialize<'de>>(
+    pending_ticket_json: &str,
+    proof_json: &str,
+) -> Result<String, JsValue> {
+    let pending: PendingTicketJson<R> = serde_json::from_str(pending_ticket_json)
         .map_err(|e| err(format!("invalid pending_ticket: {e}")))?;
     let proof: serde_json::Value =
         serde_json::from_str(proof_json).map_err(|e| err(format!("invalid proof_json: {e}")))?;
+    let zk_ticket = ticket_from_pending(&pending, proof)?;
     let ticket = IssuedTicketJson {
-        ticket_id_hex: pending.ticket_id_hex,
-        ticket_signing_key_hex: pending.ticket_signing_key_hex,
-        network_id: pending.network_id,
-        ring_id: pending.ring_id,
-        config_revision: pending.config_revision,
-        redemption_deadline: pending.redemption_deadline,
-        nonce_hex: pending.nonce_hex,
-        proof,
-        redemption_tag_hex: pending.redemption_tag_hex,
+        ticket: zk_ticket.to_wire_json(),
         restrictions: pending.restrictions,
     };
     serde_json::to_string(&ticket).map_err(|e| err(format!("failed to encode ticket: {e}")))
 }
 
-fn ticket_from_json(ticket: &IssuedTicketJson) -> Result<ZkTicket, JsValue> {
-    let ticket_signing_key: [u8; 32] = hex_decode(&ticket.ticket_signing_key_hex)?
-        .try_into()
-        .map_err(|_| err("ticket_signing_key_hex must be 32 bytes"))?;
-    let nonce: [u8; 16] = hex_decode(&ticket.nonce_hex)?
-        .try_into()
-        .map_err(|_| err("nonce_hex must be 16 bytes"))?;
-    Ok(ZkTicket {
-        ticket_id: hex_decode(&ticket.ticket_id_hex)?,
-        ticket_signing_key,
-        network_id: ticket.network_id.clone(),
-        ring_id: ticket.ring_id.clone(),
-        config_revision: ticket.config_revision,
-        redemption_deadline: ticket.redemption_deadline,
-        nonce,
-        proof: serde_json::to_vec(&ticket.proof)
-            .map_err(|e| err(format!("failed to re-encode proof: {e}")))?,
-        redemption_tag: hex_decode(&ticket.redemption_tag_hex)?,
-    })
+/// Builds a [`ZkTicket`] from one of this crate's own `issue_*_ticket_request`
+/// functions' `pending_ticket` output plus the proof snarkjs produced for
+/// it -- shares [`ZkTicket::from_wire_json`]'s own field decoding by
+/// reusing its JSON shape, rather than hand-decoding the same hex fields a
+/// second way (see that method's own doc comment for why this crate keeps
+/// no copy of this logic at all anymore).
+fn ticket_from_pending<R>(
+    pending: &PendingTicketJson<R>,
+    proof: serde_json::Value,
+) -> Result<ZkTicket, JsValue> {
+    let wire = serde_json::json!({
+        "ticket_id_hex": pending.ticket_id_hex,
+        "ticket_signing_key_hex": pending.ticket_signing_key_hex,
+        "network_id": pending.network_id,
+        "ring_id": pending.ring_id,
+        "config_revision": pending.config_revision,
+        "redemption_deadline": pending.redemption_deadline,
+        "nonce_hex": pending.nonce_hex,
+        "proof": proof,
+        "redemption_tag_hex": pending.redemption_tag_hex,
+    });
+    ZkTicket::from_wire_json(&wire).map_err(|e| err(e.to_string()))
+}
+
+fn ticket_from_json<R>(ticket: &IssuedTicketJson<R>) -> Result<ZkTicket, JsValue> {
+    ZkTicket::from_wire_json(&ticket.ticket).map_err(|e| err(e.to_string()))
 }
 
 /// Bob's redemption step: signs this exact request with `t` (the live
@@ -288,7 +379,7 @@ pub fn build_redemption(
     message_hex: &str,
     derivation_id: &str,
 ) -> Result<String, JsValue> {
-    let ticket: IssuedTicketJson =
+    let ticket: IssuedTicketJson<SignTicketRestrictions> =
         serde_json::from_str(ticket_json).map_err(|e| err(format!("invalid ticket_json: {e}")))?;
     let restrictions = ticket.restrictions.clone();
     let zk_ticket = ticket_from_json(&ticket)?;
@@ -306,7 +397,7 @@ pub fn build_redemption(
         "config_revision": evidence.config_revision,
         "redemption_deadline": evidence.redemption_deadline,
         "nonce_hex": hex::encode(&evidence.nonce),
-        "proof": ticket.proof,
+        "proof": ticket.ticket.get("proof").cloned().unwrap_or(serde_json::Value::Null),
         "redemption_tag_hex": hex::encode(&evidence.redemption_tag),
         "ticket_signature_hex": hex::encode(&evidence.ticket_signature),
         "restrictions": restrictions,
@@ -431,6 +522,81 @@ mod tests {
         let result = orbis_zk_ticket_core::verify_ticket_auth::<SignEndpoint>(
             &fields,
             restrictions,
+            &evidence,
+            &ctx,
+            &AlwaysOk,
+            1_000_000_000,
+        );
+        assert!(result.is_ok(), "verify_ticket_auth rejected: {result:?}");
+    }
+
+    /// PRE's counterpart to the Sign round trip above: exercises `configure`
+    /// -> `issue_pre_ticket_request` -> `finish_pre_ticket`, then redeems
+    /// the result via [`ZkTicket::redeem`] directly (there is no PRE
+    /// `build_redemption` here -- see this crate's own module doc comment
+    /// for why PRE's redemption stays backend-mediated) and feeds it into
+    /// `verify_ticket_auth`, the same real function every node calls.
+    #[test]
+    fn full_pre_issuance_round_trips_through_verify_ticket_auth() {
+        let configured: serde_json::Value =
+            serde_json::from_str(&configure("doc-1").unwrap()).unwrap();
+        let owner_secret_hex = configured["owner_secret_hex"].as_str().unwrap().to_string();
+        let owner_secret_commitment_hex = configured["owner_secret_commitment_hex"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let params = serde_json::json!({
+            "owner_secret_hex": owner_secret_hex,
+            "network_id": "9000",
+            "ring_id": "ring-1",
+            "object_id": "doc-1",
+            "config_revision": 1,
+            "redemption_deadline": 1_900_000_000u64,
+            "restrictions": { "allowed_reader_pubkey": null },
+        });
+        let issued: serde_json::Value =
+            serde_json::from_str(&issue_pre_ticket_request(&params.to_string()).unwrap()).unwrap();
+        let pending_ticket_json = issued["pending_ticket"].to_string();
+
+        // Stand in for snarkjs -- this crate never computes a real proof.
+        let stub_proof = serde_json::json!({"stub": "proof"}).to_string();
+        let ticket_json = finish_pre_ticket(&pending_ticket_json, &stub_proof).unwrap();
+        let issued_ticket: IssuedTicketJson<PreTicketRestrictions> =
+            serde_json::from_str(&ticket_json).unwrap();
+        let zk_ticket = ticket_from_json(&issued_ticket).unwrap();
+
+        let rdr_pk = vec![3u8; 32];
+        let fields = authn::endpoints::pre::PreFields {
+            object_id: "doc-1".to_string(),
+            rdr_pk: rdr_pk.clone(),
+            derivation: None,
+            salt: None,
+        };
+        let evidence = zk_ticket.redeem::<authn::endpoints::pre::PreEndpoint>(
+            &fields,
+            issued_ticket.restrictions.clone(),
+        );
+
+        let registered = ZkTicketAuth {
+            revision: 1,
+            owner_secret_commitment: hex::decode(&owner_secret_commitment_hex).unwrap(),
+            verifier: ZkVerifierConfig {
+                suite_id: ZkSuiteId::Groth16Bls12381V1,
+                circuit_version: 1,
+                verifying_key: vec![0u8; 1],
+                proving_artifacts_digest: None,
+            },
+        };
+        let ctx = orbis_zk_ticket_core::TicketVerificationContext {
+            network_id: "9000",
+            ring_id: "ring-1",
+            account_scope: b"doc-1",
+            registered: &registered,
+        };
+        let result = orbis_zk_ticket_core::verify_ticket_auth::<authn::endpoints::pre::PreEndpoint>(
+            &fields,
+            issued_ticket.restrictions,
             &evidence,
             &ctx,
             &AlwaysOk,

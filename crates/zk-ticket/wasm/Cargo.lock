@@ -527,6 +527,7 @@ dependencies = [
  "hex",
  "orbis-integration-core",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

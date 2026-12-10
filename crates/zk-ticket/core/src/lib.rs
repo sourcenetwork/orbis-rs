@@ -91,6 +91,8 @@ pub enum ZkTicketError {
     InvalidConfig(String),
     #[error("proof verification failed: {0}")]
     VerificationFailed(String),
+    #[error("invalid ticket wire JSON: {0}")]
+    InvalidWireJson(String),
 }
 
 /// Result type for this crate's fallible operations.
@@ -640,6 +642,71 @@ impl ZkTicket {
             ticket_signature,
         }
     }
+
+    /// The canonical JSON wire shape for a complete ticket, Alice hands
+    /// Bob out of band -- the exact field names `crates/zk-ticket/wasm`'s
+    /// `finish_sign_ticket` has always produced (byte fields as lowercase
+    /// hex; `proof` nested as its own JSON object rather than hex, since
+    /// snarkjs's own proof format already is JSON, and `self.proof` is
+    /// that JSON's own serialized bytes -- see [`Self::redeem`]'s doc
+    /// comment on where `proof` comes from). One shared conversion, here
+    /// rather than duplicated in the WASM crate or any native caller
+    /// (an e2e test, a future reference app's backend) that needs to read
+    /// a ticket back from JSON -- same "one source of truth" reasoning as
+    /// this crate's own canonical statement encoding.
+    pub fn to_wire_json(&self) -> serde_json::Value {
+        let proof: serde_json::Value =
+            serde_json::from_slice(&self.proof).unwrap_or(serde_json::Value::Null);
+        serde_json::json!({
+            "ticket_id_hex": hex::encode(&self.ticket_id),
+            "ticket_signing_key_hex": hex::encode(self.ticket_signing_key),
+            "network_id": self.network_id,
+            "ring_id": self.ring_id,
+            "config_revision": self.config_revision,
+            "redemption_deadline": self.redemption_deadline,
+            "nonce_hex": hex::encode(self.nonce),
+            "proof": proof,
+            "redemption_tag_hex": hex::encode(&self.redemption_tag),
+        })
+    }
+
+    /// The inverse of [`Self::to_wire_json`].
+    pub fn from_wire_json(v: &serde_json::Value) -> Result<Self> {
+        fn str_field<'a>(v: &'a serde_json::Value, name: &str) -> Result<&'a str> {
+            v.get(name)
+                .and_then(|f| f.as_str())
+                .ok_or_else(|| ZkTicketError::InvalidWireJson(format!("missing field: {name}")))
+        }
+        fn hex_field(v: &serde_json::Value, name: &str) -> Result<Vec<u8>> {
+            hex::decode(str_field(v, name)?)
+                .map_err(|e| ZkTicketError::InvalidWireJson(format!("{name}: {e}")))
+        }
+        fn hex_array<const N: usize>(v: &serde_json::Value, name: &str) -> Result<[u8; N]> {
+            hex_field(v, name)?
+                .try_into()
+                .map_err(|_| ZkTicketError::InvalidWireJson(format!("{name} must be {N} bytes")))
+        }
+        fn u64_field(v: &serde_json::Value, name: &str) -> Result<u64> {
+            v.get(name)
+                .and_then(|f| f.as_u64())
+                .ok_or_else(|| ZkTicketError::InvalidWireJson(format!("missing field: {name}")))
+        }
+        Ok(ZkTicket {
+            ticket_id: hex_field(v, "ticket_id_hex")?,
+            ticket_signing_key: hex_array(v, "ticket_signing_key_hex")?,
+            network_id: str_field(v, "network_id")?.to_string(),
+            ring_id: str_field(v, "ring_id")?.to_string(),
+            config_revision: u64_field(v, "config_revision")?,
+            redemption_deadline: u64_field(v, "redemption_deadline")?,
+            nonce: hex_array(v, "nonce_hex")?,
+            proof: serde_json::to_vec(
+                v.get("proof")
+                    .ok_or_else(|| ZkTicketError::InvalidWireJson("missing field: proof".into()))?,
+            )
+            .map_err(|e| ZkTicketError::InvalidWireJson(format!("proof: {e}")))?,
+            redemption_tag: hex_field(v, "redemption_tag_hex")?,
+        })
+    }
 }
 
 /// Errors from [`verify_ticket_auth`] — this crate's complete ticket
@@ -878,6 +945,54 @@ fn write_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zk_ticket_wire_json_round_trips() {
+        let ticket = ZkTicket {
+            ticket_id: vec![1, 2, 3, 4],
+            ticket_signing_key: [9; 32],
+            network_id: "9000".to_string(),
+            ring_id: "ring-1".to_string(),
+            config_revision: 3,
+            redemption_deadline: 1_900_000_000,
+            nonce: [7; 16],
+            proof: serde_json::json!({"pi_a": [1, 2, 3], "pi_b": "stub"})
+                .to_string()
+                .into_bytes(),
+            redemption_tag: vec![5, 6, 7, 8],
+        };
+        let wire = ticket.to_wire_json();
+        assert_eq!(wire["ticket_id_hex"], "01020304");
+        assert_eq!(wire["network_id"], "9000");
+        assert_eq!(wire["proof"]["pi_b"], "stub");
+
+        let round_tripped = ZkTicket::from_wire_json(&wire).expect("valid wire JSON");
+        assert_eq!(round_tripped.ticket_id, ticket.ticket_id);
+        assert_eq!(round_tripped.ticket_signing_key, ticket.ticket_signing_key);
+        assert_eq!(round_tripped.network_id, ticket.network_id);
+        assert_eq!(round_tripped.ring_id, ticket.ring_id);
+        assert_eq!(round_tripped.config_revision, ticket.config_revision);
+        assert_eq!(
+            round_tripped.redemption_deadline,
+            ticket.redemption_deadline
+        );
+        assert_eq!(round_tripped.nonce, ticket.nonce);
+        assert_eq!(round_tripped.redemption_tag, ticket.redemption_tag);
+        // `proof` round-trips through JSON re-serialization, not
+        // byte-for-byte -- confirm it parses back to the same value rather
+        // than requiring identical whitespace/key order.
+        let original_proof: serde_json::Value = serde_json::from_slice(&ticket.proof).unwrap();
+        let round_tripped_proof: serde_json::Value =
+            serde_json::from_slice(&round_tripped.proof).unwrap();
+        assert_eq!(original_proof, round_tripped_proof);
+    }
+
+    #[test]
+    fn zk_ticket_from_wire_json_rejects_missing_field() {
+        let wire = serde_json::json!({"ticket_id_hex": "01020304"});
+        let err = ZkTicket::from_wire_json(&wire).unwrap_err();
+        assert!(matches!(err, ZkTicketError::InvalidWireJson(_)));
+    }
 
     fn sample_sign() -> GrantAuthorizationStatement {
         GrantAuthorizationStatement {

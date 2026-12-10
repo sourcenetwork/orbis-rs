@@ -17,19 +17,22 @@
 //! against a real running node and produces a real threshold signature —
 //! and that altering any one bound field (the target, the grant, the
 //! message a stale signature is replayed against) is rejected.
+//!
+//! Issuance below (`configure`/`issue_ticket`) runs through
+//! `crates/zk-ticket/wasm`'s own real, production `configure`/
+//! `issue_sign_ticket_request`/`finish_sign_ticket` functions — the exact
+//! code a browser build would run, via `zk_ticket_wasm_cli` (see that
+//! helper's own doc comment for why a subprocess, not a direct call) —
+//! rather than a second, hand-written copy of the same Poseidon math.
+//! Proof *generation* itself (`generate_real_proof`) is still this file's
+//! own job either way: snarkjs, not this crate, computes that.
 
 use super::standard_dkg_pre::POLICY_YAML;
 use super::{pre_scenario, TestEnvironmentImpl};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use crypto::r#trait::{CryptoDeserialize, ThresholdSigner};
 use crypto::{GroupAffine, SignImpl};
-use ff::PrimeField;
-use jubjub::Fq;
-use num_bigint::BigUint;
-use orbis_integration_core::CanonicalOperation;
-use orbis_zk_ticket_core::{
-    GrantAuthorizationStatement, SignTicketRestrictions, ZkTicket, ZkTicketOperation,
-};
+use orbis_zk_ticket_core::{SignTicketRestrictions, ZkTicket};
 use proto::v0::sign::sign_service_client::SignServiceClient;
 use proto::v0::sign::{StartSignRequest, ZkTicketAssertion};
 use sha2::{Digest, Sha256};
@@ -64,22 +67,6 @@ fn e2e_setup_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/zk-ticket/circuits/e2e-setup")
 }
 
-/// Same conversions `zk-ticket-wasm`'s own `fq_to_decimal`/`fq_to_be_bytes`
-/// use (duplicated here, not shared -- these are trivial, five-line
-/// wrappers with no parameterization to drift on, unlike the Poseidon
-/// permutation itself, which *is* shared via `orbis-zk-ticket-poseidon`).
-fn fq_to_decimal(v: Fq) -> String {
-    let repr = v.to_repr();
-    BigUint::from_bytes_le(repr.as_ref()).to_string()
-}
-
-fn fq_to_be_bytes(v: Fq) -> Vec<u8> {
-    let repr = v.to_repr();
-    let mut bytes: Vec<u8> = repr.as_ref().to_vec();
-    bytes.reverse();
-    bytes
-}
-
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -87,124 +74,109 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// Alice's offline owner setup: a fresh secret `K` and the commitment
-/// `C = Poseidon(DOMAIN, scope, K)` she registers on chain. Mirrors
-/// `zk-ticket-wasm::configure` exactly (same math, via the same shared
-/// `orbis_zk_ticket_poseidon` crate), just without the WASM/JSON boundary.
-fn configure(account_scope: &[u8]) -> (Fq, Fq) {
-    use rand::TryRngCore;
-    let mut seed = [0u8; 48];
-    rand::rngs::OsRng
-        .try_fill_bytes(&mut seed)
-        .expect("OS entropy source");
-    let k = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&seed);
-    let scope = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(account_scope);
-    let commitment = orbis_zk_ticket_poseidon::poseidon_t4([
-        Fq::from(orbis_zk_ticket_poseidon::DOMAIN),
-        scope,
-        k,
-    ]);
-    (k, commitment)
+/// Runs `crates/zk-ticket/wasm`'s own native CLI entry point
+/// (`zk-ticket-wasm-cli`, a plain binary -- see its own doc comment) for
+/// one of its real, production functions, via `cargo run
+/// --manifest-path`. A subprocess, not a `path` dependency, because that
+/// crate declares its own `[workspace]` table (see its `Cargo.toml`'s own
+/// doc comment for why) and Cargo refuses a path dependency across that
+/// boundary outright (`error: multiple workspace roots found in the same
+/// workspace`), confirmed empirically while building this. This is this
+/// test's actual "goes through WASM" proof: `configure`/`issue_ticket`
+/// below call the exact code a browser build would run, not a
+/// hand-written second copy of its math -- same reasoning this crate's
+/// subprocess calls to the real `node`/`npx snarkjs` toolchain already
+/// use for proof generation itself.
+async fn zk_ticket_wasm_cli(args: &[&str]) -> String {
+    let manifest =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/zk-ticket/wasm/Cargo.toml");
+    let output = Command::new("cargo")
+        .arg("run")
+        .arg("--quiet")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--bin")
+        .arg("zk-ticket-wasm-cli")
+        .arg("--")
+        .args(args)
+        .output()
+        .await
+        .expect("run zk-ticket-wasm-cli -- is it buildable?");
+    assert!(
+        output.status.success(),
+        "zk-ticket-wasm-cli {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("zk-ticket-wasm-cli output is UTF-8")
+        .trim()
+        .to_string()
 }
 
-/// Builds the exact statement a node will independently reconstruct for
-/// this grant (same fields `ZkTicket::redeem` builds internally), computes
-/// its `grantHash`/`authTag`, shells out to the real `circom`/`snarkjs`
-/// toolchain against the committed `e2e-setup/` artifacts for a *fresh*
-/// witness and proof, and returns a ready-to-submit [`ZkTicket`]. Nothing
-/// here is a fixed fixture -- `statement.network_id`/`ring_id` come from
-/// this specific run's real, live environment, which is the whole reason
-/// 0.12's fixed-proof CLI command could never have worked (see this file's
-/// own module doc comment).
+/// Alice's offline owner setup: the real `orbis_zk_ticket_wasm::configure`,
+/// run through [`zk_ticket_wasm_cli`]. Returns
+/// `(owner_secret_hex, owner_secret_commitment_hex)`.
+async fn configure(account_scope: &str) -> (String, String) {
+    let output = zk_ticket_wasm_cli(&["configure", account_scope]).await;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&output).expect("configure output is JSON");
+    (
+        parsed["owner_secret_hex"].as_str().unwrap().to_string(),
+        parsed["owner_secret_commitment_hex"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+}
+
+/// The real `orbis_zk_ticket_wasm::issue_sign_ticket_request` ->
+/// [`generate_real_proof`] -> `orbis_zk_ticket_wasm::finish_sign_ticket`,
+/// run through [`zk_ticket_wasm_cli`], decoded into a native [`ZkTicket`]
+/// via [`ZkTicket::from_wire_json`] -- the same shared conversion that
+/// crate's own `finish_sign_ticket` itself delegates to. Nothing here is a
+/// fixed fixture -- `network_id`/`ring_id` come from this specific run's
+/// real, live environment, which is the whole reason 0.12's fixed-proof
+/// CLI command could never have worked (see this file's own module doc
+/// comment).
 async fn issue_ticket(
-    k: Fq,
+    owner_secret_hex: &str,
     network_id: String,
     ring_id: String,
     derivation_id: &str,
     restrictions: SignTicketRestrictions,
 ) -> ZkTicket {
-    use rand::TryRngCore;
-    let ticket_signing_key = {
-        let mut seed = [0u8; 32];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut seed)
-            .expect("OS entropy source");
-        ed25519_dalek::SigningKey::from_bytes(&seed)
-    };
-    let ticket_pubkey = ticket_signing_key.verifying_key().to_bytes();
-    let ticket_id = {
-        let mut id = [0u8; 16];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut id)
-            .expect("OS entropy source");
-        id
-    };
-    let nonce = {
-        let mut nonce = [0u8; 16];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut nonce)
-            .expect("OS entropy source");
-        nonce
-    };
-    let config_revision = 1u64;
-    let redemption_deadline = unix_now() + 3600;
+    let params = serde_json::json!({
+        "owner_secret_hex": owner_secret_hex,
+        "network_id": network_id,
+        "ring_id": ring_id,
+        "derivation_id": derivation_id,
+        "config_revision": 1,
+        "redemption_deadline": unix_now() + 3600,
+        "restrictions": restrictions,
+    });
+    let issued = zk_ticket_wasm_cli(&["issue_sign_ticket_request", &params.to_string()]).await;
+    let issued: serde_json::Value =
+        serde_json::from_str(&issued).expect("issue_sign_ticket_request output is JSON");
+    let proof_json = generate_real_proof(&issued["witness_input"]).await;
 
-    let statement = GrantAuthorizationStatement {
-        ticket_id: ticket_id.to_vec(),
-        ticket_pubkey: ticket_pubkey.to_vec(),
-        network_id,
-        ring_id,
-        account_scope: derivation_id.as_bytes().to_vec(),
-        config_revision,
-        operation: ZkTicketOperation::Sign {
-            derivation_id: derivation_id.to_string(),
-            restrictions: restrictions.clone(),
-        },
-        redemption_deadline,
-        nonce,
-    };
-    statement.validate().expect("statement must be valid");
-
-    let scope = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&statement.account_scope);
-    let grant_hash = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&Sha256::digest(
-        statement.canonical_bytes(),
-    ));
-    let commitment = orbis_zk_ticket_poseidon::poseidon_t4([
-        Fq::from(orbis_zk_ticket_poseidon::DOMAIN),
-        scope,
-        k,
-    ]);
-    let auth_tag = orbis_zk_ticket_poseidon::poseidon_t3([k, grant_hash]);
-
-    let proof = generate_real_proof(k, scope, grant_hash, commitment, auth_tag).await;
-
-    ZkTicket {
-        ticket_id: ticket_id.to_vec(),
-        ticket_signing_key: ticket_signing_key.to_bytes(),
-        network_id: statement.network_id,
-        ring_id: statement.ring_id,
-        config_revision,
-        redemption_deadline,
-        nonce,
-        proof,
-        redemption_tag: fq_to_be_bytes(auth_tag),
-    }
+    let pending_ticket_json = issued["pending_ticket"].to_string();
+    let ticket_json =
+        zk_ticket_wasm_cli(&["finish_sign_ticket", &pending_ticket_json, &proof_json]).await;
+    let ticket_value: serde_json::Value =
+        serde_json::from_str(&ticket_json).expect("finish_sign_ticket output is JSON");
+    ZkTicket::from_wire_json(&ticket_value).expect("finish_sign_ticket output must decode")
 }
 
-/// Shells out to the real toolchain: writes `witness_input.json`, runs the
+/// Shells out to the real toolchain: writes `witness_input.json`
+/// (`issue_ticket`'s real `witness_input`, from the real
+/// `issue_sign_ticket_request`, not hand-assembled here), runs the
 /// committed witness calculator (`node generate_witness.js`), then
 /// `snarkjs groth16 prove` against the committed proving key. This is the
 /// one piece that cannot be done in pure Rust -- proof *generation* (as
 /// opposed to verification, which `orbis-zk-groth16` already does
 /// natively) was always scoped to this toolchain; see
 /// `crates/zk-ticket/circuits/README.md`.
-async fn generate_real_proof(
-    k: Fq,
-    scope: Fq,
-    grant_hash: Fq,
-    commitment: Fq,
-    auth_tag: Fq,
-) -> Vec<u8> {
+async fn generate_real_proof(witness_input: &serde_json::Value) -> String {
     let setup = e2e_setup_dir();
 
     let dir = tempfile::tempdir().expect("tempdir for witness/proof generation");
@@ -213,18 +185,8 @@ async fn generate_real_proof(
     let proof_path = dir.path().join("proof.json");
     let public_path = dir.path().join("public.json");
 
-    std::fs::write(
-        &witness_input_path,
-        serde_json::json!({
-            "k": fq_to_decimal(k),
-            "scope": fq_to_decimal(scope),
-            "grantHash": fq_to_decimal(grant_hash),
-            "commitment": fq_to_decimal(commitment),
-            "authTag": fq_to_decimal(auth_tag),
-        })
-        .to_string(),
-    )
-    .expect("write witness_input.json");
+    std::fs::write(&witness_input_path, witness_input.to_string())
+        .expect("write witness_input.json");
 
     let witness_gen = Command::new("node")
         .arg(setup.join("generate_witness.js"))
@@ -258,7 +220,7 @@ async fn generate_real_proof(
         String::from_utf8_lossy(&prove.stderr)
     );
 
-    std::fs::read(&proof_path).expect("read generated proof.json")
+    std::fs::read_to_string(&proof_path).expect("read generated proof.json")
 }
 
 #[tokio::test]
@@ -325,11 +287,11 @@ async fn test_zk_ticket_authorized_signing() {
     // fixed-proof CLI command could never obtain. See this file's own
     // module doc comment.
     let network_id = environment.chain_id();
-    let (k, commitment) = configure(derivation_id.as_bytes());
+    let (owner_secret_hex, owner_secret_commitment_hex) = configure(&derivation_id).await;
     let revision = environment
         .set_zk_ticket_auth(
             &derivation_id,
-            &hex::encode(fq_to_be_bytes(commitment)),
+            &owner_secret_commitment_hex,
             SUITE_ID,
             CIRCUIT_VERSION,
             &hex::encode(std::fs::read(e2e_setup_dir().join("verification_key.json")).unwrap()),
@@ -340,7 +302,7 @@ async fn test_zk_ticket_authorized_signing() {
 
     let restrictions = SignTicketRestrictions::default();
     let ticket = issue_ticket(
-        k,
+        &owner_secret_hex,
         network_id.clone(),
         ring_id.0.clone(),
         &derivation_id,
@@ -471,7 +433,7 @@ async fn test_zk_ticket_authorized_signing() {
         ..Default::default()
     };
     let restricted_ticket = issue_ticket(
-        k,
+        &owner_secret_hex,
         network_id.clone(),
         ring_id.0.clone(),
         &derivation_id,

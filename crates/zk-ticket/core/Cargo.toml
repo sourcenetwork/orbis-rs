@@ -18,6 +18,11 @@ authn = { path = "../../authn", default-features = false }
 ed25519-dalek = "3"
 hex = { workspace = true }
 serde = { workspace = true }
+# `ZkTicket::to_wire_json`/`from_wire_json`'s shared wire-JSON conversion --
+# this crate's own "one source of truth" reasoning (see this module's own
+# doc comment) applied to the ticket's own travel shape, not just its
+# signing logic.
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 # Forwarded straight through to `authn`'s own identically-named feature —

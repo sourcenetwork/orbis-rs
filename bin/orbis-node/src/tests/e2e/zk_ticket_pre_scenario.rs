@@ -16,18 +16,21 @@
 //! other PRE path and is exercised implicitly by every successful
 //! redemption below, including the rejection cases, which all fail at the
 //! ticket/proof layer, never at that independent check.
+//!
+//! Issuance below (`configure`/`issue_ticket`) runs through
+//! `crates/zk-ticket/wasm`'s own real, production `configure`/
+//! `issue_pre_ticket_request`/`finish_pre_ticket` functions — the exact
+//! code a browser build would run, via `zk_ticket_wasm_cli` (see that
+//! helper's own doc comment for why a subprocess, not a direct call) —
+//! rather than a second, hand-written copy of the same Poseidon math.
+//! There is no PRE `build_redemption` in that crate (PRE's redemption
+//! stays backend-mediated, via `submit_pre_with_ticket` below) — only
+//! issuance goes through it.
 
 use super::standard_dkg_pre::POLICY_YAML;
 use super::{pre_scenario, TestEnvironmentImpl};
 use crypto::r#trait::EncryptionProof;
-use ff::PrimeField;
-use jubjub::Fq;
-use num_bigint::BigUint;
-use orbis_integration_core::CanonicalOperation;
-use orbis_zk_ticket_core::{
-    GrantAuthorizationStatement, PreTicketRestrictions, ZkTicket, ZkTicketOperation,
-};
-use sha2::{Digest, Sha256};
+use orbis_zk_ticket_core::{PreTicketRestrictions, ZkTicket};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use test_support::fixture::{
@@ -55,18 +58,6 @@ fn e2e_setup_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/zk-ticket/circuits/e2e-setup")
 }
 
-fn fq_to_decimal(v: Fq) -> String {
-    let repr = v.to_repr();
-    BigUint::from_bytes_le(repr.as_ref()).to_string()
-}
-
-fn fq_to_be_bytes(v: Fq) -> Vec<u8> {
-    let repr = v.to_repr();
-    let mut bytes: Vec<u8> = repr.as_ref().to_vec();
-    bytes.reverse();
-    bytes
-}
-
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -74,117 +65,94 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// Alice's offline owner setup -- identical to the Sign scenario's own
-/// `configure`, duplicated for the same reason as the helpers above.
-fn configure(account_scope: &[u8]) -> (Fq, Fq) {
-    use rand::TryRngCore;
-    let mut seed = [0u8; 48];
-    rand::rngs::OsRng
-        .try_fill_bytes(&mut seed)
-        .expect("OS entropy source");
-    let k = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&seed);
-    let scope = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(account_scope);
-    let commitment = orbis_zk_ticket_poseidon::poseidon_t4([
-        Fq::from(orbis_zk_ticket_poseidon::DOMAIN),
-        scope,
-        k,
-    ]);
-    (k, commitment)
+/// Identical to the Sign scenario's own `zk_ticket_wasm_cli` -- duplicated,
+/// not shared, same reasoning as every other small helper in this file:
+/// see that function's own doc comment for why this goes through a
+/// subprocess rather than a `path` dependency.
+async fn zk_ticket_wasm_cli(args: &[&str]) -> String {
+    let manifest =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/zk-ticket/wasm/Cargo.toml");
+    let output = Command::new("cargo")
+        .arg("run")
+        .arg("--quiet")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--bin")
+        .arg("zk-ticket-wasm-cli")
+        .arg("--")
+        .args(args)
+        .output()
+        .await
+        .expect("run zk-ticket-wasm-cli -- is it buildable?");
+    assert!(
+        output.status.success(),
+        "zk-ticket-wasm-cli {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("zk-ticket-wasm-cli output is UTF-8")
+        .trim()
+        .to_string()
 }
 
-/// Builds the exact statement a node will independently reconstruct for a
-/// PRE grant against `object_id`, computes its `grantHash`/`authTag`,
-/// shells out to the real `circom`/`snarkjs` toolchain for a fresh witness
-/// and proof, and returns a ready-to-submit [`ZkTicket`]. Only the
-/// `ZkTicketOperation::Pre` variant differs from the Sign scenario's own
-/// `issue_ticket` -- the proof-generation plumbing itself is identical,
-/// since the circuit's grant-binding relation has no notion of Sign vs.
-/// PRE at all, only the grant hash it's computed over.
+/// Alice's offline owner setup -- the real `orbis_zk_ticket_wasm::configure`,
+/// run through [`zk_ticket_wasm_cli`], identical to the Sign scenario's own.
+async fn configure(account_scope: &str) -> (String, String) {
+    let output = zk_ticket_wasm_cli(&["configure", account_scope]).await;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&output).expect("configure output is JSON");
+    (
+        parsed["owner_secret_hex"].as_str().unwrap().to_string(),
+        parsed["owner_secret_commitment_hex"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+}
+
+/// The real `orbis_zk_ticket_wasm::issue_pre_ticket_request` ->
+/// [`generate_real_proof`] -> `orbis_zk_ticket_wasm::finish_pre_ticket`,
+/// run through [`zk_ticket_wasm_cli`], decoded into a native [`ZkTicket`]
+/// via [`ZkTicket::from_wire_json`]. Only the op name and `object_id`
+/// differ from the Sign scenario's own `issue_ticket` -- the circuit's
+/// grant-binding relation has no notion of Sign vs. PRE at all, only the
+/// grant hash it's computed over, so `issue_pre_ticket_request` in that
+/// crate is itself a near-mechanical port of `issue_sign_ticket_request`
+/// (see that crate's own doc comment on it).
 async fn issue_ticket(
-    k: Fq,
+    owner_secret_hex: &str,
     network_id: String,
     ring_id: String,
     object_id: &str,
     config_revision: u64,
     restrictions: PreTicketRestrictions,
 ) -> ZkTicket {
-    use rand::TryRngCore;
-    let ticket_signing_key = {
-        let mut seed = [0u8; 32];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut seed)
-            .expect("OS entropy source");
-        ed25519_dalek::SigningKey::from_bytes(&seed)
-    };
-    let ticket_pubkey = ticket_signing_key.verifying_key().to_bytes();
-    let ticket_id = {
-        let mut id = [0u8; 16];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut id)
-            .expect("OS entropy source");
-        id
-    };
-    let nonce = {
-        let mut nonce = [0u8; 16];
-        rand::rngs::OsRng
-            .try_fill_bytes(&mut nonce)
-            .expect("OS entropy source");
-        nonce
-    };
-    let redemption_deadline = unix_now() + 3600;
+    let params = serde_json::json!({
+        "owner_secret_hex": owner_secret_hex,
+        "network_id": network_id,
+        "ring_id": ring_id,
+        "object_id": object_id,
+        "config_revision": config_revision,
+        "redemption_deadline": unix_now() + 3600,
+        "restrictions": restrictions,
+    });
+    let issued = zk_ticket_wasm_cli(&["issue_pre_ticket_request", &params.to_string()]).await;
+    let issued: serde_json::Value =
+        serde_json::from_str(&issued).expect("issue_pre_ticket_request output is JSON");
+    let proof_json = generate_real_proof(&issued["witness_input"]).await;
 
-    let statement = GrantAuthorizationStatement {
-        ticket_id: ticket_id.to_vec(),
-        ticket_pubkey: ticket_pubkey.to_vec(),
-        network_id,
-        ring_id,
-        account_scope: object_id.as_bytes().to_vec(),
-        config_revision,
-        operation: ZkTicketOperation::Pre {
-            object_id: object_id.to_string(),
-            restrictions: restrictions.clone(),
-        },
-        redemption_deadline,
-        nonce,
-    };
-    statement.validate().expect("statement must be valid");
-
-    let scope = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&statement.account_scope);
-    let grant_hash = orbis_zk_ticket_poseidon::scalar_from_be_bytes_mod_order(&Sha256::digest(
-        statement.canonical_bytes(),
-    ));
-    let commitment = orbis_zk_ticket_poseidon::poseidon_t4([
-        Fq::from(orbis_zk_ticket_poseidon::DOMAIN),
-        scope,
-        k,
-    ]);
-    let auth_tag = orbis_zk_ticket_poseidon::poseidon_t3([k, grant_hash]);
-
-    let proof = generate_real_proof(k, scope, grant_hash, commitment, auth_tag).await;
-
-    ZkTicket {
-        ticket_id: ticket_id.to_vec(),
-        ticket_signing_key: ticket_signing_key.to_bytes(),
-        network_id: statement.network_id,
-        ring_id: statement.ring_id,
-        config_revision,
-        redemption_deadline,
-        nonce,
-        proof,
-        redemption_tag: fq_to_be_bytes(auth_tag),
-    }
+    let pending_ticket_json = issued["pending_ticket"].to_string();
+    let ticket_json =
+        zk_ticket_wasm_cli(&["finish_pre_ticket", &pending_ticket_json, &proof_json]).await;
+    let ticket_value: serde_json::Value =
+        serde_json::from_str(&ticket_json).expect("finish_pre_ticket output is JSON");
+    ZkTicket::from_wire_json(&ticket_value).expect("finish_pre_ticket output must decode")
 }
 
 /// Identical toolchain bridge to the Sign scenario's own
 /// `generate_real_proof` -- duplicated, not shared, same reasoning as the
 /// other small helpers above.
-async fn generate_real_proof(
-    k: Fq,
-    scope: Fq,
-    grant_hash: Fq,
-    commitment: Fq,
-    auth_tag: Fq,
-) -> Vec<u8> {
+async fn generate_real_proof(witness_input: &serde_json::Value) -> String {
     let setup = e2e_setup_dir();
 
     let dir = tempfile::tempdir().expect("tempdir for witness/proof generation");
@@ -193,18 +161,8 @@ async fn generate_real_proof(
     let proof_path = dir.path().join("proof.json");
     let public_path = dir.path().join("public.json");
 
-    std::fs::write(
-        &witness_input_path,
-        serde_json::json!({
-            "k": fq_to_decimal(k),
-            "scope": fq_to_decimal(scope),
-            "grantHash": fq_to_decimal(grant_hash),
-            "commitment": fq_to_decimal(commitment),
-            "authTag": fq_to_decimal(auth_tag),
-        })
-        .to_string(),
-    )
-    .expect("write witness_input.json");
+    std::fs::write(&witness_input_path, witness_input.to_string())
+        .expect("write witness_input.json");
 
     let witness_gen = Command::new("node")
         .arg(setup.join("generate_witness.js"))
@@ -238,7 +196,7 @@ async fn generate_real_proof(
         String::from_utf8_lossy(&prove.stderr)
     );
 
-    std::fs::read(&proof_path).expect("read generated proof.json")
+    std::fs::read_to_string(&proof_path).expect("read generated proof.json")
 }
 
 /// Registers a prepared, encrypted document directly as this environment's
@@ -361,13 +319,13 @@ async fn test_zk_ticket_authorized_pre() {
     // own reasoning (see its module doc comment for why this can't be a
     // fixed, pre-baked fixture).
     let network_id = environment.chain_id();
-    let (k, commitment) = configure(object_id.as_bytes());
+    let (owner_secret_hex, owner_secret_commitment_hex) = configure(&object_id).await;
     let verifying_key_hex =
         hex::encode(std::fs::read(e2e_setup_dir().join("verification_key.json")).unwrap());
     let revision = environment
         .set_zk_ticket_auth(
             &object_id,
-            &hex::encode(fq_to_be_bytes(commitment)),
+            &owner_secret_commitment_hex,
             SUITE_ID,
             CIRCUIT_VERSION,
             &verifying_key_hex,
@@ -378,7 +336,7 @@ async fn test_zk_ticket_authorized_pre() {
 
     let restrictions = PreTicketRestrictions::default();
     let ticket = issue_ticket(
-        k,
+        &owner_secret_hex,
         network_id.clone(),
         ring_id.0.clone(),
         &object_id,
@@ -533,7 +491,7 @@ async fn test_zk_ticket_authorized_pre() {
         allowed_reader_pubkey: Some(pinned_pubkey),
     };
     let pinned_ticket = issue_ticket(
-        k,
+        &owner_secret_hex,
         network_id.clone(),
         ring_id.0.clone(),
         &object_id,
@@ -566,11 +524,11 @@ async fn test_zk_ticket_authorized_pre() {
     // owner secret being rotated out. The original ticket, still carrying
     // `config_revision: 1`, must stop working even though nothing about
     // the ticket itself, the stored document, or the proof changed.
-    let (_new_k, new_commitment) = configure(object_id.as_bytes());
+    let (_new_owner_secret_hex, new_owner_secret_commitment_hex) = configure(&object_id).await;
     let rotated_revision = environment
         .set_zk_ticket_auth(
             &object_id,
-            &hex::encode(fq_to_be_bytes(new_commitment)),
+            &new_owner_secret_commitment_hex,
             SUITE_ID,
             CIRCUIT_VERSION,
             &verifying_key_hex,
@@ -611,7 +569,7 @@ async fn test_zk_ticket_authorized_pre() {
     let restored_revision = environment
         .set_zk_ticket_auth(
             &object_id,
-            &hex::encode(fq_to_be_bytes(commitment)),
+            &owner_secret_commitment_hex,
             SUITE_ID,
             CIRCUIT_VERSION,
             &verifying_key_hex,
@@ -621,7 +579,7 @@ async fn test_zk_ticket_authorized_pre() {
     assert_eq!(restored_revision, 3, "restore must bump the revision again");
 
     let fresh_ticket = issue_ticket(
-        k,
+        &owner_secret_hex,
         network_id.clone(),
         ring_id.0.clone(),
         &object_id,
