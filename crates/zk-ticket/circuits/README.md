@@ -79,16 +79,17 @@ from the root workspace) — it is not linked into anything at runtime.
 
 ## Regenerating / rebuilding
 
-The additional MDS checks for the committed width-3 and width-4 matrices can
-be reproduced with Python 3.8+ (no dependencies), from this directory:
+The additional MDS checks for the committed width-3 and width-4 matrices run
+as an ordinary Rust test, `mds_validation::mds_matrices_pass_the_subspace_trail_screen`
+in `crates/zk-ticket/poseidon/src/poseidon_constants.rs` — part of
+`cargo test -p orbis-zk-ticket-poseidon`, not a separate manual step. It
+re-parses the matrices straight out of this directory's own
+`bls12381_poseidon_constants.circom`, independent of that crate's embedded
+copy of the same constants.
 
-```sh
-python3 tools/validate_mds.py
-```
-
-This checks the exact BLS12-381 scalar field, all square minors, and the
-single-S-box subspace-trail criteria through period 56. It is read-only;
-`--json` prints detailed results. See
+This checks the exact BLS12-381 scalar field (the fixed Cauchy
+construction), all square minors, and the single-S-box subspace-trail
+criteria through period 56. See
 [the focused review](../../../docs/zk-ticket-poseidon-review.md) for the
 mathematical rationale and limits. Passing this matrix screen is not a
 complete cryptographic audit of the hash or circuit.

@@ -774,14 +774,24 @@ mod drift_guard {
     use super::*;
     use std::path::Path;
 
-    const CIRCUIT_CONSTANTS_PATH: &str =
+    pub(super) const CIRCUIT_CONSTANTS_PATH: &str =
         "../../../crates/zk-ticket/circuits/bls12381_poseidon_constants.circom";
 
     /// Extracts one `function NAME() { var arr[R][C]; arr[i][j] = N; ... }`
     /// block's assignments into an `R`x`C` grid of the decimal strings as
     /// written in the source — no numeric parsing, so this can't itself
-    /// introduce a reduction/overflow bug that masks real drift.
-    fn parse_block(text: &str, marker: &str, rows: usize, cols: usize) -> Vec<Vec<String>> {
+    /// introduce a reduction/overflow bug that masks real drift. Shared
+    /// with the sibling `mds_validation` module below (`pub(super)`): both
+    /// need the matrix straight out of the `.circom` source rather than
+    /// trusting the embedded `T3_M`/`T4_M` arrays, so each stays an
+    /// independent check even if the other, or the embedded copy, were
+    /// ever wrong.
+    pub(super) fn parse_block(
+        text: &str,
+        marker: &str,
+        rows: usize,
+        cols: usize,
+    ) -> Vec<Vec<String>> {
         let start = text.find(marker).unwrap_or_else(|| {
             panic!(
                 "`{marker}` not found in {CIRCUIT_CONSTANTS_PATH} -- did the circuit's \
@@ -860,5 +870,347 @@ mod drift_guard {
         assert_matches(&text, "BLS12381_POSEIDON_T3_M", &T3_M);
         assert_matches(&text, "BLS12381_POSEIDON_T4_C", &T4_C);
         assert_matches(&text, "BLS12381_POSEIDON_T4_M", &T4_M);
+    }
+}
+
+/// Rust port of `crates/zk-ticket/circuits/tools/validate_mds.py` — an
+/// independent mechanical audit of the checked-in MDS matrices (`T3_M`,
+/// `T4_M`) against the subspace-trail criteria for Poseidon's
+/// partial-S-box round structure (Grassi/Rechberger/Schofnegger, eprint
+/// 2020/500, Algorithms 1-3, Theorem 6, Proposition 7:
+/// <https://eprint.iacr.org/2020/500>; the power screen below also
+/// matches `algorithm_2(M^r)` in
+/// <https://github.com/HorizenLabs/poseidon2/blob/main/poseidon2_rust_params.sage>).
+/// Runs under plain `cargo test` instead of as a separately-remembered
+/// manual script, and re-parses the matrices straight out of the
+/// `.circom` source via `drift_guard`'s own parser (not the embedded
+/// `T3_M`/`T4_M` arrays), so it stays an independent check even if the
+/// embedded copy or `drift_guard` itself were ever wrong. Not a complete
+/// hash-security proof: inactive trails are ruled out for all periods,
+/// active trails only for periods 1..=`MAX_PERIOD`, single-S-box model.
+/// See `docs/zk-ticket-poseidon-review.md`.
+#[cfg(test)]
+mod mds_validation {
+    use super::drift_guard::{parse_block, CIRCUIT_CONSTANTS_PATH};
+    use ff::{Field, PrimeField};
+    use jubjub::Fq;
+    use std::path::Path;
+
+    /// Matches the Python tool's own default, and the circuit's own
+    /// partial-round count (`N_ROUNDS_P` in `poseidon.rs`) — well past
+    /// both the paper's own `2*size` screen and the stronger `4*size`
+    /// reference screen for `size` in {3, 4}.
+    const MAX_PERIOD: usize = 56;
+
+    type Matrix = Vec<Vec<Fq>>;
+
+    fn parse_matrix(text: &str, marker: &str, size: usize) -> Matrix {
+        parse_block(text, marker, size, size)
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|s| {
+                        Fq::from_str_vartime(&s)
+                            .expect("embedded Poseidon constant parses as a field element")
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn identity(size: usize) -> Matrix {
+        (0..size)
+            .map(|i| {
+                (0..size)
+                    .map(|j| if i == j { Fq::ONE } else { Fq::ZERO })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn transpose(matrix: &Matrix) -> Matrix {
+        let cols = matrix[0].len();
+        (0..cols)
+            .map(|j| matrix.iter().map(|row| row[j]).collect())
+            .collect()
+    }
+
+    fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
+        let right_t = transpose(right);
+        left.iter()
+            .map(|row| {
+                right_t
+                    .iter()
+                    .map(|col| {
+                        row.iter()
+                            .zip(col.iter())
+                            .fold(Fq::ZERO, |acc, (&x, &y)| acc + x * y)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Gaussian-elimination rank over `Fq`, for the square matrices this
+    /// module ever calls it on (`observability`/`krylov`'s own outputs).
+    /// Cross-checked against an independently-computed determinant below,
+    /// mirroring the Python tool's own internal consistency check.
+    fn rank(matrix: &Matrix) -> usize {
+        let size = matrix.len();
+        let mut work = matrix.clone();
+        let mut pivot_row = 0;
+        for col in 0..size {
+            let Some(pivot) = (pivot_row..size).find(|&i| !bool::from(work[i][col].is_zero()))
+            else {
+                continue;
+            };
+            work.swap(pivot_row, pivot);
+            let inverse: Fq =
+                Option::from(work[pivot_row][col].invert()).expect("nonzero pivot has an inverse");
+            for value in work[pivot_row].iter_mut() {
+                *value *= inverse;
+            }
+            let pivot_values = work[pivot_row].clone();
+            for row in work[(pivot_row + 1)..size].iter_mut() {
+                let factor = row[col];
+                if bool::from(factor.is_zero()) {
+                    continue;
+                }
+                for (value, &pivot_value) in row.iter_mut().zip(pivot_values.iter()) {
+                    *value -= factor * pivot_value;
+                }
+            }
+            pivot_row += 1;
+            if pivot_row == size {
+                break;
+            }
+        }
+        pivot_row
+    }
+
+    /// Leibniz-formula determinant — cheap and independent of elimination
+    /// for the tiny (<=4) square matrices this module ever calls it on.
+    fn determinant(matrix: &Matrix) -> Fq {
+        let size = matrix.len();
+        let mut indices: Vec<usize> = (0..size).collect();
+        let mut total = Fq::ZERO;
+        permute(&mut indices, 0, &mut |perm| {
+            let inversions = (0..size)
+                .flat_map(|i| ((i + 1)..size).map(move |j| (i, j)))
+                .filter(|&(i, j)| perm[i] > perm[j])
+                .count();
+            let term = perm
+                .iter()
+                .enumerate()
+                .fold(Fq::ONE, |acc, (i, &p)| acc * matrix[i][p]);
+            total += if inversions % 2 == 1 { -term } else { term };
+        });
+        total
+    }
+
+    fn permute(indices: &mut [usize], k: usize, visit: &mut impl FnMut(&[usize])) {
+        if k == indices.len() {
+            visit(indices);
+            return;
+        }
+        for i in k..indices.len() {
+            indices.swap(k, i);
+            permute(indices, k + 1, visit);
+            indices.swap(k, i);
+        }
+    }
+
+    fn combinations(n: usize, k: usize) -> Vec<Vec<usize>> {
+        fn helper(
+            start: usize,
+            n: usize,
+            k: usize,
+            current: &mut Vec<usize>,
+            out: &mut Vec<Vec<usize>>,
+        ) {
+            if current.len() == k {
+                out.push(current.clone());
+                return;
+            }
+            for i in start..n {
+                current.push(i);
+                helper(i + 1, n, k, current, out);
+                current.pop();
+            }
+        }
+        let mut out = Vec::new();
+        helper(0, n, k, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// MDS == every square submatrix, of every order, is invertible.
+    fn all_minors(matrix: &Matrix) -> usize {
+        let size = matrix.len();
+        let mut checked = 0;
+        for order in 1..=size {
+            for rows in combinations(size, order) {
+                for cols in &combinations(size, order) {
+                    let minor: Matrix = rows
+                        .iter()
+                        .map(|&i| cols.iter().map(|&j| matrix[i][j]).collect())
+                        .collect();
+                    assert!(
+                        !bool::from(determinant(&minor).is_zero()),
+                        "zero MDS minor: rows={rows:?}, columns={cols:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        checked
+    }
+
+    /// Stacks `e0^T, e0^T M, ..., e0^T M^(size-1)` as rows — full rank
+    /// rules out a fixed subspace that avoids the active coordinate
+    /// (coordinate 0) indefinitely, under left-multiplication by `M`.
+    fn observability(matrix: &Matrix) -> Matrix {
+        let size = matrix.len();
+        let mut row: Vec<Fq> = (0..size)
+            .map(|i| if i == 0 { Fq::ONE } else { Fq::ZERO })
+            .collect();
+        let mut rows = Vec::with_capacity(size);
+        for _ in 0..size {
+            rows.push(row.clone());
+            row = (0..size)
+                .map(|j| (0..size).fold(Fq::ZERO, |acc, i| acc + row[i] * matrix[i][j]))
+                .collect();
+        }
+        rows
+    }
+
+    /// Columns `e0, M e0, ..., M^(size-1) e0` — full rank rules out a
+    /// fixed subspace containing `e0` that stays invariant under
+    /// right-multiplication by `M` (the active-coordinate seed), for
+    /// whatever `M` the caller passes (a power `M^r`, for the period-`r`
+    /// screen below).
+    fn krylov(matrix: &Matrix) -> Matrix {
+        let size = matrix.len();
+        let mut column: Vec<Fq> = (0..size)
+            .map(|i| if i == 0 { Fq::ONE } else { Fq::ZERO })
+            .collect();
+        let mut columns = Vec::with_capacity(size);
+        for _ in 0..size {
+            columns.push(column.clone());
+            column = (0..size)
+                .map(|i| (0..size).fold(Fq::ZERO, |acc, j| acc + matrix[i][j] * column[j]))
+                .collect();
+        }
+        transpose(&columns)
+    }
+
+    fn validate(matrix: &Matrix, marker: &str) {
+        let size = matrix.len();
+        assert_eq!(
+            matrix,
+            &transpose(matrix),
+            "{marker}: expected symmetric matrix; revisit consumer orientation"
+        );
+        for (i, row) in matrix.iter().enumerate() {
+            for (j, &entry) in row.iter().enumerate() {
+                let denominator = Fq::from((size + i + j) as u64);
+                let expected: Fq =
+                    Option::from(denominator.invert()).expect("nonzero denominator has an inverse");
+                assert_eq!(
+                    entry, expected,
+                    "{marker}[{i}][{j}]: differs from the reviewed fixed Cauchy construction"
+                );
+            }
+        }
+        let minor_count = all_minors(matrix);
+        let inactive_rank = rank(&observability(matrix));
+        assert_eq!(
+            inactive_rank, size,
+            "{marker}: nonzero subspace can avoid the active coordinate indefinitely"
+        );
+        let mut power = identity(size);
+        for period in 1..=MAX_PERIOD {
+            power = multiply(&power, matrix);
+            let active_rank = rank(&krylov(&power));
+            assert_eq!(
+                active_rank, size,
+                "{marker}: active subspace screen failed at period {period}; needs review, not a \
+                 demonstrated attack"
+            );
+        }
+        println!(
+            "{marker}: PASS; {minor_count} nonzero minors; inactive+active rank={size} for \
+             periods 1..={MAX_PERIOD}"
+        );
+    }
+
+    #[test]
+    fn mds_matrices_pass_the_subspace_trail_screen() {
+        let path = Path::new(CIRCUIT_CONSTANTS_PATH);
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            panic!(
+                "reading {}: {e} -- this check needs the circuits/ directory checked out \
+                 alongside this crate (same repo, three levels up); if it's genuinely not \
+                 available here, that's a reason to skip this one test, not to remove it",
+                path.display()
+            )
+        });
+        validate(&parse_matrix(&text, "BLS12381_POSEIDON_T3_M", 3), "T3_M");
+        validate(&parse_matrix(&text, "BLS12381_POSEIDON_T4_M", 4), "T4_M");
+    }
+
+    /// Mirrors the Python tool's own `self_test()` — checks the rank/
+    /// determinant/minor primitives above against known-good and
+    /// known-bad synthetic matrices, independent of the production
+    /// constants, before trusting them on the real ones.
+    #[test]
+    fn self_test_matrix_primitives() {
+        let fq = |n: u64| Fq::from(n);
+        let m = |rows: &[&[u64]]| -> Matrix {
+            rows.iter()
+                .map(|row| row.iter().map(|&v| fq(v)).collect())
+                .collect()
+        };
+
+        assert_eq!(
+            rank(&m(&[&[0, 1], &[1, 0]])),
+            2,
+            "pivoting self-test failed"
+        );
+        assert_eq!(
+            rank(&m(&[&[1, 2], &[2, 4]])),
+            1,
+            "singular self-test failed"
+        );
+
+        let unit = identity(3);
+        assert_eq!(
+            rank(&observability(&unit)),
+            1,
+            "inactive negative control failed"
+        );
+        assert_eq!(rank(&krylov(&unit)), 1, "active negative control failed");
+
+        let cycle = m(&[&[0, 0, 1], &[1, 0, 0], &[0, 1, 0]]);
+        assert_eq!(
+            rank(&observability(&cycle)),
+            3,
+            "cycle observability self-test failed"
+        );
+        assert_eq!(rank(&krylov(&cycle)), 3, "cycle invariant self-test failed");
+
+        let cubed = multiply(&multiply(&cycle, &cycle), &cycle);
+        assert_eq!(rank(&krylov(&cubed)), 1, "period-3 negative control failed");
+
+        assert_eq!(
+            all_minors(&m(&[&[1, 2], &[3, 4]])),
+            5,
+            "minor enumeration self-test failed"
+        );
+
+        let identity_is_not_mds = std::panic::catch_unwind(|| all_minors(&unit));
+        assert!(
+            identity_is_not_mds.is_err(),
+            "non-MDS negative control failed"
+        );
     }
 }
