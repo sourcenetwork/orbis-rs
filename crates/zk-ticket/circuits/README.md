@@ -79,6 +79,20 @@ from the root workspace) — it is not linked into anything at runtime.
 
 ## Regenerating / rebuilding
 
+The additional MDS checks for the committed width-3 and width-4 matrices can
+be reproduced with Python 3.8+ (no dependencies), from this directory:
+
+```sh
+python3 tools/validate_mds.py
+```
+
+This checks the exact BLS12-381 scalar field, all square minors, and the
+single-S-box subspace-trail criteria through period 56. It is read-only;
+`--json` prints detailed results. See
+[the focused review](../../../docs/zk-ticket-poseidon-review.md) for the
+mathematical rationale and limits. Passing this matrix screen is not a
+complete cryptographic audit of the hash or circuit.
+
 ```sh
 # 1. Regenerate the Poseidon constants (only needed if parameters change):
 cd tools/gen-poseidon-constants && cargo run

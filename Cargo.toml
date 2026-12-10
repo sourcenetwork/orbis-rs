@@ -28,6 +28,7 @@ members = [
     "bin/example-integrations/email-decrypt",
     "bin/example-integrations/dev",
     "bin/example-integrations/defra-orbis-jwt",
+    "bin/example-integrations/zk-ticket-jwt",
 ]
 
 [workspace.lints.clippy]

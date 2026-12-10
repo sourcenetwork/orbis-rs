@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZK-ticket-authorized, defra-verified JWT</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #1a1a1a; }
+  section { margin-bottom: 32px; padding: 16px; border: 1px solid #ddd; border-radius: 8px; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 16px; }
+  label { display: block; margin-top: 10px; font-size: 14px; }
+  input, textarea, select { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; font-family: inherit; }
+  button { margin-top: 12px; margin-right: 8px; padding: 8px 16px; cursor: pointer; }
+  pre { background: #f6f6f6; padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; font-size: 13px; }
+  .error { color: #b00020; }
+  .ok { color: #0a7a2f; }
+  .hint { color: #555; font-size: 13px; }
+  .master { background: #fff6e0; border-color: #e0c060; }
+  .alice { background: #f0e8ff; border-color: #c2a9e8; }
+  .bob { background: #e0fff0; border-color: #a9e8c2; }
+  .defra { background: #e8f0ff; border-color: #a9c2e8; }
+</style>
+</head>
+<body>
+<h1>ZK-ticket-authorized, defra-verified JWT</h1>
+<p class="hint">
+  A ticket is a single-use, anonymous delegation Alice (a target's owner) issues entirely offline
+  and hands to Bob out of band. Bob's verified proof, plus his possession of the ticket's own
+  one-time key, <em>is</em> the complete authorization — no ACP grant/revoke, no persistent agent
+  identity, no Orbis round trip until Bob actually redeems it. Compare this with
+  <a href="/../defra-orbis-jwt/">defra-orbis-jwt</a>'s plain-JWT flow, which needs both.
+</p>
+
+<section class="master">
+  <h2>Master key</h2>
+  <p class="hint">
+    Only "Create derivation" and "Register ticket auth" below use this cluster's fixed chain-admin
+    identity — the same one <code>orbis-dev-cluster -- grant/revoke</code> uses from a separate
+    terminal. There is no grant/revoke step for signing itself: a ticket skips ACP entirely.
+  </p>
+</section>
+
+<section>
+  <h2>Cluster</h2>
+  <pre id="config-result">loading…</pre>
+</section>
+
+<section>
+  <h2>1. Create a key derivation (master key)</h2>
+  <label>Name (optional — a fresh one is generated if left blank)
+    <input id="derivation-name" placeholder="e.g. alice-ticket-key">
+  </label>
+  <button id="create-derivation">Create derivation</button>
+  <pre id="create-derivation-result">—</pre>
+</section>
+
+<section class="alice">
+  <h2>2. Alice: configure ticket auth (runs in your browser)</h2>
+  <p class="hint">
+    Generates a fresh owner secret <code>k</code> and its commitment entirely in your browser
+    (<code>crates/zk-ticket/wasm</code>'s real <code>configure</code> function) — <code>k</code>
+    never leaves this page. Only the non-secret commitment is sent to the backend, which registers
+    it on-chain with the master key.
+  </p>
+  <label>Derivation
+    <select id="ticket-derivation"></select>
+  </label>
+  <button id="configure-ticket">Configure (in-browser)</button>
+  <button id="register-ticket">Register on chain</button>
+  <pre id="configure-ticket-result">—</pre>
+</section>
+
+<section class="alice">
+  <h2>3. Alice: issue a ticket (runs in your browser)</h2>
+  <p class="hint">
+    Builds the grant, generates a fresh one-time ticket key <code>t</code>, and asks snarkjs (also
+    running in your browser, against the committed circuit artifacts under <code>/circuit</code>)
+    for a real Groth16 proof. The result — <strong>hand this to Bob out of band</strong> — needs no
+    further trust in this app's backend at all.
+  </p>
+  <label>Restrict the JWT this ticket may produce to this <code>aud</code> (optional)
+    <input id="ticket-aud" placeholder="leave blank for no restriction">
+  </label>
+  <button id="issue-ticket">Issue ticket</button>
+  <pre id="issue-ticket-result">—</pre>
+</section>
+
+<section class="bob">
+  <h2>4. Bob: redeem the ticket (runs in your browser)</h2>
+  <p class="hint">
+    Paste the ticket from step 3 (pre-filled here for convenience — in a real flow this would
+    arrive out of band). Signs the redemption with the ticket's own key <code>t</code> in your
+    browser, then sends only the finished, request-bound assertion to this app's backend, which
+    forwards it to orbis-node as a single <code>StartSign</code> call.
+  </p>
+  <label>Ticket (JSON, from step 3)
+    <textarea id="redeem-ticket-json" rows="4" placeholder="paste the ticket JSON"></textarea>
+  </label>
+  <label>Derivation (must match the ticket)
+    <select id="redeem-derivation"></select>
+  </label>
+  <label><code>aud</code> for the JWT Bob wants (must satisfy the ticket's restriction, if any)
+    <input id="redeem-aud" value="127.0.0.1:9182">
+  </label>
+  <button id="redeem-ticket">Redeem (in-browser) and sign</button>
+  <pre id="redeem-ticket-result">—</pre>
+</section>
+
+<section>
+  <h2>5. Verify any token</h2>
+  <p class="hint">Runs the exact same check a real defradb node would on every request.</p>
+  <label>JWT
+    <textarea id="verify-jwt" rows="3" placeholder="paste a token to verify"></textarea>
+  </label>
+  <button id="verify">Verify</button>
+  <pre id="verify-result">—</pre>
+</section>
+
+<section class="defra">
+  <h2>6. Grant / revoke defra access (defra owner key)</h2>
+  <label>Derivation
+    <select id="defra-relationship-derivation"></select>
+  </label>
+  <button id="defra-grant">Grant defra read access</button>
+  <button id="defra-revoke">Revoke defra read access</button>
+  <pre id="defra-relationship-result">—</pre>
+</section>
+
+<section class="defra">
+  <h2>7. Read the Note as Bob — the actual point</h2>
+  <p class="hint">
+    Presents the ticket-minted JWT to the real defradb node as a bearer token. Defra verifies the
+    signature and checks its own ACP — no Orbis round trip happens here at all.
+  </p>
+  <label>JWT
+    <textarea id="defra-read-jwt" rows="3" placeholder="paste a minted JWT"></textarea>
+  </label>
+  <button id="defra-read">Read Note</button>
+  <pre id="defra-read-result">—</pre>
+</section>
+
+<!-- snarkjs's own UMD browser build -- see this app's README.md for why a
+     CDN script tag is fine here (an ordinary, non-sandboxed local page). -->
+<script src="https://cdn.jsdelivr.net/npm/snarkjs@0.7.5/build/snarkjs.min.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

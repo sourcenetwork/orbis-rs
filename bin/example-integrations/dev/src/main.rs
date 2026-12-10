@@ -467,6 +467,12 @@ fn print_summary(
          --ring-id {ring_id} --ring-pk {ring_pk}",
         nodes[0].grpc_endpoint
     );
+    println!(
+        "  cargo run -p zk-ticket-jwt -- \\\n    \
+         --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
+         --ring-id {ring_id} --ring-pk {ring_pk} --chain-id {chain_id}",
+        nodes[0].grpc_endpoint
+    );
     println!();
     println!("After registering a passkey in the browser, grant its DID access:");
     println!(

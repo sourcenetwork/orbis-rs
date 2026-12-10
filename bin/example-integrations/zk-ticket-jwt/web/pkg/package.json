@@ -1,0 +1,20 @@
+{
+  "name": "orbis-zk-ticket-wasm",
+  "type": "module",
+  "collaborators": [
+    "Orbis Contributors"
+  ],
+  "description": "Browser/WASM tooling for ZK ticket authorization: configure/issue_ticket/build_redemption",
+  "version": "0.0.1",
+  "license": "MIT OR Apache-2.0",
+  "files": [
+    "orbis_zk_ticket_wasm_bg.wasm",
+    "orbis_zk_ticket_wasm.js",
+    "orbis_zk_ticket_wasm.d.ts"
+  ],
+  "main": "orbis_zk_ticket_wasm.js",
+  "types": "orbis_zk_ticket_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

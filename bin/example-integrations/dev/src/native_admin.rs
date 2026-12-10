@@ -397,6 +397,49 @@ pub async fn register_key_derivation(
     Ok(derivation_id)
 }
 
+/// Registers (or rotates) ticket-based authorization for `object_id` — a
+/// `KeyDerivation`'s or `Document`'s own id, already `register_object`'d.
+/// Same submit-then-confirm shape as [`register_key_derivation`]; the
+/// native module's own authority check requires the caller to be that
+/// object's creator, so this must be signed by the same `keys` that
+/// created it. `expected_revision` is a compare-and-swap precondition (0
+/// to install fresh, else the revision the caller believes is current) —
+/// same convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth`
+/// uses, confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
+/// implementation directly.
+pub async fn set_zk_ticket_auth(
+    client: &VeraClient,
+    keys: &AdminKeys,
+    object_id: &str,
+    expected_revision: u64,
+    payload: vera_client::zk_ticket_auth::ZkTicketAuthPayload,
+) -> Result<()> {
+    let now = unix_now();
+    let token = create_scoped_bearer_token(
+        &keys.controller,
+        keys.worker.did(),
+        DEPLOYMENT,
+        now,
+        now + 300,
+        DelegationScope::SetZkTicketAuth,
+    )
+    .map_err(|e| anyhow!("create zk ticket auth delegation token: {e}"))?;
+    let request = vera_client::zk_ticket_auth::SetZkTicketAuthRequest {
+        object_id: object_id.to_string(),
+        expected_revision,
+        payload,
+    };
+    submit(
+        client,
+        &keys.worker,
+        &keys.trusted,
+        vera_client::zk_ticket_auth::encode_set_zk_ticket_auth(&request, &token)
+            .map_err(|e| anyhow!("encode zk ticket auth: {e}"))?,
+        "set zk ticket auth",
+    )
+    .await
+}
+
 /// Grants (or revokes) `relation` on `resource`/`object_id` under
 /// `policy_id` to/from `subject_did`.
 pub async fn grant_relationship(
