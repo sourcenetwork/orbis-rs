@@ -201,28 +201,35 @@ where
         // runs its own, separate read afterwards — see Phase 0.9's own plan
         // note on this deliberately-accepted double read).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
-            let (key_derivation, _ring_payload) = fetch_bulletin_payloads_for_version(
-                &*self.state.bulletin,
-                &req.derivation_id,
-                false,
-                self.routes.version,
-            )
-            .await?;
-            Some(
-                crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
-                    authn::endpoints::sign::SignEndpoint,
-                >(
+            if let Err(violation) = crate::sign::v0::helpers::enforce_sign_ticket_restrictions(
+                &assertion.restrictions,
+                &req.message,
+            ) {
+                Some(Err(violation))
+            } else {
+                let (key_derivation, _ring_payload) = fetch_bulletin_payloads_for_version(
                     &*self.state.bulletin,
-                    &*self.state.zk_ticket_verifier,
                     &req.derivation_id,
-                    &key_derivation.ring_id,
-                    &fields,
-                    &assertion.evidence,
-                    assertion.restrictions.clone(),
-                    current_time,
+                    false,
+                    self.routes.version,
                 )
-                .await,
-            )
+                .await?;
+                Some(
+                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                        authn::endpoints::sign::SignEndpoint,
+                    >(
+                        &*self.state.bulletin,
+                        &*self.state.zk_ticket_verifier,
+                        &req.derivation_id,
+                        &key_derivation.ring_id,
+                        &fields,
+                        &assertion.evidence,
+                        assertion.restrictions.clone(),
+                        current_time,
+                    )
+                    .await,
+                )
+            }
         } else {
             None
         };

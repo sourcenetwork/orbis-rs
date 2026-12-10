@@ -23,6 +23,7 @@
 
 use super::standard_dkg_pre::POLICY_YAML;
 use super::{pre_scenario, TestEnvironmentImpl};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use crypto::r#trait::{CryptoDeserialize, ThresholdSigner};
 use crypto::{GroupAffine, SignImpl};
 use ff::PrimeField;
@@ -454,6 +455,86 @@ async fn test_zk_ticket_authorized_signing() {
     assert!(
         retry.is_ok(),
         "resubmitting the same redemption must not fail at the proof/signature layer: {retry:?}"
+    );
+
+    // Claim-restriction enforcement (1.1), against a real node: a ticket
+    // issued with `allowed_audience` pinned, redeemed with a real compact
+    // JWS signing input (`header.payload`, no signature segment yet --
+    // that's what's being requested, mirroring
+    // `defra-orbis-jwt`'s own `sign` handler). Unlike every case above,
+    // this restriction is *not* bound into the proof's own math the way
+    // `derivation_id`/`network_id` are checked -- 1.1's enforcement reads
+    // `message`'s own claims directly, so this is the one new behavior
+    // this task adds, not something the proof layer already covered.
+    let restricted_restrictions = SignTicketRestrictions {
+        allowed_audience: Some("defra".to_string()),
+        ..Default::default()
+    };
+    let restricted_ticket = issue_ticket(
+        k,
+        network_id.clone(),
+        ring_id.0.clone(),
+        &derivation_id,
+        restricted_restrictions.clone(),
+    )
+    .await;
+    let signing_input = |claims: serde_json::Value| -> Vec<u8> {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"BLS_AUG_V1","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        format!("{header}.{payload}").into_bytes()
+    };
+
+    let matching_claims = signing_input(serde_json::json!({"aud": "defra"}));
+    let allowed = client
+        .submit_sign_with_ticket(
+            matching_claims,
+            derivation_id.clone(),
+            None,
+            None,
+            &restricted_ticket,
+            restricted_restrictions.clone(),
+        )
+        .await;
+    assert!(
+        allowed.is_ok(),
+        "a JWS whose aud matches the ticket's pinned audience must succeed: {allowed:?}"
+    );
+
+    let mismatched_claims = signing_input(serde_json::json!({"aud": "someone-else"}));
+    let aud_mismatch = client
+        .submit_sign_with_ticket(
+            mismatched_claims,
+            derivation_id.clone(),
+            None,
+            None,
+            &restricted_ticket,
+            restricted_restrictions.clone(),
+        )
+        .await;
+    assert!(
+        aud_mismatch.is_err(),
+        "a JWS whose aud does not match the ticket's pinned audience must be rejected: \
+         {aud_mismatch:?}"
+    );
+
+    // The same restricted ticket, but the message isn't a JWS at all --
+    // confirms the restriction can't be dodged by just not looking like a
+    // JWT, which would otherwise defeat the point of Alice setting any
+    // restriction in the first place.
+    let non_jwt_bypass_attempt = client
+        .submit_sign_with_ticket(
+            MESSAGE.to_vec(),
+            derivation_id.clone(),
+            None,
+            None,
+            &restricted_ticket,
+            restricted_restrictions,
+        )
+        .await;
+    assert!(
+        non_jwt_bypass_attempt.is_err(),
+        "a restricted ticket must reject a non-JWS message outright, not sign it unchecked: \
+         {non_jwt_bypass_attempt:?}"
     );
 }
 
