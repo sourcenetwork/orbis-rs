@@ -72,15 +72,37 @@
 </section>
 
 <section class="alice">
+  <h2>2b. Alice: run her own trusted setup (optional, runs in your browser)</h2>
+  <p class="hint">
+    By default, issuing a ticket (step 3) reuses this app's own shared, pre-generated Groth16
+    setup (<code>crates/zk-ticket/circuits/e2e-setup/</code>) — the same proving/verifying key
+    pair every owner in this demo shares. Running your own setup here instead means <em>you
+    alone</em> hold the resulting proving key (and whatever "toxic waste" its own single-party
+    ceremony carries) for your own registered commitment — nobody else needs to trust this app's
+    shared ceremony for tickets issued against your object. This doesn't weaken anything: you
+    already fully control your own object either way. Entirely in-browser via snarkjs's own setup
+    functions — no server round trip, but it can take a little while.
+  </p>
+  <button id="run-own-setup">Run my own trusted setup (in-browser)</button>
+  <pre id="own-setup-result">— not run; step 3 will use the shared default setup —</pre>
+</section>
+
+<section class="alice">
   <h2>3. Alice: issue a ticket (runs in your browser)</h2>
   <p class="hint">
     Builds the grant, generates a fresh one-time ticket key <code>t</code>, and asks snarkjs (also
-    running in your browser, against the committed circuit artifacts under <code>/circuit</code>)
-    for a real Groth16 proof. The result — <strong>hand this to Bob out of band</strong> — needs no
-    further trust in this app's backend at all.
+    running in your browser, against the circuit artifacts under <code>/circuit</code> — the
+    shared default setup, or your own from step 2b if you ran it) for a real Groth16 proof. The
+    result — <strong>hand this to Bob out of band</strong> — needs no further trust in this app's
+    backend at all.
   </p>
   <label>Restrict the JWT this ticket may produce to this <code>aud</code> (optional)
-    <input id="ticket-aud" placeholder="leave blank for no restriction">
+    <input id="ticket-aud" list="ticket-aud-examples" placeholder="leave blank for no restriction">
+    <datalist id="ticket-aud-examples">
+      <option value="">no restriction</option>
+      <option value="127.0.0.1:9182">this cluster's defradb (grant access)</option>
+      <option value="some-other-audience">a non-matching audience (see the restriction reject it)</option>
+    </datalist>
   </label>
   <button id="issue-ticket">Issue ticket</button>
   <pre id="issue-ticket-result">—</pre>

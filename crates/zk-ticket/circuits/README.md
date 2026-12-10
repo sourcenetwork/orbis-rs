@@ -177,6 +177,16 @@ keys are reused across runs but every proof itself is generated live.
 - `verification_key.json` — registered on-chain (via `set_zk_ticket_auth`)
   for the test's `KeyDerivation`, the same raw-JSON-bytes format
   `orbis-zk-groth16::checked_verifying_key` already expects.
+- `grant_binding.r1cs` — the compiled constraint system (circom's own
+  `--r1cs` output). Reveals nothing about any ceremony's randomness — it's
+  a deterministic function of the circuit *source* alone, same as
+  `grant_binding.wasm` (confirmed byte-identical to a fresh
+  `circom ... --r1cs --wasm` run of this same source), so committing it is
+  exactly as safe as committing the wasm. Added so a browser can run its
+  *own* circuit-specific Groth16 setup (`snarkjs.zKey.newZKey`) against a
+  universal powers-of-tau it fetches separately, without needing circom
+  itself — see `bin/example-integrations/zk-ticket-jwt`'s own "Alice runs
+  her own trusted setup" flow.
 
 Confirmed working end to end when generated (2026-12-09): a witness built
 from the existing `fixtures/example_input.json` and proved against

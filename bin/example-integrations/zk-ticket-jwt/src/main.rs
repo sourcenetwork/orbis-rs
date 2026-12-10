@@ -458,6 +458,12 @@ struct RegisterTicketAuthRequest {
     /// Non-secret — Alice's owner secret `k` itself never leaves the
     /// browser (see `app.js`'s `configure` call).
     owner_secret_commitment_hex: String,
+    /// Hex of the raw verifying-key JSON bytes, from Alice running her
+    /// own trusted setup in-browser (`app.js`'s `runOwnTrustedSetup`)
+    /// instead of reusing this app's shared default. `None` keeps the
+    /// original behavior — every derivation registered against
+    /// `state.verifying_key_hex`.
+    verifying_key_hex: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -480,11 +486,14 @@ async fn register_ticket_auth(
     let keys = native_admin::derive_admin_keys(&client)
         .await
         .map_err(ApiError::from_anyhow)?;
+    let verifying_key = req
+        .verifying_key_hex
+        .unwrap_or_else(|| state.verifying_key_hex.clone());
     let payload = vera_client::zk_ticket_auth::ZkTicketAuthPayload {
         owner_secret_commitment: req.owner_secret_commitment_hex,
         suite_id: ZK_SUITE_ID.to_string(),
         circuit_version: ZK_CIRCUIT_VERSION,
-        verifying_key: state.verifying_key_hex.clone(),
+        verifying_key,
         proving_artifacts_digest: None,
     };
     native_admin::set_zk_ticket_auth(&client, &keys, &req.derivation_id, 0, payload)

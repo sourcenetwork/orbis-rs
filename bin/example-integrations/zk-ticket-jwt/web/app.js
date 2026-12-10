@@ -11,7 +11,11 @@
 // artifacts served at /circuit/. Alice's owner secret `k` and Bob's
 // ticket key `t` never leave this page -- only non-secret derivatives
 // (a commitment, a finished signature) ever reach this app's own HTTP
-// bridge (see src/main.rs).
+// bridge (see src/main.rs). Alice can optionally run her own Groth16
+// trusted setup too (step 2b, also via snarkjs, also entirely in this
+// page) instead of issuing against this app's shared default one -- see
+// runOwnTrustedSetup below; her resulting proving key never leaves this
+// page either.
 
 import init, {
   configure,
@@ -30,7 +34,10 @@ const ticketDerivationSelect = document.getElementById("ticket-derivation");
 const configureTicketButton = document.getElementById("configure-ticket");
 const registerTicketButton = document.getElementById("register-ticket");
 const configureTicketResult = document.getElementById("configure-ticket-result");
+const runOwnSetupButton = document.getElementById("run-own-setup");
+const ownSetupResult = document.getElementById("own-setup-result");
 const ticketAudInput = document.getElementById("ticket-aud");
+const ticketAudExamples = document.getElementById("ticket-aud-examples");
 const issueTicketButton = document.getElementById("issue-ticket");
 const issueTicketResult = document.getElementById("issue-ticket-result");
 const redeemTicketJsonInput = document.getElementById("redeem-ticket-json");
@@ -56,6 +63,23 @@ const defraReadResult = document.getElementById("defra-read-result");
 const ownerSecrets = new Map();
 let cachedConfig = null;
 let cachedDerivations = [];
+
+// Alice's own from-scratch trusted setups (step 2b), keyed by
+// derivation_id -- an alternative to issuing against this app's shared
+// default setup. `zkey` is an in-memory snarkjs "file" object (never
+// written to disk -- see runOwnTrustedSetup's own comment on why this
+// has to be a `{ type: "mem" }` object, not a plain string);
+// `verifyingKey` is the exported, non-secret verifying key JSON object
+// that gets registered on chain instead of the default one when present.
+const ownSetups = new Map();
+
+// The circuit's real r1cs reports 1,960 constraints + 4 public inputs
+// (confirmed by parsing crates/zk-ticket/circuits/e2e-setup/grant_binding.r1cs's
+// own header directly), which needs power >= 11 exactly
+// (snarkjs's own cirPower check: floor(log2(1964)) + 1 == 11) -- 12 here
+// for a little headroom, still small/fast for an in-browser demo, well
+// below the shared default setup's own production-margin 2^15.
+const SETUP_POWER = 12;
 
 async function postJson(path, body) {
   const response = await fetch(path, {
@@ -117,11 +141,83 @@ async function refreshDerivations() {
     cachedConfig = await response.json();
     configResult.textContent = JSON.stringify(cachedConfig, null, 2);
     redeemAudInput.value = cachedConfig.audience;
+    const realAudienceOption = document.createElement("option");
+    realAudienceOption.value = cachedConfig.audience;
+    realAudienceOption.textContent = "this cluster's real audience";
+    ticketAudExamples.prepend(realAudienceOption);
   } catch (error) {
     showResult(configResult, String(error), true);
   }
   await refreshDerivations().catch(() => {});
 })();
+
+// Alice's own, from-scratch, single-party Groth16 setup, run entirely in
+// her browser -- an alternative to issuing against this app's shared
+// default setup (crates/zk-ticket/circuits/e2e-setup/). Mirrors exactly
+// what that default setup's own build recipe did by hand
+// (crates/zk-ticket/circuits/README.md's "Regenerating / rebuilding"
+// section: powersoftau new -> contribute -> prepare phase2 -> groth16
+// setup -> export verificationkey), just run live via snarkjs's JS API
+// instead of its CLI, with a smaller power since this only needs to be
+// fast for a demo, not carry production-ceremony margin.
+//
+// Every *new* file below (every ptau/zkey this function writes) has to
+// be a plain `{ type: "mem" }` object, not a string -- confirmed by
+// reading snarkjs's and fastfile's own source directly (both vendored
+// under ~/.npm/_npx, from the one npx snarkjs run this app's README
+// already asked for): a string always routes to real OS file I/O
+// (fastfile's `createOverride`, unlike its `readExisting`, has no
+// browser/string special case at all), which doesn't exist in a browser
+// and is exactly what the first version of this function hit
+// ("TypeError: Cannot read properties of undefined (reading 'open')").
+// Reading an *existing* file (the committed grant_binding.r1cs below, or
+// any of this function's own prior-step outputs) works with a plain
+// string URL, a raw Uint8Array, or one of these mem objects alike --
+// fastfile's `readExisting` already handles all three.
+async function runOwnTrustedSetup(derivationId, onStatus) {
+  const pot0 = { type: "mem" };
+  const pot1 = { type: "mem" };
+  const potFinal = { type: "mem" };
+  const zkey = { type: "mem" };
+
+  onStatus("Generating your own powers of tau (in your browser)…");
+  const curve = await snarkjs.curves.getCurveFromName("bls12381");
+  await snarkjs.powersOfTau.newAccumulator(curve, SETUP_POWER, pot0);
+  const entropy = toHex(crypto.getRandomValues(new Uint8Array(32)));
+  await snarkjs.powersOfTau.contribute(pot0, pot1, "alice", entropy);
+  await snarkjs.powersOfTau.preparePhase2(pot1, potFinal);
+
+  onStatus("Running your own circuit-specific setup (in your browser)…");
+  const r1csResponse = await fetch("/circuit/grant_binding.r1cs");
+  if (!r1csResponse.ok) {
+    throw new Error(`fetching grant_binding.r1cs failed with ${r1csResponse.status}`);
+  }
+  const r1cs = new Uint8Array(await r1csResponse.arrayBuffer());
+  await snarkjs.zKey.newZKey(r1cs, potFinal, zkey);
+
+  onStatus("Exporting your verifying key…");
+  const verifyingKey = await snarkjs.zKey.exportVerificationKey(zkey);
+
+  ownSetups.set(derivationId, { zkey, verifyingKey });
+  return verifyingKey;
+}
+
+runOwnSetupButton.addEventListener("click", async () => {
+  showResult(ownSetupResult, "Running your own trusted setup (in your browser — this can take a little while)…", false);
+  try {
+    const derivationId = ticketDerivationSelect.value;
+    if (!derivationId) throw new Error("create a derivation first");
+    const verifyingKey = await runOwnTrustedSetup(derivationId, (msg) => showResult(ownSetupResult, msg, false));
+    showResult(
+      ownSetupResult,
+      `Done — your own verifying key is ready. Click "Register on chain" above to register it ` +
+        `(replacing the shared default) for this derivation:\n\n${JSON.stringify(verifyingKey, null, 2)}`,
+      false,
+    );
+  } catch (error) {
+    showResult(ownSetupResult, String(error), true);
+  }
+});
 
 createDerivationButton.addEventListener("click", async () => {
   showResult(createDerivationResult, "Creating…", false);
@@ -159,13 +255,19 @@ registerTicketButton.addEventListener("click", async () => {
     const derivationId = ticketDerivationSelect.value;
     const configured = ownerSecrets.get(derivationId);
     if (!configured) throw new Error("click \"Configure (in-browser)\" first");
-    const result = await postJson("/api/zk-ticket/register-commitment", {
+    const body = {
       derivation_id: derivationId,
       owner_secret_commitment_hex: configured.owner_secret_commitment_hex,
-    });
+    };
+    const ownSetup = ownSetups.get(derivationId);
+    if (ownSetup) {
+      body.verifying_key_hex = toHex(new TextEncoder().encode(JSON.stringify(ownSetup.verifyingKey)));
+    }
+    const result = await postJson("/api/zk-ticket/register-commitment", body);
     showResult(
       configureTicketResult,
-      `registered: ${JSON.stringify(result, null, 2)}`,
+      `registered${ownSetup ? " (with your own verifying key from step 2b)" : ""}: ` +
+        JSON.stringify(result, null, 2),
       false,
     );
   } catch (error) {
@@ -199,10 +301,12 @@ issueTicketButton.addEventListener("click", async () => {
     };
     const issued = JSON.parse(issue_sign_ticket_request(JSON.stringify(params)));
 
+    const ownSetup = ownSetups.get(derivationId);
+    const zkeyRef = ownSetup ? ownSetup.zkey : "/circuit/circuit_final.zkey";
     const { proof } = await snarkjs.groth16.fullProve(
       issued.witness_input,
       "/circuit/grant_binding.wasm",
-      "/circuit/circuit_final.zkey",
+      zkeyRef,
     );
 
     const ticketJson = finish_sign_ticket(JSON.stringify(issued.pending_ticket), JSON.stringify(proof));

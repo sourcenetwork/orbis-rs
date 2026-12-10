@@ -99,8 +99,19 @@ proving takes a few seconds), redeem it as Bob (runs in your browser — a
 real JWT comes back, already verified in-process against defradb.rs's own
 code), grant defra-side `reader` access, read the `Note` (success, no
 Orbis round trip), then revoke and read again — denied immediately. Try
-pinning the ticket's `aud` restriction and redeeming with a different
-`aud` to see it rejected.
+pinning the ticket's `aud` restriction (a dropdown offers a couple of
+examples, including this cluster's real one, but it's a free-text field —
+leave it blank for no restriction) and redeeming with a different `aud`
+to see it rejected.
+
+Optionally, before issuing: step 2b lets Alice run her *own* from-scratch
+Groth16 trusted setup, entirely in her browser, instead of reusing this
+app's shared default one — click it, then "Register on chain" picks up
+her freshly exported verifying key automatically. Nobody else's trust in
+this app's own shared ceremony is needed for tickets issued against her
+object once she's done this; it's slower than the default (a whole
+powers-of-tau + circuit-specific setup runs live), which is exactly why
+it's optional rather than the default.
 
 ## What this app does *not* demonstrate
 
