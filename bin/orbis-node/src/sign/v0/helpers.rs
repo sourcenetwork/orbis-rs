@@ -56,7 +56,7 @@ pub fn load_dist_key_share(
     Ok(DistKeyShare { pri_share })
 }
 
-/// Enforces `SignTicketRestrictions` (plan item 1.1) against the actual
+/// Enforces `SignTicketRestrictions` against the actual
 /// message being signed. The default restrictions (every field unset)
 /// place no constraint at all -- Sign's general "sign arbitrary bytes"
 /// semantics apply untouched, exactly as for every non-ticket-authenticated

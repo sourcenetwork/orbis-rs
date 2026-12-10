@@ -319,12 +319,12 @@ where
                 .await
                 .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
-                // Ticket-authenticated requests never run ACP at all (the plan's
-                // Finding 6) — the verified proof plus the target's registered
+                // Ticket-authenticated requests never run ACP at all (deliberate
+                // design choice) — the verified proof plus the target's registered
                 // `ZkTicketAuth` plus the ticket-possession signature already *is*
                 // the complete authorization — and their single-use enforcement is
-                // the separate `TicketSpendCache` (Phase 1.2), not this JWT-specific
-                // JTI guard.
+                // the separate `TicketSpendCache` (reserved in the service layer's
+                // `authenticate_sign_request`), not this JWT-specific JTI guard.
                 if ctx.zk_ticket_assertion.is_none() {
                     let actor_id =
                         request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
@@ -721,8 +721,8 @@ where
         // For interactive (FROST), authz was already checked in handle_nonce_request
         // (Round 1) before the nonce was generated — can decide to skip the IO here (I choose not to but can if speed is needed).
         // For non-interactive (BLS), this is the first and only round, so check now.
-        // Ticket-authenticated requests never run ACP at all (the plan's Finding 6),
-        // same reasoning as Round 1's identical skip.
+        // Ticket-authenticated requests never run ACP at all (deliberate design
+        // choice), same reasoning as Round 1's identical skip.
         if ctx.zk_ticket_assertion.is_none() {
             let actor_id = request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
                 .map_err(SignError::Unauthorized)?;
@@ -801,6 +801,35 @@ where
                 }
                 return Err(error);
             }
+        } else if let Some(ticket) = &ctx.zk_ticket_assertion {
+            // This is the independent-peer-verification counterpart to
+            // `authenticate_sign_request`'s own reservation in the service
+            // layer: this node is responding to a *peer's* request to
+            // contribute a share and must never trust that peer's claim
+            // that authorization already passed, so it reserves against
+            // its own local `TicketSpendCache` too, exactly as it
+            // independently re-verifies the proof itself above rather than
+            // trusting the leader's word. Round 1 never releases a share
+            // (see this function's own call site and Round 1's
+            // identical-shaped comment above), so there is nothing to
+            // guard there. The digest is the message's own hash: a
+            // ticket's proof never binds to `message` at all (only
+            // `derivation_id`/`restrictions`/network context do -- see
+            // `zk_ticket_sign_scenario.rs`'s own regression test on this
+            // exact property), so without this, the same ticket could be
+            // freely redeemed for any number of different messages. A
+            // retry for the *same* message resumes idempotently; a second
+            // attempt for a *different* message is a competing redemption
+            // and is rejected here, before this node computes anything.
+            self.app_state
+                .ticket_spend_cache
+                .reserve(
+                    &hex::encode(&ticket.evidence.ticket_id),
+                    &hex::encode(&fields.message_sha256),
+                    ticket.evidence.redemption_deadline,
+                )
+                .await
+                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
         }
 
         // Derivation and metadata come from the bulletin, not the client

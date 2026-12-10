@@ -252,6 +252,7 @@ where
                 &document,
                 &ctx,
                 &local_reader_auth_context.resolved_actor,
+                &self.app_state.ticket_spend_cache,
             )
             .await?;
         }

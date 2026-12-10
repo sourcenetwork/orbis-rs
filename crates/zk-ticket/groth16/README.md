@@ -1,8 +1,8 @@
 # orbis-zk-groth16
 
 Groth16-over-BLS12-381 implementation of `orbis-zk-ticket-core`'s
-`ZkGrantVerifier` trait, for ZK ticket authorization (task 0.3 of the
-implementation plan; see `docs/zk-ticket-authorization.md`).
+`ZkGrantVerifier` trait, for ZK ticket authorization (see
+`docs/zk-ticket-authorization.md`).
 
 `Groth16Bls12381Verifier` parses a registered verifying key and a submitted
 proof from snarkjs' own JSON encoding (via `taceo-circom-types`), and
@@ -29,7 +29,8 @@ The circuit this verifies against (`crates/zk-ticket/circuits/grant_binding.circ
 is an explicit, unreviewed strawman. This crate's exact public-input
 encoding is this crate's own concrete pinning of that circuit's
 currently-illustrative wire format — both are pending real cryptographic
-review together, before anything in Phase 1/2 depends on them.
+review together, before Sign or PRE's ticket paths depend on them in
+production.
 
 ## Testing against the real circuit, not mocked bytes
 

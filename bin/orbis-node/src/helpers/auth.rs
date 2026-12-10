@@ -67,8 +67,9 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 /// crate to extend its dispatch, since none has any to extend.
 ///
 /// ZK ticket redemption is the one exception to "evidence parameter,
-/// verified here": it applies only to Sign and PRE, never StoreSecret (see
-/// the implementation plan's 0.7/0.8), and needs state (the target's
+/// verified here": it applies only to Sign and PRE, never StoreSecret (a
+/// ticket redeems an existing grant, it does not authenticate creating
+/// one), and needs state (the target's
 /// registered `ZkTicketAuth`, resolved via an async bulletin read) none of
 /// this function's other callers have any reason to resolve. Rather than
 /// bound this function's own `E` on `ZkTicketEndpoint` — which every other
@@ -84,11 +85,10 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 /// ticket support existing at all.
 ///
 /// Unlike the other three mechanisms, a ZK-ticket-authenticated result is
-/// never fed into an ACP check by this function's callers — see the ZK
-/// ticket implementation plan's Finding 6: the verified proof plus the
-/// target's registered configuration plus Bob's ticket-possession
-/// signature *is* the complete authorization, by explicit decision, not
-/// an oversight here.
+/// never fed into an ACP check by this function's callers: the verified
+/// proof plus the target's registered configuration plus Bob's
+/// ticket-possession signature *is* the complete authorization, by
+/// explicit decision, not an oversight here.
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_request_auth<E>(
     fields: &E::Fields,

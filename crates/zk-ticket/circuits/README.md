@@ -1,13 +1,13 @@
 # zk-ticket-auth circuit (strawman — NOT reviewed)
 
-This is task 0.4 of the ZK ticket authorization plan
+This is part of the ZK ticket authorization feature
 (`docs/zk-ticket-authorization.md`): a strawman Circom circuit implementing
 the grant-binding relation, drafted for review before anything
-production-facing depends on its exact shape. Task 0.3
-(`crates/zk-ticket/groth16`, package `orbis-zk-groth16`) is now built
-against it — see that crate's own README — but the circuit itself is still
-the unreviewed strawman described here; everything in Phase 1/2 still
-depends on both together being reviewed before going live.
+production-facing depends on its exact shape. `crates/zk-ticket/groth16`
+(package `orbis-zk-groth16`) is now built against it — see that crate's own
+README — but the circuit itself is still the unreviewed strawman described
+here; the Sign and PRE ticket paths both still depend on both together
+being reviewed before going live.
 
 **This circuit, its parameters, and its toolchain have not had a real
 cryptographic review.** Treat the domain separator, the field encoding of
@@ -65,7 +65,7 @@ reference Poseidon implementation over this field.
 
 ## Why Groth16 verification needs its own dependency tree
 
-`orbis-zk-groth16` (task 0.3, built in `crates/zk-ticket/groth16`)
+`orbis-zk-groth16` (built in `crates/zk-ticket/groth16`)
 uses `ark-groth16` + `ark-bls12-381` + `taceo-circom-types` (the last one
 converts snarkjs' JSON proof/vk format into Arkworks types). `taceo-circom-types` hard-pins
 arkworks `0.6.x`. The rest of this workspace (`crates/crypto`, etc.) is on

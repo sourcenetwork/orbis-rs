@@ -1,9 +1,8 @@
-//! Browser/WASM tooling for ZK ticket authorization — task 0.11 of
-//! `docs/zk-ticket-authorization.md`'s implementation plan. Exposes the
-//! three interfaces that document's "Trait and package boundaries"
-//! section names: [`configure`], `issue_sign_ticket_request`/
-//! `finish_sign_ticket` (together, `issue_ticket`), and
-//! [`build_redemption`].
+//! Browser/WASM tooling for ZK ticket authorization — see
+//! `docs/zk-ticket-authorization.md`. Exposes the three interfaces that
+//! document's "Trait and package boundaries" section names: [`configure`],
+//! `issue_sign_ticket_request`/`finish_sign_ticket` (together,
+//! `issue_ticket`), and [`build_redemption`].
 //!
 //! **Proof generation is not this crate's job.** Per the spec's own
 //! responsibility table, snarkjs generates Alice's proof, in plain
@@ -17,20 +16,21 @@
 //! holds (see that crate's own module doc comment).
 //!
 //! PRE's side of this (`issue_pre_ticket_request`) is deliberately not
-//! built yet — see the implementation plan's 2.3, which already scopes
-//! PRE's own two-phase shape (an unrelated ephemeral reader keypair); this
-//! crate's Sign-only functions below mirror `orbis-sdk`'s own 0.10 scoping
-//! decision.
+//! built yet: PRE's own ticket flow has a two-phase shape (an unrelated
+//! ephemeral reader keypair) that this crate's Sign-only functions below
+//! don't need to handle, mirroring `orbis-sdk`'s own Sign/PRE split.
 //!
 //! Every exported function takes/returns plain JSON strings rather than
 //! `#[wasm_bindgen]`-annotated structs — simpler marshaling, and the exact
 //! same shapes a native Rust caller could use without going through JS at
-//! all (0.12, a `cli-tool` command built on exactly that, was investigated
-//! and dropped — see the implementation plan's own note on why a ticket's
-//! proof can never be redeemed against an arbitrary node this way; the
-//! real end-to-end proof moved to 1.5's Docker e2e test instead, which
-//! reuses this crate's math via `orbis-zk-ticket-poseidon` below, not this
-//! crate itself).
+//! all. A native CLI command built on exactly that was investigated and
+//! dropped: a ticket's proof is permanently bound to the real
+//! `network_id`/`ring_id` a node resolves itself, which every test harness
+//! in this repo assigns dynamically per run, so it can never be redeemed
+//! against an arbitrary node this way. The real end-to-end proof is
+//! `bin/orbis-node/src/tests/e2e/zk_ticket_sign_scenario.rs`'s Docker e2e
+//! test instead, which reuses this crate's math via
+//! `orbis-zk-ticket-poseidon` below, not this crate itself.
 
 use orbis_zk_ticket_poseidon as poseidon;
 
@@ -90,9 +90,9 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 /// `crates/zk-ticket/circuits/README.md`'s "Private witness" note) and
 /// computes the commitment `C = Poseidon(DOMAIN, scope, K)` she registers
 /// via `set_zk_ticket_auth`. `account_scope` must be the exact string a
-/// future grant's target will use (Finding 7 in the implementation plan:
-/// the target's own `object_id`/`derivation_id`) — a mismatch here makes
-/// every future redemption against that target fail closed.
+/// future grant's target will use (the target's own
+/// `object_id`/`derivation_id`) — a mismatch here makes every future
+/// redemption against that target fail closed.
 ///
 /// Returns `{"owner_secret_hex", "owner_secret_commitment_hex"}`. `K` is
 /// Alice's alone: this function never sends it anywhere, and the caller

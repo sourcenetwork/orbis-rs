@@ -19,8 +19,8 @@
 //! `README.md`). The exact public-input encoding below (order, field
 //! reduction for each value) is this crate's concrete pinning of that
 //! circuit's currently-illustrative wire format; both are pending real
-//! cryptographic review together, before anything in Phase 1/2 depends on
-//! them.
+//! cryptographic review together, before Sign or PRE's ticket paths depend
+//! on them in production.
 
 use ark_bls12_381::{Bls12_381, Fr};
 use ark_ff::PrimeField;

@@ -1,5 +1,6 @@
 use crate::helpers::protocol_version::read_ring_for_route;
 use crate::helpers::response_manager::ResponseStoreOutcome;
+use crate::helpers::ticket_spend_cache::TicketSpendCache;
 use crate::pre::v0::{
     error::{PreError, Result},
     messages::PreMessage,
@@ -17,6 +18,7 @@ use crypto::context::{
 use crypto::r#trait::{EncryptionProof, PetTag, Secret, ThresholdDealer};
 use crypto::{CryptoDeserialize, GroupAffine as G1Affine, PreImpl as ThresholdDealerNode};
 use network::PeerId;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 async fn fetch_document_payload(
@@ -107,9 +109,9 @@ pub async fn resolve_document_and_ring_payloads(
     Ok((document_payload, ring_payload))
 }
 
-/// Enforces `PreTicketRestrictions::allowed_reader_pubkey` (plan item
-/// 2.1b): when Alice pinned a ticket to one specific reader key at
-/// issuance, the proof already binds that pinned key into the
+/// Enforces `PreTicketRestrictions::allowed_reader_pubkey`: when Alice
+/// pinned a ticket to one specific reader key at issuance, the proof
+/// already binds that pinned key into the
 /// `GrantAuthorizationStatement`, but nothing checked it against what the
 /// request actually redeems with until this. Without this check, a
 /// pinned ticket would verify successfully no matter which live `rdr_pk`
@@ -400,21 +402,34 @@ pub(crate) async fn requires_pet(
 /// Recheck the grant for this release mode and the document permission
 /// before computing a share.
 ///
-/// Ticket-authenticated requests never run ACP at all (the plan's Finding
-/// 6) -- same skip as `authorize_pre_request`'s and
-/// `handle_reencrypt_request`'s own identical guards around their
-/// `check_policy_access` calls. This is a fourth, independent call site
-/// those two didn't cover: a real gap, found via `zk_ticket_pre_scenario.rs`
-/// actually running this path end to end against a 3-node cluster (a
-/// single-node/local-only run never reaches the inter-node share-request
-/// path this guards). The PET-required re-check above is unaffected either
-/// way, matching the other two call sites' own doc comments on why.
+/// Ticket-authenticated requests never run ACP at all -- same skip as
+/// `authorize_pre_request`'s and `handle_reencrypt_request`'s own
+/// identical guards around their `check_policy_access` calls. This is a
+/// fourth, independent call site those two didn't cover: a real gap,
+/// found via `zk_ticket_pre_scenario.rs` actually running this path end
+/// to end against a 3-node cluster (a single-node/local-only run never
+/// reaches the inter-node share-request path this guards). The
+/// PET-required re-check above is unaffected either way, matching the
+/// other two call sites' own doc comments on why.
+///
+/// Deliberately the one shared place the `TicketSpendCache` reservation
+/// lives, rather than duplicated at this function's own two call sites
+/// (`coordinator::initiator.rs`'s leader-local path,
+/// `coordinator::handlers.rs`'s peer-response path): this is the single
+/// choke point every PRE share -- local or network -- passes through
+/// right before it's computed, found by tracing where PRE's
+/// leader-local-contribution shortcut (`compute_local_reencryption_share`,
+/// which has no authorization of its own at all) actually gets checked
+/// at all. Putting the reservation anywhere else risked silently missing
+/// one of the two call sites, exactly the mistake almost made while
+/// building this.
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
     ring: &RingPayload,
     document: &DocumentPayload,
     ctx: &super::messages::PreRequestContext,
     actor: &str,
+    ticket_spend_cache: &TicketSpendCache,
 ) -> Result<()> {
     if ring.requires_pet {
         if let Some(target) = ctx.audit_target_object_id.as_deref() {
@@ -455,6 +470,30 @@ pub(super) async fn check_share_access(
             ctx.valid_window.clone(),
         )
         .await?;
+    } else if let Some(ticket) = &ctx.zk_ticket_assertion {
+        // the digest is the live `rdr_pk`'s own hash, not `object_id`
+        // (already proof-bound, can't legitimately vary) and not a pinned
+        // `allowed_reader_pubkey` (`check_reader_pubkey_restriction`
+        // already enforces, earlier in the request's lifecycle, that one
+        // matches `rdr_pk` whenever it's set, so hashing `rdr_pk` covers
+        // both the pinned and unconstrained cases identically): unlike Sign's
+        // `message`, PRE's `rdr_pk` is never bound into the proof at all
+        // (`PreEndpoint::request_binding` returns empty --
+        // `ReaderAuthorizationSignature` already covers `object_id`, see
+        // that trait impl's own doc comment), so without this, the same
+        // ticket could be freely redeemed toward any number of different
+        // reader keys. A retry that happens to reuse the identical
+        // `rdr_pk` resumes idempotently; any other `rdr_pk` is a competing
+        // redemption and is rejected here, before this node computes
+        // anything.
+        ticket_spend_cache
+            .reserve(
+                &hex::encode(&ticket.evidence.ticket_id),
+                &hex::encode(Sha256::digest(&ctx.rdr_pk_bytes)),
+                ticket.evidence.redemption_deadline,
+            )
+            .await
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
     }
     Ok(())
 }

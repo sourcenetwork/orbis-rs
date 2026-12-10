@@ -189,8 +189,10 @@ impl ZkVerifierConfig {
 /// matches `docs/zk-ticket-authorization.md`'s `ZkTicketAuth` (there marked
 /// "conceptual, not final wire schema"); this is this crate's own concrete
 /// version of it. Stored separately from the parent object's own
-/// content-addressed fields — see the implementation plan's "Key findings"
-/// for why this needs to be a mutable side-record rather than part of the
+/// content-addressed fields: `KeyDerivation`/`DocumentPayload` are
+/// write-once, content-addressed objects on both chain backends (a
+/// chain-side duplicate is a no-op, never an authorized overwrite), so
+/// this needs to be a mutable side-record rather than part of the
 /// object's immutable hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZkTicketAuth {
@@ -572,9 +574,8 @@ pub struct ZkTicketEvidence {
 ///
 /// Lives here, not in the SDK or WASM crate, so both share the exact same
 /// signing logic — the same "one source of truth" reasoning as this
-/// crate's own canonical encoding (see the module doc comment, and 0.11's
-/// own plan note on why the browser package wraps this crate's logic
-/// rather than reimplementing it).
+/// crate's own canonical encoding (see the module doc comment): the
+/// browser package wraps this crate's logic rather than reimplementing it.
 #[derive(Debug, Clone)]
 pub struct ZkTicket {
     pub ticket_id: Vec<u8>,
@@ -595,15 +596,14 @@ pub struct ZkTicket {
 impl ZkTicket {
     /// Builds the exact [`GrantAuthorizationStatement`] this ticket's proof
     /// was generated against (`account_scope` reconstructed from `fields`
-    /// exactly as a node would — see [`ZkTicketEndpoint::target_object_id`]
-    /// and Finding 7 in the implementation plan), signs its
+    /// exactly as a node would — see [`ZkTicketEndpoint::target_object_id`]),
+    /// signs its
     /// [`GrantAuthorizationStatement::signing_payload`] with `t`, and
     /// returns the complete [`ZkTicketEvidence`] ready to attach to a
     /// request. Call once per redemption — a single-use ticket has nothing
     /// to gain from calling this twice for the same request, and calling
     /// it for two *different* requests produces two independently-rejected
-    /// redemptions once the node-local `TicketSpendCache` (the
-    /// implementation plan's 0.6) sees the first.
+    /// redemptions once the node-local `TicketSpendCache` sees the first.
     pub fn redeem<E: ZkTicketEndpoint>(
         &self,
         fields: &E::Fields,
@@ -673,14 +673,13 @@ pub enum ZkTicketAuthError {
 /// target's registered [`ZkTicketAuth`] (an async chain/Bulletin read the
 /// caller already does elsewhere in its own request pipeline) and a
 /// suite-dispatched [`ZkGrantVerifier`], neither of which a purely
-/// synchronous per-endpoint trait method could supply — see the
-/// implementation plan's 0.8 for why this differs in shape (not spirit)
-/// from those two mechanisms' own extension traits. `endpoints/` holds one
-/// file per endpoint with that endpoint's `impl ZkTicketEndpoint`,
-/// mirroring `authn::endpoints`'/`orbis_webauthn::endpoints`'s own layout.
+/// synchronous per-endpoint trait method could supply — that's why this
+/// differs in shape (not spirit) from those two mechanisms' own extension
+/// traits. `endpoints/` holds one file per endpoint with that endpoint's
+/// `impl ZkTicketEndpoint`, mirroring
+/// `authn::endpoints`'/`orbis_webauthn::endpoints`'s own layout.
 /// Only Sign and PRE implement this — never `StoreSecretEndpoint`: a
-/// ticket redeems an existing grant, it does not authenticate creating one
-/// (see 0.7's own correction in the implementation plan).
+/// ticket redeems an existing grant, it does not authenticate creating one.
 pub trait ZkTicketEndpoint: authn::endpoints::EndpointAuth {
     /// This endpoint's operation-specific restrictions type —
     /// [`SignTicketRestrictions`] for Sign, [`PreTicketRestrictions`] for
@@ -750,9 +749,9 @@ pub struct TicketVerificationContext<'a> {
 ///
 /// Per `docs/zk-ticket-authorization.md`'s "PRE admission must explicitly
 /// integrate with ACP" line versus this implementation's actual decision:
-/// **ticket-authenticated requests skip ACP entirely** (user call,
-/// 2026-12-08 — see the implementation plan's Finding 6). This function's
-/// returned token is never fed into `request_actor`/`check_policy_access_at`
+/// **ticket-authenticated requests skip ACP entirely** (deliberate design
+/// choice, not an oversight). This function's returned token is never fed
+/// into `request_actor`/`check_policy_access_at`
 /// by its callers; `issuer_id` is a `zk-ticket:{hex(ticket_id)}` label, not
 /// a DID, exactly because nothing downstream needs it to resolve to one.
 #[allow(clippy::too_many_arguments)]

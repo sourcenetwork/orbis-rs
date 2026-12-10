@@ -281,9 +281,9 @@ where
         // ring id the statement's context needs (`verify_ticket_evidence`
         // reads the registered `ZkTicketAuth` itself) is read here in stage
         // 1, ahead of stage 2's normal bulletin resolution (which still
-        // runs its own, separate read afterwards — see Sign's identical
-        // treatment and Phase 0.9's plan note on this deliberately-accepted
-        // double read).
+        // runs its own, separate read afterwards — same shape as Sign's
+        // identical treatment; the minor double read is deliberately
+        // accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
             if let Err(mismatch) = crate::pre::v0::helpers::check_reader_pubkey_restriction(
                 &assertion.restrictions,
@@ -420,13 +420,13 @@ where
         authenticated: AuthenticatedPreRequest,
         bulletin_state: PreBulletinState,
     ) -> Result<AuthorizedPreRequest, PreError> {
-        // Ticket-authenticated requests never run ACP at all (user call, 2026-12-08;
-        // see the plan's Finding 6) — the verified ZK proof plus the target's
-        // registered `ZkTicketAuth` plus the ticket-possession signature already *is*
+        // Ticket-authenticated requests never run ACP at all (deliberate design
+        // choice) — the verified ZK proof plus the target's registered
+        // `ZkTicketAuth` plus the ticket-possession signature already *is*
         // the complete authorization. The reader-authorization signature check right
         // below is unaffected either way: it proves possession of the reader private
-        // key, a completely independent fact from ticket possession (see the plan's
-        // 2.1 and `crypto::context::ReaderAuthorizationContext`'s own doc comment).
+        // key, a completely independent fact from ticket possession (see
+        // `crypto::context::ReaderAuthorizationContext`'s own doc comment).
         if authenticated.zk_ticket_assertion.is_none() {
             check_policy_access(
                 &*self.state.authz,
@@ -480,8 +480,8 @@ where
         // Single-use JWT enforcement — see `record_client_jti_after_acp`'s docs for why
         // this must come after the ACP check above. Skipped for a ticket-authenticated
         // request: its single-use enforcement is the separate `TicketSpendCache`
-        // mechanism (Phase 2.2), not this JWT-specific one — same reasoning as the ACP
-        // skip above.
+        // mechanism (wired into `check_share_access`), not this JWT-specific one —
+        // same reasoning as the ACP skip above.
         if authenticated.zk_ticket_assertion.is_none() {
             record_client_jti_after_acp(
                 &self.state.jti_guard,
@@ -687,7 +687,7 @@ where
         // their wire-level default) is safe: `pre::v0::coordinator::handlers`'
         // `report_relay_if_bound` already treats a missing statement as best-effort
         // "nothing to attribute", not an error.
-        // A ticket-authenticated request never ran ACP (Finding 6), so it has no
+        // A ticket-authenticated request never ran ACP, so it has no
         // `actor_id`/ACP timestamp for this statement to attribute and nothing for a
         // peer's `unauthorized_request` attribution to react to either — skipped for
         // the same reason a non-ring-member relay already skips it below.

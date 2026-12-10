@@ -198,8 +198,8 @@ where
         // ring id the statement's context needs (`verify_ticket_evidence`
         // reads the registered `ZkTicketAuth` itself) is read here in stage
         // 1, ahead of stage 2's normal bulletin resolution (which still
-        // runs its own, separate read afterwards — see Phase 0.9's own plan
-        // note on this deliberately-accepted double read).
+        // runs its own, separate read afterwards — the minor double read is
+        // deliberately accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
             if let Err(violation) = crate::sign::v0::helpers::enforce_sign_ticket_restrictions(
                 &assertion.restrictions,
@@ -253,6 +253,30 @@ where
             .await
             .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
+        // Reserve this ticket's spend here, in the service layer --
+        // not only in the coordinator's own independent peer-recheck
+        // (`authorize_policy_sign_request`). This node's own local
+        // signature-share contribution (`compute_local_signature_share`)
+        // is computed directly from `resolve_signing_material`, which has
+        // no authorization recheck of its own at all for `SignContext::
+        // Policy` -- it relies entirely on this one, single, upstream
+        // check having already run for this exact request. Without this,
+        // a ticket's single-use enforcement would be silently bypassed
+        // for whichever one of `threshold` shares this node itself
+        // contributes locally, every time this node happens to be the one
+        // a client's request landed on.
+        if let Some(assertion) = &zk_ticket_assertion {
+            self.state
+                .ticket_spend_cache
+                .reserve(
+                    &hex::encode(&assertion.evidence.ticket_id),
+                    &hex::encode(&message_sha256),
+                    assertion.evidence.redemption_deadline,
+                )
+                .await
+                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+        }
+
         let valid_window = client_valid_window(req.valid_window.map(|w| (w.start, w.end)));
 
         Ok(AuthenticatedSignRequest {
@@ -295,11 +319,11 @@ where
 
     /// Stage 3 (policy checks): checks on-chain ACP access at a timestamp pinned before
     /// the check began, then enforces single-use JWT consumption — except for a
-    /// ticket-authenticated request, which skips both entirely (user call, 2026-12-08;
-    /// see the plan's Finding 6): the verified ZK proof plus the target's registered
+    /// ticket-authenticated request, which skips both entirely (deliberate design
+    /// choice): the verified ZK proof plus the target's registered
     /// `ZkTicketAuth` plus the ticket-possession signature already *is* the complete
     /// authorization, and single-use enforcement for a ticket is the separate
-    /// `TicketSpendCache` mechanism (Phase 1.2), not this JWT-specific one.
+    /// `TicketSpendCache` mechanism, not this JWT-specific one.
     ///
     /// Security-sensitive ordering (non-ticket path): `record_client_jti_after_acp`
     /// must run *after* the ACP check succeeds (see that function's docs) — this stage
@@ -421,7 +445,7 @@ where
         // `sign::v0::coordinator::handlers`' `ctx.relay_statement` checks) -- so skipping
         // it here only means this relay can't later be blamed through this one
         // mechanism, never that the relayed request itself is blocked.
-        // A ticket-authenticated request never ran ACP (Finding 6), so it has no
+        // A ticket-authenticated request never ran ACP, so it has no
         // `actor_id`/`acp_timestamp` for this statement to attribute and nothing for a
         // peer's `unauthorized_request` attribution to react to either — skipped for the
         // same reason a non-ring-member relay already skips it below.

@@ -162,9 +162,9 @@ where
 
         // Independently re-verified here regardless of method — never trust the
         // leader's word that authentication already passed. A ticket-authenticated
-        // request (per the plan's Finding 6) independently re-verifies the proof
-        // itself from this node's own bulletin read too, rather than trusting the
-        // leader's claim that it already passed.
+        // request independently re-verifies the proof itself from this node's own
+        // bulletin read too, rather than trusting the leader's claim that it
+        // already passed.
         let fields = authn::endpoints::pre::PreFields {
             object_id: ctx.object_id.clone(),
             rdr_pk: ctx.rdr_pk_bytes.clone(),
@@ -306,8 +306,8 @@ where
         .to_bytes()
         .map_err(|e| PreError::AuthZ(format!("Error formatting access request: {}", e)))?;
 
-        // Ticket-authenticated requests never run ACP at all (the plan's Finding 6) —
-        // the verified ZK proof plus the target's registered `ZkTicketAuth` plus the
+        // Ticket-authenticated requests never run ACP at all (deliberate design
+        // choice) — the verified ZK proof plus the target's registered `ZkTicketAuth` plus the
         // ticket-possession signature already *is* the complete authorization. The
         // PET-required check and reader-authorization signature check further down
         // are unaffected either way.
@@ -434,9 +434,9 @@ where
         // can't spam the unauthorized-relay report either: `report_unauthorized_relay`
         // checks Vera's `accepted_report_session` first and skips a signing round
         // for an incident already accepted on-chain. Skipped for a ticket-authenticated
-        // request: its single-use enforcement is the separate `TicketSpendCache`
-        // mechanism (Phase 2.2), not this JWT-specific one — same reasoning as the ACP
-        // skip above.
+        // request: its single-use enforcement is the separate `TicketSpendCache`,
+        // wired into `check_share_access` below — not this JWT-specific one —
+        // same reasoning as the ACP skip above.
         if ctx.zk_ticket_assertion.is_none() {
             self.app_state
                 .jti_guard
@@ -496,6 +496,7 @@ where
             &document_payload,
             &ctx,
             &actor_id,
+            &self.app_state.ticket_spend_cache,
         )
         .await?;
         let reply = dealer

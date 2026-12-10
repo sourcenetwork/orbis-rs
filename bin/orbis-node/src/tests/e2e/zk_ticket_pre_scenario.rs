@@ -1,16 +1,16 @@
-//! Docker/in-process e2e scenario: ZK-ticket-authorized PRE (implementation
-//! plan's 2.6), the PRE half of 1.5's Sign scenario. Reuses that scenario's
-//! infrastructure as-is (the committed `crates/zk-ticket/circuits/e2e-setup/`
-//! Groth16 setup, the shared `orbis-zk-ticket-poseidon` crate, the real
+//! Docker/in-process e2e scenario: ZK-ticket-authorized PRE, the PRE half
+//! of `zk_ticket_sign_scenario.rs`. Reuses that scenario's infrastructure
+//! as-is (the committed `crates/zk-ticket/circuits/e2e-setup/` Groth16
+//! setup, the shared `orbis-zk-ticket-poseidon` crate, the real
 //! `circom`/`snarkjs` subprocess bridge) — only the operation/statement and
 //! the document setup differ: PRE needs a real stored encrypted document
 //! (via the shared `pre_scenario` helpers) plus a fresh ephemeral reader
 //! keypair per redemption, independent of the ticket itself, per the spec's
 //! explicit instruction.
 //!
-//! Like 1.5's Sign scenario, there is no ACP grant/deny cycle to exercise
-//! here: ticket-authenticated requests skip ACP entirely (Finding 6) — no
-//! `register_object`/`grant` call is needed at all, unlike every
+//! Like the Sign scenario, there is no ACP grant/deny cycle to exercise
+//! here: ticket-authenticated requests skip ACP entirely (deliberate
+//! design choice) — no `register_object`/`grant` call is needed at all, unlike every
 //! JWT-authenticated PRE scenario in this file's siblings. The
 //! reader-key-possession check (`rdr_pk_signature`) stays exactly as every
 //! other PRE path and is exercised implicitly by every successful
@@ -333,8 +333,8 @@ async fn test_zk_ticket_authorized_pre() {
     // creator, an identity this test has no way to make match the fixed
     // identity `set_zk_ticket_auth` signs as. No ACP registration/grant
     // for a *reader* is needed at all either way: ticket-authenticated
-    // requests skip ACP entirely (Finding 6), so there is no reader
-    // relationship to grant in the first place.
+    // requests skip ACP entirely, so there is no reader relationship to
+    // grant in the first place.
     let prepared =
         pre_scenario::prepare(PLAINTEXT, &keys.main, &policy_id.0, None, None, None, None);
     let object_id = register_prepared_document(&environment, &ring_id, &prepared, &policy_id).await;
@@ -413,6 +413,41 @@ async fn test_zk_ticket_authorized_pre() {
         "zk-ticket-authorized PRE must recover the original plaintext"
     );
 
+    // Rejection: competing redemption. The same ticket, redeemed
+    // again honestly against the same target with the same restrictions
+    // -- so unlike every other rejection case in this file, the proof and
+    // statement layer accept it just fine. `submit_pre_with_ticket`
+    // always generates its own fresh ephemeral reader keypair internally
+    // (no way for a caller to request the exact same one), so this
+    // second attempt's `rdr_pk` almost certainly differs from the happy
+    // path's -- recognized by the `TicketSpendCache` as a second,
+    // competing use of an already-spent ticket and rejected before this
+    // node computes a share. (The idempotent-retry side of this check --
+    // the *same* `rdr_pk` resuming successfully -- isn't separately
+    // exercised here: the SDK's one-shot ephemeral-keypair generation
+    // makes that case unreachable through the honest API, and it's
+    // already covered directly by `TicketSpendCache`'s own unit tests and
+    // by the equivalent e2e coverage in `zk_ticket_sign_scenario.rs`,
+    // where the caller *can* control the redemption-defining field.)
+    let competing_redemption = client
+        .submit_pre_with_ticket(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            None,
+            None,
+            None,
+            None,
+            &ticket,
+            restrictions.clone(),
+        )
+        .await;
+    assert!(
+        competing_redemption.is_err(),
+        "a second redemption of the same ticket must be rejected as a competing spend: \
+         {competing_redemption:?}"
+    );
+
     // Rejection: wrong-target replay. The exact same ticket/proof, redeemed
     // against a *different* stored document. The proof's own `grantHash`
     // binds `object_id` via `account_scope` -- a different target makes the
@@ -449,11 +484,11 @@ async fn test_zk_ticket_authorized_pre() {
     // *different* claimed restriction than issuance-time still fails
     // closed purely at the proof/statement layer -- `restrictions` is part
     // of what the grant hash commits to, so claiming anything else than
-    // what the proof was generated against can never verify. This doesn't
-    // yet test 2.1b's own enforcement of the pin against the live `rdr_pk`
-    // (not built) -- only that the statement layer itself cannot be
-    // tricked into accepting a different restriction value than the one
-    // the proof actually certifies.
+    // what the proof was generated against can never verify. This only
+    // tests that the statement layer itself cannot be tricked into
+    // accepting a different restriction value than the one the proof
+    // actually certifies -- the separate case below tests the live
+    // `rdr_pk` pin check itself, for a restriction the proof *does* certify.
     let a_reader_pubkey = {
         let (_sk, pk) = crypto::helpers::generate_keypair().expect("generate a reader keypair");
         crypto::CryptoSerialize::to_bytes(&pk).expect("serialize reader public key")
@@ -480,16 +515,16 @@ async fn test_zk_ticket_authorized_pre() {
          closed: {restrictions_mismatch:?}"
     );
 
-    // Rejection: live reader-key pin mismatch (2.1b). A ticket issued with
+    // Rejection: live reader-key pin mismatch. A ticket issued with
     // `allowed_reader_pubkey` pinned to one specific reader key, redeemed
     // with that *exact* restriction -- so unlike the case just above, the
     // proof/statement layer accepts it -- but `submit_pre_with_ticket`
     // always generates its own fresh, unrelated ephemeral reader keypair
     // internally, so the live request's `rdr_pk` is never the pinned one.
-    // This exercises 2.1b's own enforcement specifically, not the proof
-    // layer: before that check existed, this exact request would have
-    // succeeded, since nothing compared the pin against what was
-    // actually redeemed with.
+    // This exercises `check_reader_pubkey_restriction`'s own enforcement
+    // specifically, not the proof layer: without that check, this exact
+    // request would succeed, since nothing would compare the pin against
+    // what was actually redeemed with.
     let pinned_pubkey = {
         let (_sk, pk) = crypto::helpers::generate_keypair().expect("generate a reader keypair");
         crypto::CryptoSerialize::to_bytes(&pk).expect("serialize reader public key")
