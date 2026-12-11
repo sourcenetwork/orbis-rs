@@ -913,6 +913,22 @@ fn verify_ticket_signature(
 
 pub mod endpoints;
 
+pub mod restrictions;
+pub use restrictions::{check_reader_pubkey_restriction, enforce_sign_ticket_restrictions};
+
+// See `native/mod.rs`'s own module doc comment for why this is the
+// crate's one and only `#[cfg(feature = "native")]` boundary.
+#[cfg(feature = "native")]
+mod native;
+#[cfg(feature = "native")]
+pub use native::{
+    pre_wire, sign_wire,
+    spend_cache::{TicketSpendCache, TicketSpendConflict},
+    ticket_auth_resolution::{
+        verify_ticket_evidence, zk_ticket_auth_from_record, ZkTicketAuthRecordError,
+    },
+};
+
 /// A present-but-empty field must not encode identically to an absent one,
 /// so this writes a presence byte before the length-prefixed bytes rather
 /// than treating `None` as a zero-length `Some` — same reasoning as

@@ -1,17 +1,17 @@
 //! Resolves a target's registered `zk_ticket_auth` side-record
 //! (`bulletin::r#trait::ZkTicketAuthRecord` — hex-encoded wire strings,
-//! installed via 0.5's `set_zk_ticket_auth`/`cli-tool`'s `SetZkTicketAuth`
-//! command) into `orbis-zk-ticket-core`'s typed `ZkTicketAuth`, and
-//! independently re-verifies a ticket-authenticated request's evidence
-//! against it. Shared by Sign's and PRE's own ticket dispatch, at both
-//! the ingress-stage (`sign`/`pre::v0::service::stages`) and
-//! coordinator-stage (`sign`/`pre::v0::coordinator::handlers`) call
-//! sites — none of this is service-specific, unlike
-//! `sign`/`pre::v0::zk_ticket_auth`'s own proto conversions.
+//! installed via `orbis-sdk`'s `set_zk_ticket_auth`/`cli-tool`'s
+//! `SetZkTicketAuth` command) into this crate's own typed [`crate::ZkTicketAuth`],
+//! and independently re-verifies a ticket-authenticated request's evidence
+//! against it. Shared by Sign's and PRE's own ticket dispatch, at both the
+//! ingress-stage and coordinator-stage call sites in whatever calls into
+//! this crate (`orbis-node` today) — none of this is service-specific,
+//! unlike `crate::native::sign_wire`/`pre_wire`'s own proto conversions.
 
 use authn::BearerToken;
 use bulletin::r#trait::{Bulletin, ZkTicketAuthRecord};
-use orbis_zk_ticket_core::{
+
+use crate::{
     TicketVerificationContext, ZkGrantVerifier, ZkSuiteId, ZkTicketAuth, ZkTicketEndpoint,
     ZkTicketEvidence, ZkVerifierConfig,
 };
@@ -24,11 +24,11 @@ pub enum ZkTicketAuthRecordError {
     InvalidHex(String),
 }
 
-/// Converts the bulletin's hex-string-encoded record into this node's
-/// typed representation. Nodes resolve this themselves from registered
+/// Converts the bulletin's hex-string-encoded record into this crate's
+/// typed representation. Callers resolve this themselves from registered
 /// configuration — never from anything a caller's request supplies; see
-/// `orbis_zk_ticket_core`'s own module doc comment.
-pub(crate) fn zk_ticket_auth_from_record(
+/// this crate's own module doc comment.
+pub fn zk_ticket_auth_from_record(
     record: ZkTicketAuthRecord,
 ) -> Result<ZkTicketAuth, ZkTicketAuthRecordError> {
     let suite_id = ZkSuiteId::parse(&record.payload.suite_id).ok_or(
@@ -58,22 +58,18 @@ pub(crate) fn zk_ticket_auth_from_record(
 }
 
 /// Independently verifies a ticket-authenticated request's evidence
-/// against this node's own bulletin read of the target's registered
+/// against the caller's own bulletin read of the target's registered
 /// `ZkTicketAuth` — never trusting a relay's/leader's word that this
 /// already passed. The one, shared place Sign's and PRE's own ingress and
 /// coordinator call sites all route through; its result is handed to
-/// `crate::helpers::auth::resolve_request_auth` as that function's
-/// highest-priority, already-resolved `zk_ticket` branch (see that
-/// function's own doc comment for why ticket verification happens here,
-/// bound on `ZkTicketEndpoint`, rather than inside it).
+/// `orbis-node`'s own `resolve_request_auth` as that function's
+/// highest-priority, already-resolved `zk_ticket` branch.
 ///
 /// `ring_id` is supplied by the caller rather than resolved here, since
 /// Sign and PRE each already read it through their own, differently-shaped
-/// bulletin helper (`fetch_bulletin_payloads_for_version`/
-/// `resolve_document_and_ring_payloads`) for reasons unrelated to ticket
-/// auth — duplicating that lookup here would just be a second, divergent
-/// copy of it.
-pub(crate) async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
+/// bulletin helper for reasons unrelated to ticket auth — duplicating that
+/// lookup here would just be a second, divergent copy of it.
+pub async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
     bulletin: &(dyn Bulletin + Send + Sync),
     verifier: &dyn ZkGrantVerifier,
     target_object_id: &str,
@@ -96,7 +92,7 @@ pub(crate) async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
         account_scope: target_object_id.as_bytes(),
         registered: &registered,
     };
-    let (token, _statement) = orbis_zk_ticket_core::verify_ticket_auth::<E>(
+    let (token, _statement) = crate::verify_ticket_auth::<E>(
         fields,
         restrictions,
         evidence,

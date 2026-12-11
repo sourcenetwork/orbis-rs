@@ -7,7 +7,6 @@ pub mod protocol_handler;
 pub mod response_state;
 pub mod service;
 pub(crate) mod webauthn_auth;
-pub(crate) mod zk_ticket_auth;
 
 #[cfg(test)]
 mod tests;

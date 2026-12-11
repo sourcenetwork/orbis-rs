@@ -7844,12 +7844,17 @@ name = "orbis-zk-ticket-core"
 version = "0.0.1"
 dependencies = [
  "authn",
+ "base64 0.22.1",
+ "bulletin",
  "ed25519-dalek",
  "hex",
  "orbis-integration-core",
+ "proto",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

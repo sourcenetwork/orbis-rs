@@ -213,29 +213,10 @@ impl OrbisClient {
         };
         let evidence =
             ticket.redeem::<authn::endpoints::sign::SignEndpoint>(&fields, restrictions.clone());
-        let zk_ticket_assertion = Some(proto::v0::sign::ZkTicketAssertion {
-            ticket_id: evidence.ticket_id,
-            ticket_pubkey: evidence.ticket_pubkey,
-            config_revision: evidence.config_revision,
-            redemption_deadline: evidence.redemption_deadline,
-            nonce: evidence.nonce,
-            proof: evidence.proof,
-            redemption_tag: evidence.redemption_tag,
-            ticket_signature: evidence.ticket_signature,
-            restrictions: Some(proto::v0::sign::SignTicketRestrictions {
-                allowed_audience: restrictions.allowed_audience,
-                allowed_claims: restrictions
-                    .allowed_claims
-                    .into_iter()
-                    .map(|c| proto::v0::sign::ZkTicketClaimConstraint {
-                        claim: c.claim,
-                        value: c.value,
-                    })
-                    .collect(),
-                max_jwt_lifetime_secs: restrictions.max_jwt_lifetime_secs,
-                absolute_jwt_deadline: restrictions.absolute_jwt_deadline,
-            }),
-        });
+        let zk_ticket_assertion = Some(orbis_zk_ticket_core::sign_wire::assertion_to_proto(
+            &evidence,
+            &restrictions,
+        ));
 
         let mut client = SignServiceClient::new(self.channel());
         let request = StartSignRequest {

@@ -57,29 +57,6 @@ pub const MAX_JTI_ENTRIES: usize = 1_000_000;
 pub const JTI_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 // ============================================================================
-// ZK Ticket Constants
-// ============================================================================
-
-/// Maximum number of ticket-spend reservations retained at once by
-/// [`crate::helpers::ticket_spend_cache::TicketSpendCache`].
-///
-/// Mirrors [`MAX_JTI_ENTRIES`]'s reasoning: each entry is small, and a
-/// reservation is retained only until the ticket's own `expires_at`
-/// (clamped to [`MAX_TICKET_SPEND_LIFETIME_SECS`]), then swept. Past this
-/// cap the oldest entry is evicted to make room.
-pub const MAX_TICKET_SPEND_ENTRIES: usize = 1_000_000;
-
-/// Interval between sweeps of expired ticket-spend reservations.
-pub const TICKET_SPEND_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Upper bound on how long a single ticket-spend reservation is retained,
-/// regardless of the ticket's own claimed `expires_at` -- defense in depth
-/// against a malformed or malicious ticket pinning an entry indefinitely.
-/// Independent of, and not a substitute for, the ticket's own deadline
-/// validation elsewhere in the request pipeline.
-pub const MAX_TICKET_SPEND_LIFETIME_SECS: u64 = 24 * 60 * 60;
-
-// ============================================================================
 // Email / DNSSEC Constants
 // ============================================================================
 

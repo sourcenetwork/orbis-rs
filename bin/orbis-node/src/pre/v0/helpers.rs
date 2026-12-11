@@ -1,6 +1,5 @@
 use crate::helpers::protocol_version::read_ring_for_route;
 use crate::helpers::response_manager::ResponseStoreOutcome;
-use crate::helpers::ticket_spend_cache::TicketSpendCache;
 use crate::pre::v0::{
     error::{PreError, Result},
     messages::PreMessage,
@@ -107,30 +106,6 @@ pub async fn resolve_document_and_ring_payloads(
     check_document_id_binding(object_id, &document_payload)?;
 
     Ok((document_payload, ring_payload))
-}
-
-/// Enforces `PreTicketRestrictions::allowed_reader_pubkey`: when Alice
-/// pinned a ticket to one specific reader key at issuance, the proof
-/// already binds that pinned key into the
-/// `GrantAuthorizationStatement`, but nothing checked it against what the
-/// request actually redeems with until this. Without this check, a
-/// pinned ticket would verify successfully no matter which live `rdr_pk`
-/// the request carried -- the pin would be cryptographically present but
-/// functionally inert. `None` (the default, unconstrained-recipient case)
-/// always passes. Called independently at every place ticket evidence is
-/// verified (both the ingress node and every committee member's own
-/// re-verification), the same way `check_share_access`'s ticket-skip
-/// guard has to be.
-pub(crate) fn check_reader_pubkey_restriction(
-    restrictions: &orbis_zk_ticket_core::PreTicketRestrictions,
-    rdr_pk: &[u8],
-) -> std::result::Result<(), String> {
-    match &restrictions.allowed_reader_pubkey {
-        Some(pinned) if pinned.as_slice() != rdr_pk => {
-            Err("ticket is pinned to a different reader key than this request's rdr_pk".to_string())
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Checks whether the token issuer has the required policy access for a document.
@@ -429,7 +404,7 @@ pub(super) async fn check_share_access(
     document: &DocumentPayload,
     ctx: &super::messages::PreRequestContext,
     actor: &str,
-    ticket_spend_cache: &TicketSpendCache,
+    ticket_spend_cache: &orbis_zk_ticket_core::TicketSpendCache,
 ) -> Result<()> {
     if ring.requires_pet {
         if let Some(target) = ctx.audit_target_object_id.as_deref() {

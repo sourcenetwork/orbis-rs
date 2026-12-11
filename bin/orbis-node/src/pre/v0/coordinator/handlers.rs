@@ -187,14 +187,14 @@ where
         .await?;
 
         let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
-            if let Err(mismatch) = crate::pre::v0::helpers::check_reader_pubkey_restriction(
+            if let Err(mismatch) = orbis_zk_ticket_core::check_reader_pubkey_restriction(
                 &ticket.restrictions,
                 &fields.rdr_pk,
             ) {
                 Some(Err(mismatch))
             } else {
                 Some(
-                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    orbis_zk_ticket_core::verify_ticket_evidence::<
                         authn::endpoints::pre::PreEndpoint,
                     >(
                         &*self.app_state.bulletin,

@@ -76,7 +76,7 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 /// caller's endpoint type (`StoreSecretEndpoint`, PET's) would then have to
 /// satisfy too, even though a ticket can never apply to them — `zk_ticket`
 /// takes an *already-verified* result: Sign's and PRE's own call sites
-/// resolve it first, via `crate::helpers::zk_ticket_auth::verify_ticket_evidence`
+/// resolve it first, via `orbis_zk_ticket_core::verify_ticket_evidence`
 /// (which *is* bound on `ZkTicketEndpoint`, since only those two callers
 /// ever invoke it), and this function just dispatches on the outcome as
 /// its first, highest-priority branch — still the one place that decides

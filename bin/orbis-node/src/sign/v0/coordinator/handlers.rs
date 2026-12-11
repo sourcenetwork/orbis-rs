@@ -282,7 +282,7 @@ where
                 .await?;
                 let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
                     Some(
-                        crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                        orbis_zk_ticket_core::verify_ticket_evidence::<
                             authn::endpoints::sign::SignEndpoint,
                         >(
                             &*self.app_state.bulletin,
@@ -674,14 +674,14 @@ where
         )
         .await?;
         let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
-            if let Err(violation) = crate::sign::v0::helpers::enforce_sign_ticket_restrictions(
+            if let Err(violation) = orbis_zk_ticket_core::enforce_sign_ticket_restrictions(
                 &ticket.restrictions,
                 message,
             ) {
                 Some(Err(violation))
             } else {
                 Some(
-                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    orbis_zk_ticket_core::verify_ticket_evidence::<
                         authn::endpoints::sign::SignEndpoint,
                     >(
                         &*self.app_state.bulletin,

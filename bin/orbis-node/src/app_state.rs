@@ -3,7 +3,6 @@ use crate::dkg::v0::session_state::SessionStateManager;
 use crate::dkg::v0::transport::{CeremonyConfig, MessageId};
 use crate::helpers::defra::DefraNodeConfig;
 use crate::helpers::jti_replay::JtiReplayGuard;
-use crate::helpers::ticket_spend_cache::TicketSpendCache;
 use crate::pet::v0::pending_blind::PetPendingBlindingStore;
 use crate::pet::v0::response_state::PetResponseManager;
 use crate::pre::v0::response_state::PreResponseManager;
@@ -359,9 +358,9 @@ where
     pub defra: Arc<DefraNodeConfig>,
     /// Node-local double-spend tracking for ZK ticket redemptions, shared
     /// between the Sign and PRE coordinators -- not chain state, not
-    /// consensus-backed; see [`crate::helpers::ticket_spend_cache`]'s own
-    /// doc comment for why.
-    pub ticket_spend_cache: Arc<TicketSpendCache>,
+    /// consensus-backed; see [`orbis_zk_ticket_core::TicketSpendCache`]'s
+    /// own doc comment for why.
+    pub ticket_spend_cache: Arc<orbis_zk_ticket_core::TicketSpendCache>,
     /// The ZK ticket proof suite this node verifies redemptions against --
     /// today always `groth16-bls12-381-v1`. Stateless, so one shared
     /// instance (not per-request) is fine; see
@@ -430,7 +429,7 @@ where
             reporting_state: Arc::new(ReportingState::new()),
             jti_guard: Arc::new(JtiReplayGuard::new()),
             defra: Arc::new(DefraNodeConfig::new()),
-            ticket_spend_cache: Arc::new(TicketSpendCache::new()),
+            ticket_spend_cache: Arc::new(orbis_zk_ticket_core::TicketSpendCache::new()),
             zk_ticket_verifier: Arc::new(orbis_zk_groth16::Groth16Bls12381Verifier::new()),
             webauthn_rp_id,
             webauthn_origin,

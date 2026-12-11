@@ -44,8 +44,9 @@ pub struct PolicyContext {
     /// means ACP was never run for this request at all (see
     /// `crate::helpers::auth::resolve_request_auth_with_ticket`'s own doc
     /// comment) — every peer re-verifies the proof itself, not a trust
-    /// claim that ACP already passed. See `sign::v0::zk_ticket_auth`.
-    pub zk_ticket_assertion: Option<crate::sign::v0::zk_ticket_auth::ZkTicketAssertionEvidence>,
+    /// claim that ACP already passed. See
+    /// `orbis_zk_ticket_core::sign_wire`.
+    pub zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
     /// SHA-256 of the message being signed, computed once at stage 1.
     /// FROST's Round 1 (`handle_nonce_request`) has no message bytes of its
     /// own to hash — the JWT path defers message checking to Round 2, but

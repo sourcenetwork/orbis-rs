@@ -485,19 +485,10 @@ impl OrbisClient {
         };
         let evidence =
             ticket.redeem::<authn::endpoints::pre::PreEndpoint>(&fields, restrictions.clone());
-        let zk_ticket_assertion = Some(proto::v0::pre::ZkTicketAssertion {
-            ticket_id: evidence.ticket_id.clone(),
-            ticket_pubkey: evidence.ticket_pubkey,
-            config_revision: evidence.config_revision,
-            redemption_deadline: evidence.redemption_deadline,
-            nonce: evidence.nonce.clone(),
-            proof: evidence.proof,
-            redemption_tag: evidence.redemption_tag,
-            ticket_signature: evidence.ticket_signature,
-            restrictions: Some(proto::v0::pre::PreTicketRestrictions {
-                allowed_reader_pubkey: restrictions.allowed_reader_pubkey,
-            }),
-        });
+        let zk_ticket_assertion = Some(orbis_zk_ticket_core::pre_wire::assertion_to_proto(
+            &evidence,
+            &restrictions,
+        ));
 
         // Step 3: build and sign the request-bound reader-authorization
         // transcript, matching exactly what the server independently

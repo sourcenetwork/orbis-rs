@@ -36,8 +36,6 @@ use crate::sign::v0::helpers::{
 };
 use crate::sign::v0::messages::{PolicyContext, SignContext};
 use crate::sign::v0::webauthn_auth;
-use crate::sign::v0::zk_ticket_auth;
-use crate::sign::v0::zk_ticket_auth::ZkTicketAssertionEvidence;
 use authn::endpoints::sign::SignClaims;
 use authn::BearerToken;
 use authz::request::ValidWindow;
@@ -51,7 +49,7 @@ pub(super) struct AuthenticatedSignRequest {
     token_string: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
-    zk_ticket_assertion: Option<ZkTicketAssertionEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
     /// Computed once here (needed either way: the WebAuthn branch requires
     /// it for verification itself, and it must reach `PolicyContext` so
     /// FROST's Round 1 peer re-check can verify WebAuthn evidence without
@@ -78,7 +76,7 @@ pub(super) struct AuthorizedSignRequest {
     token_string: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
-    zk_ticket_assertion: Option<ZkTicketAssertionEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
     message_sha256: Vec<u8>,
     token: BearerToken<SignClaims>,
     derivation_id: String,
@@ -187,7 +185,7 @@ where
         let zk_ticket_assertion = req
             .zk_ticket_assertion
             .take()
-            .map(|a| zk_ticket_auth::assertion_evidence_from_proto(&a));
+            .map(|a| orbis_zk_ticket_core::sign_wire::assertion_evidence_from_proto(&a));
         let message_sha256 = Sha256::digest(&req.message).to_vec();
         let fields = authn::endpoints::sign::SignFields {
             derivation_id: req.derivation_id.clone(),
@@ -201,7 +199,7 @@ where
         // runs its own, separate read afterwards — the minor double read is
         // deliberately accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
-            if let Err(violation) = crate::sign::v0::helpers::enforce_sign_ticket_restrictions(
+            if let Err(violation) = orbis_zk_ticket_core::enforce_sign_ticket_restrictions(
                 &assertion.restrictions,
                 &req.message,
             ) {
@@ -215,7 +213,7 @@ where
                 )
                 .await?;
                 Some(
-                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    orbis_zk_ticket_core::verify_ticket_evidence::<
                         authn::endpoints::sign::SignEndpoint,
                     >(
                         &*self.state.bulletin,

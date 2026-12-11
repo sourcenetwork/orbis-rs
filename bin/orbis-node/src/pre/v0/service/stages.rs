@@ -42,8 +42,6 @@ use crate::pre::v0::helpers::{
 };
 use crate::pre::v0::messages::PreRequestContext;
 use crate::pre::v0::webauthn_auth;
-use crate::pre::v0::zk_ticket_auth;
-use crate::pre::v0::zk_ticket_auth::ZkTicketAssertionEvidence;
 use crate::reporting::v0::types::ReportedDocumentEvidence;
 use crate::reporting::v0::{build_signed_relay_statement, RelayStatementInputs};
 use authn::endpoints::pre::PreClaims;
@@ -61,7 +59,7 @@ pub(super) struct AuthenticatedPreRequest {
     token_str: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
-    zk_ticket_assertion: Option<ZkTicketAssertionEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
     pub(super) token: BearerToken<PreClaims>,
     pub(super) object_id: String,
     rdr_pk: Vec<u8>,
@@ -92,7 +90,7 @@ pub(super) struct AuthorizedPreRequest {
     token_str: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
-    zk_ticket_assertion: Option<ZkTicketAssertionEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
     token: BearerToken<PreClaims>,
     object_id: String,
     rdr_pk: Vec<u8>,
@@ -262,7 +260,7 @@ where
         let zk_ticket_assertion = req
             .zk_ticket_assertion
             .take()
-            .map(|a| zk_ticket_auth::assertion_evidence_from_proto(&a));
+            .map(|a| orbis_zk_ticket_core::pre_wire::assertion_evidence_from_proto(&a));
 
         let fields = authn::endpoints::pre::PreFields {
             object_id: req.object_id.clone(),
@@ -285,7 +283,7 @@ where
         // identical treatment; the minor double read is deliberately
         // accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
-            if let Err(mismatch) = crate::pre::v0::helpers::check_reader_pubkey_restriction(
+            if let Err(mismatch) = orbis_zk_ticket_core::check_reader_pubkey_restriction(
                 &assertion.restrictions,
                 &fields.rdr_pk,
             ) {
@@ -299,7 +297,7 @@ where
                 )
                 .await?;
                 Some(
-                    crate::helpers::zk_ticket_auth::verify_ticket_evidence::<
+                    orbis_zk_ticket_core::verify_ticket_evidence::<
                         authn::endpoints::pre::PreEndpoint,
                     >(
                         &*self.state.bulletin,
