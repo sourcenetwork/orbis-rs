@@ -1,12 +1,115 @@
-//! Enforces a redeemed ticket's own [`crate::SignTicketRestrictions`]/
-//! [`crate::PreTicketRestrictions`] against the live request they're
+//! Defines a ticket grant's own restriction types, and enforces a
+//! redeemed ticket's restrictions against the live request they're
 //! attached to. Pure functions, no chain/network access and no
 //! `native`-only dependency -- unlike `crate::native`, this module is
 //! always compiled, including for the `wasm32-unknown-unknown` build
 //! `orbis-zk-ticket-wasm` needs (it never calls these itself today, but
 //! nothing here needs the `native` feature's heavier dependencies either).
 
-use crate::{PreTicketRestrictions, SignTicketRestrictions};
+/// Maximum number of claim constraints a [`SignTicketRestrictions`] may
+/// carry — see `docs/zk-ticket-authorization.md`'s "Operating limits".
+pub const MAX_CLAIM_CONSTRAINTS: usize = 8;
+/// Maximum byte length of a single claim constraint's name or value.
+pub const MAX_CLAIM_CONSTRAINT_BYTES: usize = 128;
+/// Maximum byte length of the permitted JWT audience.
+pub const MAX_AUDIENCE_BYTES: usize = 256;
+
+/// One claim Sign's ticket-authorized path must find, with this exact
+/// value, in the JWT it's asked to sign — see
+/// `docs/zk-ticket-authorization.md`'s "Signing and JWTs": "Orbis must
+/// parse and enforce the permitted claims instead of treating a valid
+/// ticket as permission to sign arbitrary bytes."
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClaimConstraint {
+    pub claim: String,
+    pub value: String,
+}
+
+/// Restrictions a Sign ticket grant places on the JWT it authorizes.
+/// `allowed_audience`/`allowed_claims` are permitted, not required to be
+/// present in the signed token's structure beyond what the token format
+/// itself needs — restricting, never expanding, what the holder of a valid
+/// ticket may get signed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SignTicketRestrictions {
+    pub allowed_audience: Option<String>,
+    pub allowed_claims: Vec<ClaimConstraint>,
+    pub max_jwt_lifetime_secs: Option<u64>,
+    /// An absolute Unix-seconds ceiling on the JWT's own `exp`, independent
+    /// of `max_jwt_lifetime_secs` and of the ticket's own
+    /// [`crate::GrantAuthorizationStatement::redemption_deadline`] — see
+    /// `docs/zk-ticket-authorization.md`'s "Ticket redemption expiry and
+    /// JWT expiry are separate checks."
+    pub absolute_jwt_deadline: Option<u64>,
+}
+
+impl SignTicketRestrictions {
+    /// Enforces this crate's own [`MAX_AUDIENCE_BYTES`]/[`MAX_CLAIM_CONSTRAINTS`]/
+    /// [`MAX_CLAIM_CONSTRAINT_BYTES`] bounds.
+    pub fn validate(&self) -> crate::Result<()> {
+        if let Some(audience) = &self.allowed_audience {
+            if audience.len() > MAX_AUDIENCE_BYTES {
+                return Err(crate::ZkTicketError::AudienceTooLong {
+                    actual: audience.len(),
+                    max: MAX_AUDIENCE_BYTES,
+                });
+            }
+        }
+        if self.allowed_claims.len() > MAX_CLAIM_CONSTRAINTS {
+            return Err(crate::ZkTicketError::TooManyClaimConstraints {
+                actual: self.allowed_claims.len(),
+                max: MAX_CLAIM_CONSTRAINTS,
+            });
+        }
+        for constraint in &self.allowed_claims {
+            if constraint.claim.len() > MAX_CLAIM_CONSTRAINT_BYTES
+                || constraint.value.len() > MAX_CLAIM_CONSTRAINT_BYTES
+            {
+                return Err(crate::ZkTicketError::ClaimConstraintTooLong {
+                    actual: constraint.claim.len().max(constraint.value.len()),
+                    max: MAX_CLAIM_CONSTRAINT_BYTES,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_canonical(&self, out: &mut Vec<u8>) {
+        crate::write_optional_bytes(out, self.allowed_audience.as_deref().map(str::as_bytes));
+        out.extend_from_slice(&(self.allowed_claims.len() as u64).to_be_bytes());
+        for constraint in &self.allowed_claims {
+            crate::write_len_prefixed(out, constraint.claim.as_bytes());
+            crate::write_len_prefixed(out, constraint.value.as_bytes());
+        }
+        crate::write_optional_u64(out, self.max_jwt_lifetime_secs);
+        crate::write_optional_u64(out, self.absolute_jwt_deadline);
+    }
+}
+
+/// Restrictions a PRE ticket grant places on redemption. Authorizing "the
+/// specified document" is the [`crate::ZkTicketOperation::Pre`] variant's
+/// own `object_id`, not a field here; this struct only carries the
+/// *operation-specific* restriction the spec calls out — recipient
+/// selection — see `docs/zk-ticket-authorization.md`'s "PRE restrictions
+/// authorize the specified document and may restrict recipient selection.
+/// Alice can leave the recipient unknown until redemption."
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PreTicketRestrictions {
+    /// Pins redemption to one specific reader key. `None` leaves the
+    /// recipient unknown until redemption, per this struct's own doc
+    /// comment. Distinct from the request-bound ephemeral reader key PRE
+    /// already requires on every call — see
+    /// `docs/zk-ticket-authorization.md`'s "PRE" section: "Bob generates a
+    /// fresh, independent ephemeral reader key pair for each new PRE
+    /// operation."
+    pub allowed_reader_pubkey: Option<Vec<u8>>,
+}
+
+impl PreTicketRestrictions {
+    pub(crate) fn write_canonical(&self, out: &mut Vec<u8>) {
+        crate::write_optional_bytes(out, self.allowed_reader_pubkey.as_deref());
+    }
+}
 
 /// Enforces `SignTicketRestrictions` against the actual
 /// message being signed. The default restrictions (every field unset)
@@ -275,6 +378,42 @@ mod sign_ticket_restriction_tests {
             &signing_input(serde_json::json!({"exp": 2_001})),
         )
         .expect_err("an exp past the absolute deadline must be rejected");
+    }
+}
+
+#[cfg(test)]
+mod sign_ticket_restrictions_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn sign_restrictions_reject_oversized_audience_and_too_many_claims() {
+        let too_long_audience = SignTicketRestrictions {
+            allowed_audience: Some("a".repeat(MAX_AUDIENCE_BYTES + 1)),
+            ..SignTicketRestrictions::default()
+        };
+        assert!(too_long_audience.validate().is_err());
+
+        let too_many_claims = SignTicketRestrictions {
+            allowed_claims: (0..MAX_CLAIM_CONSTRAINTS + 1)
+                .map(|i| ClaimConstraint {
+                    claim: format!("claim-{i}"),
+                    value: "v".to_string(),
+                })
+                .collect(),
+            ..SignTicketRestrictions::default()
+        };
+        assert!(too_many_claims.validate().is_err());
+
+        let claim_too_long = SignTicketRestrictions {
+            allowed_claims: vec![ClaimConstraint {
+                claim: "a".repeat(MAX_CLAIM_CONSTRAINT_BYTES + 1),
+                value: "v".to_string(),
+            }],
+            ..SignTicketRestrictions::default()
+        };
+        assert!(claim_too_long.validate().is_err());
+
+        assert!(SignTicketRestrictions::default().validate().is_ok());
     }
 }
 
