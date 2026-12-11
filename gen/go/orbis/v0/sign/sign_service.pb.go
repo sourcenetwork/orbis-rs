@@ -266,6 +266,277 @@ func (x *EmailAssertion) GetNonce() []byte {
 	return nil
 }
 
+// One claim Sign's ticket-authorized path must find, with this exact value,
+// in the JWT it's asked to sign. See `orbis_zk_ticket_core::ClaimConstraint`.
+type ZkTicketClaimConstraint struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Claim         string                 `protobuf:"bytes,1,opt,name=claim,proto3" json:"claim,omitempty"`
+	Value         string                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ZkTicketClaimConstraint) Reset() {
+	*x = ZkTicketClaimConstraint{}
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ZkTicketClaimConstraint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ZkTicketClaimConstraint) ProtoMessage() {}
+
+func (x *ZkTicketClaimConstraint) ProtoReflect() protoreflect.Message {
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ZkTicketClaimConstraint.ProtoReflect.Descriptor instead.
+func (*ZkTicketClaimConstraint) Descriptor() ([]byte, []int) {
+	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ZkTicketClaimConstraint) GetClaim() string {
+	if x != nil {
+		return x.Claim
+	}
+	return ""
+}
+
+func (x *ZkTicketClaimConstraint) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+// Restrictions a ZK ticket grant places on the JWT a ticket-authorized Sign
+// request is allowed to produce. See
+// `orbis_zk_ticket_core::SignTicketRestrictions`.
+type SignTicketRestrictions struct {
+	state              protoimpl.MessageState     `protogen:"open.v1"`
+	AllowedAudience    *string                    `protobuf:"bytes,1,opt,name=allowed_audience,json=allowedAudience,proto3,oneof" json:"allowed_audience,omitempty"`
+	AllowedClaims      []*ZkTicketClaimConstraint `protobuf:"bytes,2,rep,name=allowed_claims,json=allowedClaims,proto3" json:"allowed_claims,omitempty"`
+	MaxJwtLifetimeSecs *uint64                    `protobuf:"varint,3,opt,name=max_jwt_lifetime_secs,json=maxJwtLifetimeSecs,proto3,oneof" json:"max_jwt_lifetime_secs,omitempty"`
+	// An absolute Unix-seconds ceiling on the JWT's own `exp`, independent of
+	// `max_jwt_lifetime_secs` and of `ZkTicketAssertion.redemption_deadline`
+	// below — see docs/zk-ticket-authorization.md's "Ticket redemption expiry
+	// and JWT expiry are separate checks."
+	AbsoluteJwtDeadline *uint64 `protobuf:"varint,4,opt,name=absolute_jwt_deadline,json=absoluteJwtDeadline,proto3,oneof" json:"absolute_jwt_deadline,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SignTicketRestrictions) Reset() {
+	*x = SignTicketRestrictions{}
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignTicketRestrictions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignTicketRestrictions) ProtoMessage() {}
+
+func (x *SignTicketRestrictions) ProtoReflect() protoreflect.Message {
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignTicketRestrictions.ProtoReflect.Descriptor instead.
+func (*SignTicketRestrictions) Descriptor() ([]byte, []int) {
+	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SignTicketRestrictions) GetAllowedAudience() string {
+	if x != nil && x.AllowedAudience != nil {
+		return *x.AllowedAudience
+	}
+	return ""
+}
+
+func (x *SignTicketRestrictions) GetAllowedClaims() []*ZkTicketClaimConstraint {
+	if x != nil {
+		return x.AllowedClaims
+	}
+	return nil
+}
+
+func (x *SignTicketRestrictions) GetMaxJwtLifetimeSecs() uint64 {
+	if x != nil && x.MaxJwtLifetimeSecs != nil {
+		return *x.MaxJwtLifetimeSecs
+	}
+	return 0
+}
+
+func (x *SignTicketRestrictions) GetAbsoluteJwtDeadline() uint64 {
+	if x != nil && x.AbsoluteJwtDeadline != nil {
+		return *x.AbsoluteJwtDeadline
+	}
+	return 0
+}
+
+// A ZK ticket redemption authorizing a Sign request in place of a JWT/
+// WebAuthn/email — see docs/zk-ticket-authorization.md. Unlike those
+// persistent-identity mechanisms, a ticket authenticates one single-use
+// grant Alice (the target's owner) already issued, not a reusable actor;
+// it carries only the ticket-specific fields
+// `orbis_zk_ticket_core::GrantAuthorizationStatement` needs beyond what's
+// already on this request (`derivation_id`) or what nodes resolve
+// themselves from registered configuration (network/ring context, the
+// owner's `account_scope`) — never trusted from the request, same
+// reasoning as every other field `WebAuthnAssertion` already omits for the
+// same reason. Same shape as `orbis.v0.pre.ZkTicketAssertion` — kept as its
+// own message per service, matching this file's own `TimestampRange`
+// precedent.
+type ZkTicketAssertion struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Stable ticket identifier Alice chose at issuance.
+	TicketId []byte `protobuf:"bytes,1,opt,name=ticket_id,json=ticketId,proto3" json:"ticket_id,omitempty"`
+	// The ticket's own public key `T`; Bob signs the redemption with the
+	// matching private key `t` — see `ticket_signature` below.
+	TicketPubkey []byte `protobuf:"bytes,2,opt,name=ticket_pubkey,json=ticketPubkey,proto3" json:"ticket_pubkey,omitempty"`
+	// Revision of the target's registered `ZkTicketAuth` config this grant
+	// was authorized against.
+	ConfigRevision uint64 `protobuf:"varint,3,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	// Unix seconds; redemption is rejected once `now` passes this. Distinct
+	// from any JWT-specific deadline in `restrictions` — see
+	// docs/zk-ticket-authorization.md's "Ticket redemption expiry and JWT
+	// expiry are separate checks."
+	RedemptionDeadline uint64 `protobuf:"varint,4,opt,name=redemption_deadline,json=redemptionDeadline,proto3" json:"redemption_deadline,omitempty"`
+	// Per-grant randomness, part of what the proof binds.
+	Nonce []byte `protobuf:"bytes,5,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// Alice's ZK proof that she knows the secret `K` matching the target's
+	// registered commitment, over the complete canonical grant.
+	Proof []byte `protobuf:"bytes,6,opt,name=proof,proto3" json:"proof,omitempty"`
+	// Caller-supplied anti-replay tag the proof binds to the grant and
+	// Alice's secret — only someone who knows `K` can produce it. A
+	// successful verification makes this safe to use as the redemption
+	// digest the node-local `TicketSpendCache` records (see the
+	// implementation plan's 0.6 — not chain state).
+	RedemptionTag []byte `protobuf:"bytes,7,opt,name=redemption_tag,json=redemptionTag,proto3" json:"redemption_tag,omitempty"`
+	// Bob's signature, with `ticket_pubkey`, over the exact redemption
+	// request — not redirectable to another request.
+	TicketSignature []byte `protobuf:"bytes,8,opt,name=ticket_signature,json=ticketSignature,proto3" json:"ticket_signature,omitempty"`
+	// Restrictions this grant places on the JWT this Sign request is
+	// allowed to produce.
+	Restrictions  *SignTicketRestrictions `protobuf:"bytes,9,opt,name=restrictions,proto3" json:"restrictions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ZkTicketAssertion) Reset() {
+	*x = ZkTicketAssertion{}
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ZkTicketAssertion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ZkTicketAssertion) ProtoMessage() {}
+
+func (x *ZkTicketAssertion) ProtoReflect() protoreflect.Message {
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ZkTicketAssertion.ProtoReflect.Descriptor instead.
+func (*ZkTicketAssertion) Descriptor() ([]byte, []int) {
+	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ZkTicketAssertion) GetTicketId() []byte {
+	if x != nil {
+		return x.TicketId
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetTicketPubkey() []byte {
+	if x != nil {
+		return x.TicketPubkey
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetConfigRevision() uint64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
+func (x *ZkTicketAssertion) GetRedemptionDeadline() uint64 {
+	if x != nil {
+		return x.RedemptionDeadline
+	}
+	return 0
+}
+
+func (x *ZkTicketAssertion) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetProof() []byte {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetRedemptionTag() []byte {
+	if x != nil {
+		return x.RedemptionTag
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetTicketSignature() []byte {
+	if x != nil {
+		return x.TicketSignature
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetRestrictions() *SignTicketRestrictions {
+	if x != nil {
+		return x.Restrictions
+	}
+	return nil
+}
+
 type StartSignRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Raw bytes to sign
@@ -282,13 +553,16 @@ type StartSignRequest struct {
 	// Email-authorized signing: same mutual-exclusivity note as
 	// `webauthn_assertion` applies, also with respect to that field.
 	EmailAssertion *EmailAssertion `protobuf:"bytes,5,opt,name=email_assertion,json=emailAssertion,proto3,oneof" json:"email_assertion,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Ticket-authorized signing: same mutual-exclusivity note as
+	// `webauthn_assertion` applies, also with respect to that field.
+	ZkTicketAssertion *ZkTicketAssertion `protobuf:"bytes,6,opt,name=zk_ticket_assertion,json=zkTicketAssertion,proto3,oneof" json:"zk_ticket_assertion,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *StartSignRequest) Reset() {
 	*x = StartSignRequest{}
-	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[3]
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -300,7 +574,7 @@ func (x *StartSignRequest) String() string {
 func (*StartSignRequest) ProtoMessage() {}
 
 func (x *StartSignRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[3]
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -313,7 +587,7 @@ func (x *StartSignRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSignRequest.ProtoReflect.Descriptor instead.
 func (*StartSignRequest) Descriptor() ([]byte, []int) {
-	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{3}
+	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *StartSignRequest) GetMessage() []byte {
@@ -351,6 +625,13 @@ func (x *StartSignRequest) GetEmailAssertion() *EmailAssertion {
 	return nil
 }
 
+func (x *StartSignRequest) GetZkTicketAssertion() *ZkTicketAssertion {
+	if x != nil {
+		return x.ZkTicketAssertion
+	}
+	return nil
+}
+
 type StartSignResponse struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Status    string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
@@ -364,7 +645,7 @@ type StartSignResponse struct {
 
 func (x *StartSignResponse) Reset() {
 	*x = StartSignResponse{}
-	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[4]
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -376,7 +657,7 @@ func (x *StartSignResponse) String() string {
 func (*StartSignResponse) ProtoMessage() {}
 
 func (x *StartSignResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[4]
+	mi := &file_orbis_v0_sign_sign_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -389,7 +670,7 @@ func (x *StartSignResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSignResponse.ProtoReflect.Descriptor instead.
 func (*StartSignResponse) Descriptor() ([]byte, []int) {
-	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{4}
+	return file_orbis_v0_sign_sign_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *StartSignResponse) GetStatus() string {
@@ -443,16 +724,39 @@ const file_orbis_v0_sign_sign_service_proto_rawDesc = "" +
 	"rawMessage\x12\x1b\n" +
 	"\tissued_at\x18\x03 \x01(\x04R\bissuedAt\x12\x16\n" +
 	"\x06expiry\x18\x04 \x01(\x04R\x06expiry\x12\x14\n" +
-	"\x05nonce\x18\x05 \x01(\fR\x05nonce\"\xf7\x02\n" +
+	"\x05nonce\x18\x05 \x01(\fR\x05nonce\"E\n" +
+	"\x17ZkTicketClaimConstraint\x12\x14\n" +
+	"\x05claim\x18\x01 \x01(\tR\x05claim\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xd1\x02\n" +
+	"\x16SignTicketRestrictions\x12.\n" +
+	"\x10allowed_audience\x18\x01 \x01(\tH\x00R\x0fallowedAudience\x88\x01\x01\x12M\n" +
+	"\x0eallowed_claims\x18\x02 \x03(\v2&.orbis.v0.sign.ZkTicketClaimConstraintR\rallowedClaims\x126\n" +
+	"\x15max_jwt_lifetime_secs\x18\x03 \x01(\x04H\x01R\x12maxJwtLifetimeSecs\x88\x01\x01\x127\n" +
+	"\x15absolute_jwt_deadline\x18\x04 \x01(\x04H\x02R\x13absoluteJwtDeadline\x88\x01\x01B\x13\n" +
+	"\x11_allowed_audienceB\x18\n" +
+	"\x16_max_jwt_lifetime_secsB\x18\n" +
+	"\x16_absolute_jwt_deadline\"\xf8\x02\n" +
+	"\x11ZkTicketAssertion\x12\x1b\n" +
+	"\tticket_id\x18\x01 \x01(\fR\bticketId\x12#\n" +
+	"\rticket_pubkey\x18\x02 \x01(\fR\fticketPubkey\x12'\n" +
+	"\x0fconfig_revision\x18\x03 \x01(\x04R\x0econfigRevision\x12/\n" +
+	"\x13redemption_deadline\x18\x04 \x01(\x04R\x12redemptionDeadline\x12\x14\n" +
+	"\x05nonce\x18\x05 \x01(\fR\x05nonce\x12\x14\n" +
+	"\x05proof\x18\x06 \x01(\fR\x05proof\x12%\n" +
+	"\x0eredemption_tag\x18\a \x01(\fR\rredemptionTag\x12)\n" +
+	"\x10ticket_signature\x18\b \x01(\fR\x0fticketSignature\x12I\n" +
+	"\frestrictions\x18\t \x01(\v2%.orbis.v0.sign.SignTicketRestrictionsR\frestrictions\"\xe6\x03\n" +
 	"\x10StartSignRequest\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\fR\amessage\x12#\n" +
 	"\rderivation_id\x18\x02 \x01(\tR\fderivationId\x12E\n" +
 	"\fvalid_window\x18\x03 \x01(\v2\x1d.orbis.v0.sign.TimestampRangeH\x00R\vvalidWindow\x88\x01\x01\x12T\n" +
 	"\x12webauthn_assertion\x18\x04 \x01(\v2 .orbis.v0.sign.WebAuthnAssertionH\x01R\x11webauthnAssertion\x88\x01\x01\x12K\n" +
-	"\x0femail_assertion\x18\x05 \x01(\v2\x1d.orbis.v0.sign.EmailAssertionH\x02R\x0eemailAssertion\x88\x01\x01B\x0f\n" +
+	"\x0femail_assertion\x18\x05 \x01(\v2\x1d.orbis.v0.sign.EmailAssertionH\x02R\x0eemailAssertion\x88\x01\x01\x12U\n" +
+	"\x13zk_ticket_assertion\x18\x06 \x01(\v2 .orbis.v0.sign.ZkTicketAssertionH\x03R\x11zkTicketAssertion\x88\x01\x01B\x0f\n" +
 	"\r_valid_windowB\x15\n" +
 	"\x13_webauthn_assertionB\x12\n" +
-	"\x10_email_assertion\"\x82\x01\n" +
+	"\x10_email_assertionB\x16\n" +
+	"\x14_zk_ticket_assertion\"\x82\x01\n" +
 	"\x11StartSignResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1d\n" +
@@ -475,25 +779,31 @@ func file_orbis_v0_sign_sign_service_proto_rawDescGZIP() []byte {
 	return file_orbis_v0_sign_sign_service_proto_rawDescData
 }
 
-var file_orbis_v0_sign_sign_service_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_orbis_v0_sign_sign_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_orbis_v0_sign_sign_service_proto_goTypes = []any{
-	(*TimestampRange)(nil),    // 0: orbis.v0.sign.TimestampRange
-	(*WebAuthnAssertion)(nil), // 1: orbis.v0.sign.WebAuthnAssertion
-	(*EmailAssertion)(nil),    // 2: orbis.v0.sign.EmailAssertion
-	(*StartSignRequest)(nil),  // 3: orbis.v0.sign.StartSignRequest
-	(*StartSignResponse)(nil), // 4: orbis.v0.sign.StartSignResponse
+	(*TimestampRange)(nil),          // 0: orbis.v0.sign.TimestampRange
+	(*WebAuthnAssertion)(nil),       // 1: orbis.v0.sign.WebAuthnAssertion
+	(*EmailAssertion)(nil),          // 2: orbis.v0.sign.EmailAssertion
+	(*ZkTicketClaimConstraint)(nil), // 3: orbis.v0.sign.ZkTicketClaimConstraint
+	(*SignTicketRestrictions)(nil),  // 4: orbis.v0.sign.SignTicketRestrictions
+	(*ZkTicketAssertion)(nil),       // 5: orbis.v0.sign.ZkTicketAssertion
+	(*StartSignRequest)(nil),        // 6: orbis.v0.sign.StartSignRequest
+	(*StartSignResponse)(nil),       // 7: orbis.v0.sign.StartSignResponse
 }
 var file_orbis_v0_sign_sign_service_proto_depIdxs = []int32{
-	0, // 0: orbis.v0.sign.StartSignRequest.valid_window:type_name -> orbis.v0.sign.TimestampRange
-	1, // 1: orbis.v0.sign.StartSignRequest.webauthn_assertion:type_name -> orbis.v0.sign.WebAuthnAssertion
-	2, // 2: orbis.v0.sign.StartSignRequest.email_assertion:type_name -> orbis.v0.sign.EmailAssertion
-	3, // 3: orbis.v0.sign.SignService.StartSign:input_type -> orbis.v0.sign.StartSignRequest
-	4, // 4: orbis.v0.sign.SignService.StartSign:output_type -> orbis.v0.sign.StartSignResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	3, // 0: orbis.v0.sign.SignTicketRestrictions.allowed_claims:type_name -> orbis.v0.sign.ZkTicketClaimConstraint
+	4, // 1: orbis.v0.sign.ZkTicketAssertion.restrictions:type_name -> orbis.v0.sign.SignTicketRestrictions
+	0, // 2: orbis.v0.sign.StartSignRequest.valid_window:type_name -> orbis.v0.sign.TimestampRange
+	1, // 3: orbis.v0.sign.StartSignRequest.webauthn_assertion:type_name -> orbis.v0.sign.WebAuthnAssertion
+	2, // 4: orbis.v0.sign.StartSignRequest.email_assertion:type_name -> orbis.v0.sign.EmailAssertion
+	5, // 5: orbis.v0.sign.StartSignRequest.zk_ticket_assertion:type_name -> orbis.v0.sign.ZkTicketAssertion
+	6, // 6: orbis.v0.sign.SignService.StartSign:input_type -> orbis.v0.sign.StartSignRequest
+	7, // 7: orbis.v0.sign.SignService.StartSign:output_type -> orbis.v0.sign.StartSignResponse
+	7, // [7:8] is the sub-list for method output_type
+	6, // [6:7] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_orbis_v0_sign_sign_service_proto_init() }
@@ -501,14 +811,15 @@ func file_orbis_v0_sign_sign_service_proto_init() {
 	if File_orbis_v0_sign_sign_service_proto != nil {
 		return
 	}
-	file_orbis_v0_sign_sign_service_proto_msgTypes[3].OneofWrappers = []any{}
+	file_orbis_v0_sign_sign_service_proto_msgTypes[4].OneofWrappers = []any{}
+	file_orbis_v0_sign_sign_service_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_orbis_v0_sign_sign_service_proto_rawDesc), len(file_orbis_v0_sign_sign_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

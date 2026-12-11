@@ -547,6 +547,200 @@ func (x *EmailAssertion) GetNonce() []byte {
 	return nil
 }
 
+// Restrictions a ZK ticket grant places on PRE redemption. Authorizing
+// "the specified document" is this request's own `object_id`, not a field
+// here; this message only carries the *operation-specific* restriction the
+// spec calls out — recipient selection. See
+// `orbis_zk_ticket_core::PreTicketRestrictions`.
+type PreTicketRestrictions struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Pins redemption to one specific reader key. Absent leaves the
+	// recipient unknown until redemption — distinct from this request's own
+	// ephemeral `rdr_pk`, which PRE already requires fresh on every call;
+	// see docs/zk-ticket-authorization.md's "PRE" section.
+	AllowedReaderPubkey []byte `protobuf:"bytes,1,opt,name=allowed_reader_pubkey,json=allowedReaderPubkey,proto3,oneof" json:"allowed_reader_pubkey,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *PreTicketRestrictions) Reset() {
+	*x = PreTicketRestrictions{}
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreTicketRestrictions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreTicketRestrictions) ProtoMessage() {}
+
+func (x *PreTicketRestrictions) ProtoReflect() protoreflect.Message {
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreTicketRestrictions.ProtoReflect.Descriptor instead.
+func (*PreTicketRestrictions) Descriptor() ([]byte, []int) {
+	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PreTicketRestrictions) GetAllowedReaderPubkey() []byte {
+	if x != nil {
+		return x.AllowedReaderPubkey
+	}
+	return nil
+}
+
+// A ZK ticket redemption authorizing a PRE decrypt request in place of a
+// JWT/WebAuthn/email — see docs/zk-ticket-authorization.md. Unlike those
+// persistent-identity mechanisms, a ticket authenticates one single-use
+// grant Alice (the document's owner) already issued, not a reusable actor;
+// it carries only the ticket-specific fields
+// `orbis_zk_ticket_core::GrantAuthorizationStatement` needs beyond what's
+// already on this request (`object_id`) or what nodes resolve themselves
+// from registered configuration (network/ring context, the owner's
+// `account_scope`) — never trusted from the request, same reasoning as
+// every other field `WebAuthnAssertion` already omits for the same reason.
+// The ticket signature here proves ticket possession only — it does not
+// replace `ReaderAuthorizationSignature`, which separately proves
+// possession of `rdr_pk`'s own private key; both are verified
+// independently against this request's own reconstructed context. Same
+// shape as `orbis.v0.sign.ZkTicketAssertion` — kept as its own message per
+// service, matching this file's own `TimestampRange` precedent.
+type ZkTicketAssertion struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Stable ticket identifier Alice chose at issuance.
+	TicketId []byte `protobuf:"bytes,1,opt,name=ticket_id,json=ticketId,proto3" json:"ticket_id,omitempty"`
+	// The ticket's own public key `T`; Bob signs the redemption with the
+	// matching private key `t` — see `ticket_signature` below.
+	TicketPubkey []byte `protobuf:"bytes,2,opt,name=ticket_pubkey,json=ticketPubkey,proto3" json:"ticket_pubkey,omitempty"`
+	// Revision of the target's registered `ZkTicketAuth` config this grant
+	// was authorized against.
+	ConfigRevision uint64 `protobuf:"varint,3,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	// Unix seconds; redemption is rejected once `now` passes this.
+	RedemptionDeadline uint64 `protobuf:"varint,4,opt,name=redemption_deadline,json=redemptionDeadline,proto3" json:"redemption_deadline,omitempty"`
+	// Per-grant randomness, part of what the proof binds.
+	Nonce []byte `protobuf:"bytes,5,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// Alice's ZK proof that she knows the secret `K` matching the target's
+	// registered commitment, over the complete canonical grant.
+	Proof []byte `protobuf:"bytes,6,opt,name=proof,proto3" json:"proof,omitempty"`
+	// Caller-supplied anti-replay tag the proof binds to the grant and
+	// Alice's secret — only someone who knows `K` can produce it. A
+	// successful verification makes this safe to use as the redemption
+	// digest the node-local `TicketSpendCache` records (see the
+	// implementation plan's 0.6 — not chain state).
+	RedemptionTag []byte `protobuf:"bytes,7,opt,name=redemption_tag,json=redemptionTag,proto3" json:"redemption_tag,omitempty"`
+	// Bob's signature, with `ticket_pubkey`, over the exact redemption
+	// request — not redirectable to another request.
+	TicketSignature []byte `protobuf:"bytes,8,opt,name=ticket_signature,json=ticketSignature,proto3" json:"ticket_signature,omitempty"`
+	// Restrictions this grant places on PRE redemption.
+	Restrictions  *PreTicketRestrictions `protobuf:"bytes,9,opt,name=restrictions,proto3" json:"restrictions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ZkTicketAssertion) Reset() {
+	*x = ZkTicketAssertion{}
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ZkTicketAssertion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ZkTicketAssertion) ProtoMessage() {}
+
+func (x *ZkTicketAssertion) ProtoReflect() protoreflect.Message {
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ZkTicketAssertion.ProtoReflect.Descriptor instead.
+func (*ZkTicketAssertion) Descriptor() ([]byte, []int) {
+	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ZkTicketAssertion) GetTicketId() []byte {
+	if x != nil {
+		return x.TicketId
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetTicketPubkey() []byte {
+	if x != nil {
+		return x.TicketPubkey
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetConfigRevision() uint64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
+func (x *ZkTicketAssertion) GetRedemptionDeadline() uint64 {
+	if x != nil {
+		return x.RedemptionDeadline
+	}
+	return 0
+}
+
+func (x *ZkTicketAssertion) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetProof() []byte {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetRedemptionTag() []byte {
+	if x != nil {
+		return x.RedemptionTag
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetTicketSignature() []byte {
+	if x != nil {
+		return x.TicketSignature
+	}
+	return nil
+}
+
+func (x *ZkTicketAssertion) GetRestrictions() *PreTicketRestrictions {
+	if x != nil {
+		return x.Restrictions
+	}
+	return nil
+}
+
 type StartPreRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Ephemeral recipient public key for this PRE operation, on either backend.
@@ -585,13 +779,16 @@ type StartPreRequest struct {
 	// Email-authorized decryption: same mutual-exclusivity note as
 	// `webauthn_assertion` applies, also with respect to that field.
 	EmailAssertion *EmailAssertion `protobuf:"bytes,10,opt,name=email_assertion,json=emailAssertion,proto3,oneof" json:"email_assertion,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Ticket-authorized decryption: same mutual-exclusivity note as
+	// `webauthn_assertion` applies, also with respect to that field.
+	ZkTicketAssertion *ZkTicketAssertion `protobuf:"bytes,11,opt,name=zk_ticket_assertion,json=zkTicketAssertion,proto3,oneof" json:"zk_ticket_assertion,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *StartPreRequest) Reset() {
 	*x = StartPreRequest{}
-	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[6]
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -603,7 +800,7 @@ func (x *StartPreRequest) String() string {
 func (*StartPreRequest) ProtoMessage() {}
 
 func (x *StartPreRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[6]
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -616,7 +813,7 @@ func (x *StartPreRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartPreRequest.ProtoReflect.Descriptor instead.
 func (*StartPreRequest) Descriptor() ([]byte, []int) {
-	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{6}
+	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StartPreRequest) GetRdrPk() []byte {
@@ -689,6 +886,13 @@ func (x *StartPreRequest) GetEmailAssertion() *EmailAssertion {
 	return nil
 }
 
+func (x *StartPreRequest) GetZkTicketAssertion() *ZkTicketAssertion {
+	if x != nil {
+		return x.ZkTicketAssertion
+	}
+	return nil
+}
+
 type StartPreResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Status          string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
@@ -701,7 +905,7 @@ type StartPreResponse struct {
 
 func (x *StartPreResponse) Reset() {
 	*x = StartPreResponse{}
-	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[7]
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -713,7 +917,7 @@ func (x *StartPreResponse) String() string {
 func (*StartPreResponse) ProtoMessage() {}
 
 func (x *StartPreResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[7]
+	mi := &file_orbis_v0_pre_pre_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -726,7 +930,7 @@ func (x *StartPreResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartPreResponse.ProtoReflect.Descriptor instead.
 func (*StartPreResponse) Descriptor() ([]byte, []int) {
-	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{7}
+	return file_orbis_v0_pre_pre_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StartPreResponse) GetStatus() string {
@@ -808,7 +1012,20 @@ const file_orbis_v0_pre_pre_service_proto_rawDesc = "" +
 	"rawMessage\x12\x1b\n" +
 	"\tissued_at\x18\x03 \x01(\x04R\bissuedAt\x12\x16\n" +
 	"\x06expiry\x18\x04 \x01(\x04R\x06expiry\x12\x14\n" +
-	"\x05nonce\x18\x05 \x01(\fR\x05nonce\"\xb5\x05\n" +
+	"\x05nonce\x18\x05 \x01(\fR\x05nonce\"j\n" +
+	"\x15PreTicketRestrictions\x127\n" +
+	"\x15allowed_reader_pubkey\x18\x01 \x01(\fH\x00R\x13allowedReaderPubkey\x88\x01\x01B\x18\n" +
+	"\x16_allowed_reader_pubkey\"\xf6\x02\n" +
+	"\x11ZkTicketAssertion\x12\x1b\n" +
+	"\tticket_id\x18\x01 \x01(\fR\bticketId\x12#\n" +
+	"\rticket_pubkey\x18\x02 \x01(\fR\fticketPubkey\x12'\n" +
+	"\x0fconfig_revision\x18\x03 \x01(\x04R\x0econfigRevision\x12/\n" +
+	"\x13redemption_deadline\x18\x04 \x01(\x04R\x12redemptionDeadline\x12\x14\n" +
+	"\x05nonce\x18\x05 \x01(\fR\x05nonce\x12\x14\n" +
+	"\x05proof\x18\x06 \x01(\fR\x05proof\x12%\n" +
+	"\x0eredemption_tag\x18\a \x01(\fR\rredemptionTag\x12)\n" +
+	"\x10ticket_signature\x18\b \x01(\fR\x0fticketSignature\x12G\n" +
+	"\frestrictions\x18\t \x01(\v2#.orbis.v0.pre.PreTicketRestrictionsR\frestrictions\"\xa3\x06\n" +
 	"\x0fStartPreRequest\x12\x15\n" +
 	"\x06rdr_pk\x18\x01 \x01(\fR\x05rdrPk\x12\x1b\n" +
 	"\tobject_id\x18\x02 \x01(\tR\bobjectId\x12#\n" +
@@ -822,14 +1039,16 @@ const file_orbis_v0_pre_pre_service_proto_rawDesc = "" +
 	"\x16audit_target_object_id\x18\b \x01(\tH\x04R\x13auditTargetObjectId\x88\x01\x01\x12S\n" +
 	"\x12webauthn_assertion\x18\t \x01(\v2\x1f.orbis.v0.pre.WebAuthnAssertionH\x05R\x11webauthnAssertion\x88\x01\x01\x12J\n" +
 	"\x0femail_assertion\x18\n" +
-	" \x01(\v2\x1c.orbis.v0.pre.EmailAssertionH\x06R\x0eemailAssertion\x88\x01\x01B\r\n" +
+	" \x01(\v2\x1c.orbis.v0.pre.EmailAssertionH\x06R\x0eemailAssertion\x88\x01\x01\x12T\n" +
+	"\x13zk_ticket_assertion\x18\v \x01(\v2\x1f.orbis.v0.pre.ZkTicketAssertionH\aR\x11zkTicketAssertion\x88\x01\x01B\r\n" +
 	"\v_derivationB\a\n" +
 	"\x05_saltB\x0f\n" +
 	"\r_valid_windowB\v\n" +
 	"\t_documentB\x19\n" +
 	"\x17_audit_target_object_idB\x15\n" +
 	"\x13_webauthn_assertionB\x12\n" +
-	"\x10_email_assertion\"\x8e\x01\n" +
+	"\x10_email_assertionB\x16\n" +
+	"\x14_zk_ticket_assertion\"\x8e\x01\n" +
 	"\x10StartPreResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1d\n" +
@@ -853,7 +1072,7 @@ func file_orbis_v0_pre_pre_service_proto_rawDescGZIP() []byte {
 	return file_orbis_v0_pre_pre_service_proto_rawDescData
 }
 
-var file_orbis_v0_pre_pre_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_orbis_v0_pre_pre_service_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_orbis_v0_pre_pre_service_proto_goTypes = []any{
 	(*TimestampRange)(nil),               // 0: orbis.v0.pre.TimestampRange
 	(*PetTagAttachment)(nil),             // 1: orbis.v0.pre.PetTagAttachment
@@ -861,23 +1080,27 @@ var file_orbis_v0_pre_pre_service_proto_goTypes = []any{
 	(*ReaderAuthorizationSignature)(nil), // 3: orbis.v0.pre.ReaderAuthorizationSignature
 	(*WebAuthnAssertion)(nil),            // 4: orbis.v0.pre.WebAuthnAssertion
 	(*EmailAssertion)(nil),               // 5: orbis.v0.pre.EmailAssertion
-	(*StartPreRequest)(nil),              // 6: orbis.v0.pre.StartPreRequest
-	(*StartPreResponse)(nil),             // 7: orbis.v0.pre.StartPreResponse
+	(*PreTicketRestrictions)(nil),        // 6: orbis.v0.pre.PreTicketRestrictions
+	(*ZkTicketAssertion)(nil),            // 7: orbis.v0.pre.ZkTicketAssertion
+	(*StartPreRequest)(nil),              // 8: orbis.v0.pre.StartPreRequest
+	(*StartPreResponse)(nil),             // 9: orbis.v0.pre.StartPreResponse
 }
 var file_orbis_v0_pre_pre_service_proto_depIdxs = []int32{
 	1, // 0: orbis.v0.pre.InlineDocument.pet_tag:type_name -> orbis.v0.pre.PetTagAttachment
-	0, // 1: orbis.v0.pre.StartPreRequest.valid_window:type_name -> orbis.v0.pre.TimestampRange
-	2, // 2: orbis.v0.pre.StartPreRequest.document:type_name -> orbis.v0.pre.InlineDocument
-	3, // 3: orbis.v0.pre.StartPreRequest.rdr_pk_signature:type_name -> orbis.v0.pre.ReaderAuthorizationSignature
-	4, // 4: orbis.v0.pre.StartPreRequest.webauthn_assertion:type_name -> orbis.v0.pre.WebAuthnAssertion
-	5, // 5: orbis.v0.pre.StartPreRequest.email_assertion:type_name -> orbis.v0.pre.EmailAssertion
-	6, // 6: orbis.v0.pre.PreService.StartPre:input_type -> orbis.v0.pre.StartPreRequest
-	7, // 7: orbis.v0.pre.PreService.StartPre:output_type -> orbis.v0.pre.StartPreResponse
-	7, // [7:8] is the sub-list for method output_type
-	6, // [6:7] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6, // 1: orbis.v0.pre.ZkTicketAssertion.restrictions:type_name -> orbis.v0.pre.PreTicketRestrictions
+	0, // 2: orbis.v0.pre.StartPreRequest.valid_window:type_name -> orbis.v0.pre.TimestampRange
+	2, // 3: orbis.v0.pre.StartPreRequest.document:type_name -> orbis.v0.pre.InlineDocument
+	3, // 4: orbis.v0.pre.StartPreRequest.rdr_pk_signature:type_name -> orbis.v0.pre.ReaderAuthorizationSignature
+	4, // 5: orbis.v0.pre.StartPreRequest.webauthn_assertion:type_name -> orbis.v0.pre.WebAuthnAssertion
+	5, // 6: orbis.v0.pre.StartPreRequest.email_assertion:type_name -> orbis.v0.pre.EmailAssertion
+	7, // 7: orbis.v0.pre.StartPreRequest.zk_ticket_assertion:type_name -> orbis.v0.pre.ZkTicketAssertion
+	8, // 8: orbis.v0.pre.PreService.StartPre:input_type -> orbis.v0.pre.StartPreRequest
+	9, // 9: orbis.v0.pre.PreService.StartPre:output_type -> orbis.v0.pre.StartPreResponse
+	9, // [9:10] is the sub-list for method output_type
+	8, // [8:9] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_orbis_v0_pre_pre_service_proto_init() }
@@ -887,13 +1110,14 @@ func file_orbis_v0_pre_pre_service_proto_init() {
 	}
 	file_orbis_v0_pre_pre_service_proto_msgTypes[2].OneofWrappers = []any{}
 	file_orbis_v0_pre_pre_service_proto_msgTypes[6].OneofWrappers = []any{}
+	file_orbis_v0_pre_pre_service_proto_msgTypes[8].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_orbis_v0_pre_pre_service_proto_rawDesc), len(file_orbis_v0_pre_pre_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
