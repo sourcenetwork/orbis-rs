@@ -23,7 +23,7 @@
 //! on them in production.
 
 use ark_bls12_381::{Bls12_381, Fr};
-use ark_ff::PrimeField;
+use ark_ff::{BigInteger, PrimeField};
 use ark_groth16::{Groth16, Proof as ArkProof, VerifyingKey as ArkVerifyingKey};
 use ark_snark::SNARK;
 use orbis_integration_core::CanonicalOperation;
@@ -89,6 +89,20 @@ impl Groth16Bls12381Verifier {
                 PUBLIC_INPUT_ARITY + 1
             )));
         }
+        // `groth16 setup`'s own initial zkey has delta=1, so gamma_g2==delta_g2
+        // exactly when no phase-2 contribution was ever made to it. When that
+        // holds, the public-input and `C` pairing terms cancel regardless of
+        // the proof, so any claimed public inputs verify without a proving
+        // key or knowledge of `K` at all -- see
+        // `crates/zk-ticket/circuits/README.md`'s own note on this and
+        // `docs/zk-ticket-cryptographic-review.md`'s F05. Reject it here so
+        // every real `verify()` call is covered too, since it already routes
+        // through this same function.
+        if vk.gamma_g2 == vk.delta_g2 {
+            return Err(ZkTicketError::InvalidConfig(
+                "verifying key has gamma_g2 == delta_g2 -- it was never phase-2 contributed to; proofs against it can be forged without K or a proving key".to_string(),
+            ));
+        }
         Ok(vk)
     }
 
@@ -110,6 +124,44 @@ impl Groth16Bls12381Verifier {
         Self::scalar_from_bytes(&digest)
     }
 
+    /// Requires `bytes` to already be the single canonical big-endian
+    /// encoding of a field element: exactly 32 bytes, strictly less than
+    /// the field modulus. Used only for `redemption_tag` — see F04 in
+    /// `docs/zk-ticket-cryptographic-review.md`: `scalar_from_bytes`'s bare
+    /// reduction means any byte string congruent to a real tag mod `r`
+    /// (e.g. the same value plus `r`, still 32 bytes) verifies identically,
+    /// so a redeemer-supplied tag isn't uniquely represented by its bytes
+    /// unless this is checked. `scope`/`commitment`/`grantHash` keep the
+    /// permissive reduction: they're either not live-redeemer-supplied
+    /// (`commitment` comes from the registered config, `scope` is resolved
+    /// server-side) or an intentional hash-to-field reduction
+    /// (`grantHash`), not a value meant to have one unique raw encoding.
+    fn canonical_scalar_from_bytes(bytes: &[u8]) -> Result<Fr> {
+        if bytes.len() != 32 {
+            return Err(ZkTicketError::VerificationFailed(format!(
+                "redemption_tag must be the canonical 32-byte encoding of a field element, got {} bytes",
+                bytes.len()
+            )));
+        }
+        let reduced = Fr::from_be_bytes_mod_order(bytes);
+        let mut round_tripped = reduced.into_bigint().to_bytes_be();
+        // `BigInt::to_bytes_be` strips leading zero bytes rather than
+        // padding to a fixed width -- pad back out to 32 bytes before
+        // comparing, or a canonical value with leading zero bytes would be
+        // wrongly rejected as non-canonical.
+        if round_tripped.len() < 32 {
+            let mut padded = vec![0u8; 32 - round_tripped.len()];
+            padded.append(&mut round_tripped);
+            round_tripped = padded;
+        }
+        if round_tripped != bytes {
+            return Err(ZkTicketError::VerificationFailed(
+                "redemption_tag is not the canonical encoding of its field element (>= field modulus)".to_string(),
+            ));
+        }
+        Ok(reduced)
+    }
+
     /// Public inputs in exactly the order `grant_binding.circom` declares
     /// them (`public [scope, commitment, grantHash, authTag]`) — changing
     /// this order without also changing the circuit silently breaks every
@@ -118,13 +170,13 @@ impl Groth16Bls12381Verifier {
         owner_secret_commitment: &[u8],
         statement: &GrantAuthorizationStatement,
         redemption_tag: &[u8],
-    ) -> [Fr; PUBLIC_INPUT_ARITY] {
-        [
+    ) -> Result<[Fr; PUBLIC_INPUT_ARITY]> {
+        Ok([
             Self::scalar_from_bytes(&statement.account_scope),
             Self::scalar_from_bytes(owner_secret_commitment),
             Self::grant_hash_scalar(statement),
-            Self::scalar_from_bytes(redemption_tag),
-        ]
+            Self::canonical_scalar_from_bytes(redemption_tag)?,
+        ])
     }
 }
 
@@ -156,7 +208,7 @@ impl ZkGrantVerifier for Groth16Bls12381Verifier {
             })?;
         let ark_proof: ArkProof<Bls12_381> = circom_proof.into();
 
-        let inputs = Self::public_inputs(owner_secret_commitment, statement, redemption_tag);
+        let inputs = Self::public_inputs(owner_secret_commitment, statement, redemption_tag)?;
 
         let pvk = Groth16::<Bls12_381>::process_vk(&vk).map_err(|e| {
             ZkTicketError::VerificationFailed(format!("failed to process verifying key: {e}"))
@@ -241,11 +293,11 @@ mod tests {
     // `crates/zk-ticket/circuits/README.md`'s regeneration steps for how to
     // reproduce these.
     fn grounded_owner_secret_commitment() -> Vec<u8> {
-        hex_decode("7235632be31b4750393b9a4c88e8fda6ff430e761e2022567f809359ffe77ebe")
+        hex_decode("4a216e9d2db272dd4304db9fad9f95f25d335bc9f6fcb493d5560703c71d6db2")
     }
 
     fn grounded_redemption_tag() -> Vec<u8> {
-        hex_decode("51ba247b04879995cfb18a4250ec31be1f5c08bcd443f53c69ee21f0888c32a3")
+        hex_decode("521d275d50f7481a661b1e94b34f689c4da63ba0e092bc24b7483d2c72a8ac4b")
     }
 
     fn grounded_proof() -> ZkProof {
@@ -275,6 +327,37 @@ mod tests {
         };
         assert!(Groth16Bls12381Verifier::new()
             .validate_config(&config)
+            .is_err());
+    }
+
+    /// Reproduces `docs/zk-ticket-cryptographic-review.md`'s F05: a
+    /// verifying key with no phase-2 contribution (`vk_gamma_2 ==
+    /// vk_delta_2`) must be rejected before it ever reaches `verify`, not
+    /// silently accepted as a degenerate-but-structurally-valid key.
+    /// Constructed by copying the real fixture's own `vk_gamma_2` over its
+    /// `vk_delta_2` -- a real snarkjs JSON document, not a mocked struct.
+    #[test]
+    fn validate_config_rejects_a_verifying_key_with_no_phase_two_contribution() {
+        let mut vk_json: serde_json::Value =
+            serde_json::from_slice(&read_fixture("example_verification_key.json")).unwrap();
+        let gamma = vk_json["vk_gamma_2"].clone();
+        vk_json["vk_delta_2"] = gamma;
+        let config = ZkVerifierConfig {
+            verifying_key: serde_json::to_vec(&vk_json).unwrap(),
+            ..sample_config()
+        };
+
+        assert!(Groth16Bls12381Verifier::new()
+            .validate_config(&config)
+            .is_err());
+        assert!(Groth16Bls12381Verifier::new()
+            .verify(
+                &config,
+                &grounded_owner_secret_commitment(),
+                &grounded_statement(),
+                &grounded_redemption_tag(),
+                &grounded_proof(),
+            )
             .is_err());
     }
 
@@ -361,6 +444,58 @@ mod tests {
                 &grounded_owner_secret_commitment(),
                 &different_statement,
                 &grounded_redemption_tag(),
+                &grounded_proof(),
+            )
+            .is_err());
+    }
+
+    /// F04 in `docs/zk-ticket-cryptographic-review.md`: a 31- or 33-byte
+    /// `redemption_tag` must be rejected outright, not silently reduced.
+    #[test]
+    fn rejects_a_redemption_tag_of_the_wrong_length() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let mut too_short = grounded_redemption_tag();
+        too_short.remove(0);
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &grounded_owner_secret_commitment(),
+                &grounded_statement(),
+                &too_short,
+                &grounded_proof(),
+            )
+            .is_err());
+
+        let mut too_long = grounded_redemption_tag();
+        too_long.insert(0, 0);
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &grounded_owner_secret_commitment(),
+                &grounded_statement(),
+                &too_long,
+                &grounded_proof(),
+            )
+            .is_err());
+    }
+
+    /// F04: `tag + r` is a different 32-byte big-endian encoding
+    /// congruent to the real tag mod the field modulus `r` — before this
+    /// check existed, `scalar_from_bytes`'s bare reduction accepted it as
+    /// equivalent to the real tag. A real fixture proof must now reject it
+    /// even though it reduces to the exact same field element.
+    #[test]
+    fn rejects_a_non_canonical_redemption_tag_congruent_to_the_real_one() {
+        let verifier = Groth16Bls12381Verifier::new();
+        let tag_plus_r =
+            hex_decode("c60aceb07a94c5629954f69cbcf140a1a163dfa3e0911823b7483d2b72a8ac4c");
+
+        assert!(verifier
+            .verify(
+                &sample_config(),
+                &grounded_owner_secret_commitment(),
+                &grounded_statement(),
+                &tag_plus_r,
                 &grounded_proof(),
             )
             .is_err());
