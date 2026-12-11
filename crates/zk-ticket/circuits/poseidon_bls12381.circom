@@ -7,8 +7,6 @@ include "./bls12381_poseidon_constants.circom";
 // the other half of the full rounds. Round numbers/constants/MDS matrix are
 // specific to (t, full_rounds, partial_rounds) and were generated for BLS12-381's
 // scalar field by poseidon-paramgen (v1, M=128) -- see bls12381_poseidon_constants.circom.
-//
-// NOT reviewed. Strawman for the zk-ticket-authorization spike only.
 
 template PoseidonBls12381T3() {
     signal input inputs[2];

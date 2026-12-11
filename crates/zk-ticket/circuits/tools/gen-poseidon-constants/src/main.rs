@@ -79,7 +79,6 @@ fn main() {
         "// field. Regenerate with `cargo run` in that directory."
     )
     .unwrap();
-    writeln!(out, "// NOT reviewed; strawman only -- see ../README.md.").unwrap();
     out.push_str(&emit_for_t(3));
     out.push_str(&emit_for_t(4));
     let dest = "../../bls12381_poseidon_constants.circom";

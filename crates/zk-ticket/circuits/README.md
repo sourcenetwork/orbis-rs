@@ -95,33 +95,22 @@ mathematical rationale and limits. Passing this matrix screen is not a
 complete cryptographic audit of the hash or circuit.
 
 ```sh
-# 1. Regenerate the Poseidon constants (only needed if parameters change):
-cd tools/gen-poseidon-constants && cargo run
+# 1. If Poseidon parameters changed, regenerate the constants. Run from
+#    this directory (crates/zk-ticket/circuits/):
+(cd tools/gen-poseidon-constants && cargo run)
 
-# 2. Compile the circuit (requires circom >= 2.2.3):
-circom grant_binding.circom --r1cs --wasm --prime bls12381 -o build
-
-# 3. Generate a witness for a chosen (k, scope, grantHash) -- commitment and
-#    authTag must be precomputed to match; see fixtures/example_input.json
-#    for a worked example, or expose h1.out/h2.out as circuit outputs
-#    temporarily to compute them for new inputs.
-node build/grant_binding_js/generate_witness.js build/grant_binding_js/grant_binding.wasm \
-    fixtures/example_input.json witness.wtns
-
-# 4. Groth16 setup + prove (snarkjs; needs a bls12381 powers-of-tau --
-#    this circuit has ~1,064 non-linear constraints, so 2^15 is enough):
-npx snarkjs powersoftau new bls12381 15 pot_0000.ptau -v
-npx snarkjs powersoftau contribute pot_0000.ptau pot_0001.ptau --name="local" -v
-npx snarkjs powersoftau prepare phase2 pot_0001.ptau pot_final.ptau -v
-npx snarkjs groth16 setup build/grant_binding.r1cs pot_final.ptau circuit_0000.zkey
-npx snarkjs zkey export verificationkey circuit_0000.zkey verification_key.json
-npx snarkjs groth16 prove circuit_0000.zkey witness.wtns proof.json public.json
-npx snarkjs groth16 verify verification_key.json public.json proof.json
+# 2. Compile the circuit, run a full Groth16 setup, and refresh the
+#    committed e2e-setup/ files -- the one thing the Docker e2e tests and
+#    the zk-ticket-jwt reference app actually read. Run from this
+#    directory, and commit the result if the diff is what you expect:
+./tools/regenerate-e2e-setup.sh
 ```
 
-Compiled artifacts (`build/`, `*.wtns`, `*.ptau`, `*.zkey`) are not committed
-— they're regenerated from the circom source above. The `fixtures/` files
-*are* committed as a small worked example (see below).
+This is the default path for any circuit change — see the `e2e-setup/`
+section below for exactly what the script does and checks before
+overwriting anything committed. See `fixtures/`'s own section instead for
+compiling and running a setup fully by hand, e.g. to build a new worked
+example with your own chosen `(k, scope, grantHash)`.
 
 ## `fixtures/`
 
@@ -150,16 +139,79 @@ powers-of-tau and circuit-specific setup that produced
 anyone who reused this exact setup for anything real could forge proofs
 against it.
 
+### Building a new worked example by hand
+
+This is how the files above were made, and the way to build a *new* one
+with your own chosen `(k, scope, grantHash)` — for just refreshing
+`e2e-setup/` after a circuit change, use `tools/regenerate-e2e-setup.sh`
+instead (see above).
+
+```sh
+# 1. Compile the circuit (requires circom >= 2.2.3). Run from this
+#    directory -- grant_binding.circom lives here, not under tools/.
+#    circom's -o flag requires the output directory to already exist:
+mkdir -p build
+circom grant_binding.circom --r1cs --wasm --prime bls12381 -o build
+
+# 2. Generate a witness for a chosen (k, scope, grantHash) -- commitment
+#    and authTag must be precomputed to match; see
+#    fixtures/example_input.json for a worked example, or expose
+#    h1.out/h2.out as circuit outputs temporarily to compute them for new
+#    inputs.
+node build/grant_binding_js/generate_witness.js build/grant_binding_js/grant_binding.wasm \
+    fixtures/example_input.json witness.wtns
+
+# 3. Groth16 setup + prove (snarkjs; needs a bls12381 powers-of-tau --
+#    this circuit has ~1,064 non-linear constraints, so 2^15 is enough).
+#    `groth16 setup`'s own initial zkey has delta=1 (vk_gamma_2==vk_delta_2),
+#    so a phase-2 `zkey contribute` is required before snarkjs will even
+#    export a verification key from it -- it refuses otherwise ("SOUNDNESS
+#    ERROR: ... Proofs can be forged"), even for a single-party setup:
+npx snarkjs powersoftau new bls12381 15 pot_0000.ptau -v
+npx snarkjs powersoftau contribute pot_0000.ptau pot_0001.ptau --name="local" -v
+npx snarkjs powersoftau prepare phase2 pot_0001.ptau pot_final.ptau -v
+npx snarkjs groth16 setup build/grant_binding.r1cs pot_final.ptau circuit_0000.zkey
+npx snarkjs zkey contribute circuit_0000.zkey circuit_final.zkey --name="local"
+npx snarkjs zkey export verificationkey circuit_final.zkey verification_key.json
+npx snarkjs groth16 prove circuit_final.zkey witness.wtns proof.json public.json
+npx snarkjs groth16 verify verification_key.json public.json proof.json
+```
+
+Compiled artifacts (`build/`, `*.wtns`, `*.ptau`, `*.zkey`) are not
+committed — they're regenerated from the circom source above. Only the
+`fixtures/` files listed above are committed, as a small worked example.
+
 ## `e2e-setup/`
 
-A second, separate circuit-specific setup (own powers-of-tau, own zkey, own
-verifying key — not the same ceremony as `fixtures/`'s), built the same
-throwaway, single-party way and committed for the same reason: generating
-it needs the real `circom`/`snarkjs` toolchain, which a test shouldn't have
-to redo on every run. Used by
-`bin/orbis-node/src/tests/e2e/zk_ticket_sign_scenario.rs` (and, once built,
-its PRE counterpart) to generate a *fresh* witness/proof at test time,
-bound to whatever `network_id`/`ring_id` that specific test run's
+**If you change `grant_binding.circom`, `poseidon_bls12381.circom`, or
+`bls12381_poseidon_constants.circom`, run `tools/regenerate-e2e-setup.sh`
+and commit the result**, or the change you just made is never actually
+exercised. The Docker e2e tests below, and the `zk-ticket-jwt` reference
+app's default setup, don't compile or re-derive anything — they just read
+whatever bytes are already sitting in this directory. An edited circuit
+with a stale `e2e-setup/` keeps testing the *old* circuit indefinitely,
+silently.
+
+`tools/regenerate-e2e-setup.sh` compiles the circuit as it stands, runs a
+fresh throwaway single-party Groth16 setup, and — only if a proof against
+that new setup actually verifies (it proves+verifies against the existing
+`fixtures/example_input.json` worked example as its own sanity check
+before touching anything committed) — overwrites `grant_binding.{r1cs,wasm}`,
+`generate_witness.js`, `witness_calculator.js`, `circuit_final.zkey`, and
+`verification_key.json` below in place. Review `git diff --stat
+e2e-setup/` afterward and commit if that's what you expect (the zkey and
+verification key always change, even with no circuit edit at all, since
+every run's trusted-setup randomness is fresh and throwaway by design; the
+r1cs/wasm/witness-calculator files only change if the circuit itself did).
+
+This is a second, separate circuit-specific setup from `fixtures/`'s (own
+powers-of-tau, own zkey, own verifying key — not the same ceremony),
+built the same throwaway, single-party way and committed for the same
+reason: generating it needs the real `circom`/`snarkjs` toolchain, which a
+test shouldn't have to redo on every run. Used by
+`bin/orbis-node/src/tests/e2e/zk_ticket_sign_scenario.rs` and
+`zk_ticket_pre_scenario.rs` to generate a *fresh* witness/proof at test
+time, bound to whatever `network_id`/`ring_id` that specific test run's
 provisioned environment actually gets — unlike `fixtures/`'s proofs, which
 are for a fixed, hand-chosen statement, this setup's proving/verifying
 keys are reused across runs but every proof itself is generated live.

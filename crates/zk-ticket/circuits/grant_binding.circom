@@ -2,8 +2,8 @@ pragma circom 2.1.0;
 
 include "./poseidon_bls12381.circom";
 
-// Strawman grant-binding relation for zk-ticket-authorization.
-// NOT reviewed -- proves the toolchain round-trip, not the final
+// Grant-binding relation for zk-ticket-authorization.
+// Proves the toolchain round-trip, not the final
 // cryptographic design. Real domain separator / exact public-input layout
 // still need review.
 //
