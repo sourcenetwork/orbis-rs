@@ -194,9 +194,13 @@ async function refreshDocuments() {
 // what that default setup's own build recipe did by hand
 // (crates/zk-ticket/circuits/README.md's "Regenerating / rebuilding"
 // section: powersoftau new -> contribute -> prepare phase2 -> groth16
-// setup -> export verificationkey), just run live via snarkjs's JS API
-// instead of its CLI, with a smaller power since this only needs to be
-// fast for a demo, not carry production-ceremony margin.
+// setup -> zkey contribute -> export verificationkey), just run live via
+// snarkjs's JS API instead of its CLI, with a smaller power since this
+// only needs to be fast for a demo, not carry production-ceremony margin.
+// The circuit-specific `zKey.contribute` step below is not optional: the
+// zkey `zKey.newZKey` produces has delta=1 (gamma_g2==delta_g2), exactly
+// the "never phase-2 contributed" shape `orbis-zk-groth16::checked_verifying_key`
+// rejects on registration -- see that crate's own comment on this check.
 //
 // Every *new* file below (every ptau/zkey this function writes) has to
 // be a plain `{ type: "mem" }` object, not a string -- confirmed by
@@ -215,6 +219,7 @@ async function runOwnTrustedSetup(derivationId, onStatus) {
   const pot0 = { type: "mem" };
   const pot1 = { type: "mem" };
   const potFinal = { type: "mem" };
+  const zkeyInitial = { type: "mem" };
   const zkey = { type: "mem" };
 
   onStatus("Generating your own powers of tau (in your browser)…");
@@ -230,7 +235,11 @@ async function runOwnTrustedSetup(derivationId, onStatus) {
     throw new Error(`fetching grant_binding.r1cs failed with ${r1csResponse.status}`);
   }
   const r1cs = new Uint8Array(await r1csResponse.arrayBuffer());
-  await snarkjs.zKey.newZKey(r1cs, potFinal, zkey);
+  await snarkjs.zKey.newZKey(r1cs, potFinal, zkeyInitial);
+
+  onStatus("Contributing your own randomness to the circuit-specific setup (in your browser)…");
+  const zkeyEntropy = toHex(crypto.getRandomValues(new Uint8Array(32)));
+  await snarkjs.zKey.contribute(zkeyInitial, zkey, "alice", zkeyEntropy);
 
   onStatus("Exporting your verifying key…");
   const verifyingKey = await snarkjs.zKey.exportVerificationKey(zkey);

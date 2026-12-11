@@ -44,14 +44,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
-use crypto::r#trait::ThresholdSigner;
+use crypto::r#trait::{EncryptionProof, ThresholdSigner};
 use crypto::{CryptoDeserialize, CryptoSerialize, GroupAffine, SignImpl};
 use orbis_dev_cluster::native_admin;
-use orbis_sdk::{InMemoryEd25519Signer, OrbisClient, SdkError};
+use orbis_sdk::{OrbisClient, SdkError};
 use orbis_zk_ticket_core::{PreTicketRestrictions, SignTicketRestrictions, ZkTicket};
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 use tower_http::services::ServeDir;
+use vera_client::threshold_objects::EncryptedDocument;
 use vera_client::VeraClient;
 
 use defra::DefraClient;
@@ -142,14 +143,6 @@ struct AppState {
     /// "Store a secret" step (`create_document`), same "nothing pre-seeded"
     /// convention 1.4 settled on for derivations.
     documents: Mutex<HashMap<String, DocumentInfo>>,
-    /// Fixed, in-process JWT identity this app uses to authenticate every
-    /// `StoreSecret` call it makes. StoreSecret's own authentication is
-    /// JWT-only and doesn't gate *writing* at all (only reading does, via
-    /// ACP's `reader` relation — see `orbis-dev-cluster`'s own
-    /// `store_sample_document` doc comment for the identical point) — so
-    /// this never needs to be a persistent, recognized identity; it only
-    /// has to be *some* valid signer.
-    document_owner_signer: InMemoryEd25519Signer,
     /// Hex-encoded raw bytes of `crates/zk-ticket/circuits/e2e-setup/
     /// verification_key.json`, embedded at compile time — every
     /// `ZkTicketAuth` this app registers declares this same verifying key,
@@ -253,9 +246,6 @@ async fn main() {
         audience: args.audience,
         derivations: Mutex::new(HashMap::new()),
         documents: Mutex::new(HashMap::new()),
-        document_owner_signer: InMemoryEd25519Signer::from_seed_str(
-            "zk-ticket-jwt-demo-document-owner",
-        ),
         verifying_key_hex,
         defra,
         defra_owner_identity: owner_identity,
@@ -529,8 +519,9 @@ async fn register_ticket_auth(
     }))
 }
 
-/// A document this app has stored via the real production `StoreSecret`
-/// flow — PRE's own counterpart to [`DerivationInfo`].
+/// A document this app has stored via [`native_admin::register_document`]
+/// (see [`create_document`]'s own doc comment for why not the real
+/// `StoreSecret` flow) — PRE's own counterpart to [`DerivationInfo`].
 #[derive(Clone)]
 struct DocumentInfo {
     name: String,
@@ -561,16 +552,22 @@ struct CreateDocumentRequest {
     secret: String,
 }
 
-/// Encrypts `req.secret` for the ring and stores it via the real
-/// production `StoreSecret` gRPC flow (`OrbisClient::store_secret_with_jwt`
-/// — not `cli_tool`/`crates/test-support`'s helpers, since this app
-/// already talks to `orbis_sdk` directly elsewhere), then registers the
-/// resulting object id under ACP's `document` resource with the master
-/// key — same two-step shape `orbis-dev-cluster`'s own
-/// `store_sample_document`+`register_object` already establishes.
-/// PRE's ticket path never uses ACP at all (Finding 6), but keeping this
-/// step mirrors the already-verified Sign-side `create_derivation`
-/// pattern exactly rather than guessing it's safe to drop.
+/// Encrypts `req.secret` for the ring locally (the same client-side
+/// crypto the real production `StoreSecret` flow uses —
+/// `orbis_sdk::crypto::prepare_secret`), then stores the result directly
+/// via `native_admin::register_document` rather than
+/// `OrbisClient::store_secret_with_jwt`'s gRPC call. Deliberate, not a
+/// shortcut: the real `StoreSecret` flow always records the *serving
+/// node's own* chain identity as the document's `creator` (see
+/// `native_admin::register_document`'s own doc comment), which step 9's
+/// `set_zk_ticket_auth` — signed by this app's own admin key — could then
+/// never satisfy. Finally registers the resulting object id under ACP's
+/// `document` resource with the master key — same two-step shape
+/// `orbis-dev-cluster`'s own `store_sample_document`+`register_object`
+/// already establishes. PRE's ticket path never uses ACP at all
+/// (Finding 6), but keeping this step mirrors the already-verified
+/// Sign-side `create_derivation` pattern exactly rather than guessing
+/// it's safe to drop.
 async fn create_document(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateDocumentRequest>,
@@ -579,30 +576,47 @@ async fn create_document(
         .name
         .unwrap_or_else(|| format!("alice-secret-{}", unix_now()));
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
-        .await
-        .map_err(ApiError::from_sdk_error)?;
-    let result = client
-        .store_secret_with_jwt(
-            req.secret.as_bytes(),
-            &state.ring_pk_hex,
-            state.ring_id.clone(),
-            state.policy_id.clone(),
-            "document".to_string(),
-            "read".to_string(),
-            None,
-            None,
-            None,
-            &state.document_owner_signer,
-            None,
-            false,
-        )
-        .await
-        .map_err(ApiError::from_sdk_error)?;
-    let object_id = result.object_id;
+    let prepared = orbis_sdk::prepare_secret(
+        req.secret.as_bytes(),
+        &state.ring_pk_hex,
+        None,
+        state.policy_id.clone(),
+        "document".to_string(),
+        "read".to_string(),
+        None,
+        None,
+        None,
+        None,
+    )
+    .map_err(ApiError::from_sdk_error)?;
+    let encrypted_document_str = String::from_utf8(prepared.encrypted_document.clone())
+        .map_err(|e| ApiError::bad_request(format!("encrypted document is not UTF-8: {e}")))?;
+    let proof: String = EncryptionProof {
+        challenge: prepared.challenge.clone(),
+        response: prepared.response.clone(),
+    }
+    .try_into()
+    .map_err(|e: crypto::error::CryptoError| {
+        ApiError::bad_request(format!("serialize proof: {e}"))
+    })?;
+    let document = EncryptedDocument {
+        ring_id: state.ring_id.clone(),
+        document: encrypted_document_str,
+        proof,
+        policy_id: prepared.context.policy_id.clone(),
+        resource: prepared.context.resource.clone(),
+        permission: prepared.context.permission.clone(),
+        tier: prepared.context.tier.clone(),
+        timestamp: prepared.context.timestamp,
+        pet_tag: None,
+        pet_tag_proof: None,
+    };
 
     let client = VeraClient::new(state.rpc_url.clone());
     let keys = native_admin::derive_admin_keys(&client)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    let object_id = native_admin::register_document(&client, &keys, document)
         .await
         .map_err(ApiError::from_anyhow)?;
     native_admin::register_object(&client, &keys, &state.policy_id, "document", &object_id)

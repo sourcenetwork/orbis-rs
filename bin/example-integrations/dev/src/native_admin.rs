@@ -25,7 +25,9 @@ use vera_client::{
         encode_ring_command, ring_deployment_label, ReportingConfig, RingCommand, RingConfig,
         RingState,
     },
-    threshold_objects::{encode_threshold_object, KeyDerivation, ThresholdObject},
+    threshold_objects::{
+        encode_threshold_object, EncryptedDocument, KeyDerivation, ThresholdObject,
+    },
     BlsSigner, DelegationScope, VeraClient,
 };
 use vera_domain::ConsensusPublicKey;
@@ -395,6 +397,46 @@ pub async fn register_key_derivation(
     )
     .await?;
     Ok(derivation_id)
+}
+
+/// Stores an already-encrypted document directly on the native chain,
+/// submitted (and so recorded as the object's `creator`) by `keys.worker` —
+/// the same admin identity [`set_zk_ticket_auth`] below later signs with,
+/// unlike the real production `StoreSecret` gRPC flow, which always
+/// records the *serving node's own* chain identity as creator regardless
+/// of which caller's JWT authenticated the request. A caller that wants a
+/// document whose ticket-auth it can self-register must create it this
+/// way, not via `StoreSecret` — see `set_zk_ticket_auth`'s own doc comment.
+/// Mirrors [`register_key_derivation`] exactly; only the object kind
+/// differs.
+pub async fn register_document(
+    client: &VeraClient,
+    keys: &AdminKeys,
+    document: EncryptedDocument,
+) -> Result<String> {
+    let object = ThresholdObject::Document(document);
+    let object_id = object
+        .id()
+        .map_err(|e| anyhow!("derive document id: {e}"))?;
+    let now = unix_now();
+    let token = create_scoped_bearer_token(
+        &keys.controller,
+        keys.worker.did(),
+        DEPLOYMENT,
+        now,
+        now + 300,
+        DelegationScope::StoreThresholdObject,
+    )
+    .map_err(|e| anyhow!("create document delegation token: {e}"))?;
+    submit(
+        client,
+        &keys.worker,
+        &keys.trusted,
+        encode_threshold_object(&object, &token).map_err(|e| anyhow!("encode document: {e}"))?,
+        "store document",
+    )
+    .await?;
+    Ok(object_id)
 }
 
 /// Registers (or rotates) ticket-based authorization for `object_id` — a
