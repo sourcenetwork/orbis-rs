@@ -99,10 +99,10 @@ proving takes a few seconds), redeem it as Bob (runs in your browser — a
 real JWT comes back, already verified in-process against defradb.rs's own
 code), grant defra-side `reader` access, read the `Note` (success, no
 Orbis round trip), then revoke and read again — denied immediately. Try
-pinning the ticket's `aud` restriction (a dropdown offers a couple of
-examples, including this cluster's real one, but it's a free-text field —
-leave it blank for no restriction) and redeeming with a different `aud`
-to see it rejected.
+pinning the ticket's maximum JWT lifetime restriction (a dropdown offers
+a couple of examples, but it's a free-text field — leave it blank for no
+restriction) to something shorter than the lifetime Bob asks for when
+redeeming, to see it rejected.
 
 Optionally, before issuing: step 2b lets Alice run her *own* from-scratch
 Groth16 trusted setup, entirely in her browser, instead of reusing this

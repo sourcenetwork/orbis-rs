@@ -96,12 +96,14 @@
     result — <strong>hand this to Bob out of band</strong> — needs no further trust in this app's
     backend at all.
   </p>
-  <label>Restrict the JWT this ticket may produce to this <code>aud</code> (optional)
-    <input id="ticket-aud" list="ticket-aud-examples" placeholder="leave blank for no restriction">
-    <datalist id="ticket-aud-examples">
+  <label>Restrict the JWT this ticket may produce to at most this lifetime, in seconds
+    (<code>exp - iat</code>, optional)
+    <input id="ticket-max-lifetime" list="ticket-max-lifetime-examples" placeholder="leave blank for no restriction">
+    <datalist id="ticket-max-lifetime-examples">
       <option value="">no restriction</option>
-      <option value="127.0.0.1:9182">this cluster's defradb (grant access)</option>
-      <option value="some-other-audience">a non-matching audience (see the restriction reject it)</option>
+      <option value="60">1 minute</option>
+      <option value="300">5 minutes</option>
+      <option value="3600">1 hour (matches what Bob asks for below by default)</option>
     </datalist>
   </label>
   <button id="issue-ticket">Issue ticket</button>
@@ -122,8 +124,12 @@
   <label>Derivation (must match the ticket)
     <select id="redeem-derivation"></select>
   </label>
-  <label><code>aud</code> for the JWT Bob wants (must satisfy the ticket's restriction, if any)
+  <label><code>aud</code> for the JWT Bob wants (unrelated to the ticket's own restriction — this
+    is what defradb itself checks in steps 6/7 below)
     <input id="redeem-aud" value="127.0.0.1:9182">
+  </label>
+  <label>JWT lifetime Bob wants, in seconds (must satisfy the ticket's restriction above, if any)
+    <input id="redeem-lifetime" type="number" min="1" value="3600">
   </label>
   <button id="redeem-ticket">Redeem (in-browser) and sign</button>
   <pre id="redeem-ticket-result">—</pre>

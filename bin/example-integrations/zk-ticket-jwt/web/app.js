@@ -36,13 +36,13 @@ const registerTicketButton = document.getElementById("register-ticket");
 const configureTicketResult = document.getElementById("configure-ticket-result");
 const runOwnSetupButton = document.getElementById("run-own-setup");
 const ownSetupResult = document.getElementById("own-setup-result");
-const ticketAudInput = document.getElementById("ticket-aud");
-const ticketAudExamples = document.getElementById("ticket-aud-examples");
+const ticketMaxLifetimeInput = document.getElementById("ticket-max-lifetime");
 const issueTicketButton = document.getElementById("issue-ticket");
 const issueTicketResult = document.getElementById("issue-ticket-result");
 const redeemTicketJsonInput = document.getElementById("redeem-ticket-json");
 const redeemDerivationSelect = document.getElementById("redeem-derivation");
 const redeemAudInput = document.getElementById("redeem-aud");
+const redeemLifetimeInput = document.getElementById("redeem-lifetime");
 const redeemTicketButton = document.getElementById("redeem-ticket");
 const redeemTicketResult = document.getElementById("redeem-ticket-result");
 const verifyJwtInput = document.getElementById("verify-jwt");
@@ -141,10 +141,6 @@ async function refreshDerivations() {
     cachedConfig = await response.json();
     configResult.textContent = JSON.stringify(cachedConfig, null, 2);
     redeemAudInput.value = cachedConfig.audience;
-    const realAudienceOption = document.createElement("option");
-    realAudienceOption.value = cachedConfig.audience;
-    realAudienceOption.textContent = "this cluster's real audience";
-    ticketAudExamples.prepend(realAudienceOption);
   } catch (error) {
     showResult(configResult, String(error), true);
   }
@@ -284,10 +280,11 @@ issueTicketButton.addEventListener("click", async () => {
     if (!cachedConfig) throw new Error("cluster config not loaded yet");
 
     const now = Math.floor(Date.now() / 1000);
+    const maxLifetimeRaw = ticketMaxLifetimeInput.value.trim();
     const restrictions = {
-      allowed_audience: ticketAudInput.value.trim() || null,
+      allowed_audience: null,
       allowed_claims: [],
-      max_jwt_lifetime_secs: null,
+      max_jwt_lifetime_secs: maxLifetimeRaw ? Number(maxLifetimeRaw) : null,
       absolute_jwt_deadline: null,
     };
     const params = {
@@ -334,10 +331,11 @@ redeemTicketButton.addEventListener("click", async () => {
     if (!derivation) throw new Error("unknown derivation — refresh and try again");
 
     const now = Math.floor(Date.now() / 1000);
+    const lifetimeSecs = Number(redeemLifetimeInput.value) || 3600;
     const claims = {
       sub: derivation.derived_pk_hex,
       iss: derivation.did,
-      exp: now + 3600,
+      exp: now + lifetimeSecs,
       nbf: now,
       iat: now,
       aud: [redeemAudInput.value.trim()],
