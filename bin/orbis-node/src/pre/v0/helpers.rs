@@ -142,6 +142,35 @@ pub async fn check_policy_access(
     Ok(())
 }
 
+/// PRE's counterpart to `sign::v0::helpers::resolve_sign_zk_ticket` — no
+/// restriction-subject toggle needed, since `rdr_pk` is always available
+/// at both of PRE's Shape-A call sites (`authenticate_pre_request`,
+/// `handle_reencrypt_request`), unlike Sign's FROST Round 1. Feeds
+/// straight into `crate::helpers::auth::resolve_request_auth`'s
+/// `zk_ticket` parameter, unchanged.
+pub async fn resolve_pre_zk_ticket(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
+    object_id: &str,
+    ring_id: &str,
+    fields: &authn::endpoints::pre::PreFields,
+    assertion: &orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence,
+    current_time: u64,
+) -> std::result::Result<BearerToken<PreClaims>, String> {
+    orbis_zk_ticket_core::check_reader_pubkey_restriction(&assertion.restrictions, &fields.rdr_pk)?;
+    orbis_zk_ticket_core::verify_ticket_evidence::<authn::endpoints::pre::PreEndpoint>(
+        bulletin,
+        verifier,
+        object_id,
+        ring_id,
+        fields,
+        &assertion.evidence,
+        assertion.restrictions.clone(),
+        current_time,
+    )
+    .await
+}
+
 /// Hex-decodes and deserializes the ring public key.
 ///
 /// Returns both the raw bytes (for forwarding to peers) and the deserialized key.
@@ -436,39 +465,42 @@ pub(super) async fn check_share_access(
             ));
         }
     }
-    if ctx.zk_ticket_assertion.is_none() {
-        check_policy_access(
-            authz,
-            document,
-            &ctx.object_id,
-            actor,
-            ctx.valid_window.clone(),
-        )
-        .await?;
-    } else if let Some(ticket) = &ctx.zk_ticket_assertion {
-        // the digest is the live `rdr_pk`'s own hash, not `object_id`
-        // (already proof-bound, can't legitimately vary) and not a pinned
-        // `allowed_reader_pubkey` (`check_reader_pubkey_restriction`
-        // already enforces, earlier in the request's lifecycle, that one
-        // matches `rdr_pk` whenever it's set, so hashing `rdr_pk` covers
-        // both the pinned and unconstrained cases identically): unlike Sign's
-        // `message`, PRE's `rdr_pk` is never bound into the proof at all
-        // (`PreEndpoint::request_binding` returns empty --
-        // `ReaderAuthorizationSignature` already covers `object_id`, see
-        // that trait impl's own doc comment), so without this, the same
-        // ticket could be freely redeemed toward any number of different
-        // reader keys. A retry that happens to reuse the identical
-        // `rdr_pk` resumes idempotently; any other `rdr_pk` is a competing
-        // redemption and is rejected here, before this node computes
-        // anything.
-        ticket_spend_cache
-            .reserve(
-                &hex::encode(&ticket.evidence.ticket_id),
-                &hex::encode(Sha256::digest(&ctx.rdr_pk_bytes)),
-                ticket.evidence.redemption_deadline,
+    match &ctx.zk_ticket_assertion {
+        None => {
+            check_policy_access(
+                authz,
+                document,
+                &ctx.object_id,
+                actor,
+                ctx.valid_window.clone(),
             )
-            .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+            .await?;
+        }
+        Some(ticket) => {
+            // the digest is the live `rdr_pk`'s own hash, not `object_id`
+            // (already proof-bound, can't legitimately vary) and not a pinned
+            // `allowed_reader_pubkey` (`check_reader_pubkey_restriction`
+            // already enforces, earlier in the request's lifecycle, that one
+            // matches `rdr_pk` whenever it's set, so hashing `rdr_pk` covers
+            // both the pinned and unconstrained cases identically): unlike Sign's
+            // `message`, PRE's `rdr_pk` is never bound into the proof at all
+            // (`PreEndpoint::request_binding` returns empty --
+            // `ReaderAuthorizationSignature` already covers `object_id`, see
+            // that trait impl's own doc comment), so without this, the same
+            // ticket could be freely redeemed toward any number of different
+            // reader keys. A retry that happens to reuse the identical
+            // `rdr_pk` resumes idempotently; any other `rdr_pk` is a competing
+            // redemption and is rejected here, before this node computes
+            // anything.
+            ticket_spend_cache
+                .reserve(
+                    &hex::encode(&ticket.evidence.ticket_id),
+                    &hex::encode(Sha256::digest(&ctx.rdr_pk_bytes)),
+                    ticket.evidence.redemption_deadline,
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        }
     }
     Ok(())
 }

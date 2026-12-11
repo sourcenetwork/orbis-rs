@@ -37,7 +37,7 @@ use crate::pre::v0::coordinator::{PreCoordinator, PreReportBinding};
 use crate::pre::v0::email_auth;
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads,
+    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
     verify_encryption_binding,
 };
 use crate::pre::v0::messages::PreRequestContext;
@@ -283,35 +283,25 @@ where
         // identical treatment; the minor double read is deliberately
         // accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
-            if let Err(mismatch) = orbis_zk_ticket_core::check_reader_pubkey_restriction(
-                &assertion.restrictions,
-                &fields.rdr_pk,
-            ) {
-                Some(Err(mismatch))
-            } else {
-                let (document_payload, _ring_payload) = resolve_document_and_ring_payloads(
+            let (document_payload, _ring_payload) = resolve_document_and_ring_payloads(
+                &*self.state.bulletin,
+                &req.object_id,
+                self.routes.version,
+                inline_document.clone(),
+            )
+            .await?;
+            Some(
+                resolve_pre_zk_ticket(
                     &*self.state.bulletin,
+                    &*self.state.zk_ticket_verifier,
                     &req.object_id,
-                    self.routes.version,
-                    inline_document.clone(),
+                    &document_payload.ring_id,
+                    &fields,
+                    assertion,
+                    current_time,
                 )
-                .await?;
-                Some(
-                    orbis_zk_ticket_core::verify_ticket_evidence::<
-                        authn::endpoints::pre::PreEndpoint,
-                    >(
-                        &*self.state.bulletin,
-                        &*self.state.zk_ticket_verifier,
-                        &req.object_id,
-                        &document_payload.ring_id,
-                        &fields,
-                        &assertion.evidence,
-                        assertion.restrictions.clone(),
-                        current_time,
-                    )
-                    .await,
-                )
-            }
+                .await,
+            )
         } else {
             None
         };

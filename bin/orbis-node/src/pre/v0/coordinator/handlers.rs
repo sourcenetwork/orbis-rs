@@ -4,7 +4,7 @@ use crate::helpers::auth::request_actor;
 use crate::pre::v0::error::{PreError, Result};
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads,
+    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
     verify_encryption_binding,
 };
 use crate::pre::v0::messages::{PreMessage, PreRequestContext, ReencryptRequest};
@@ -187,28 +187,18 @@ where
         .await?;
 
         let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
-            if let Err(mismatch) = orbis_zk_ticket_core::check_reader_pubkey_restriction(
-                &ticket.restrictions,
-                &fields.rdr_pk,
-            ) {
-                Some(Err(mismatch))
-            } else {
-                Some(
-                    orbis_zk_ticket_core::verify_ticket_evidence::<
-                        authn::endpoints::pre::PreEndpoint,
-                    >(
-                        &*self.app_state.bulletin,
-                        &*self.app_state.zk_ticket_verifier,
-                        &ctx.object_id,
-                        &document_payload.ring_id,
-                        &fields,
-                        &ticket.evidence,
-                        ticket.restrictions.clone(),
-                        current_time,
-                    )
-                    .await,
+            Some(
+                resolve_pre_zk_ticket(
+                    &*self.app_state.bulletin,
+                    &*self.app_state.zk_ticket_verifier,
+                    &ctx.object_id,
+                    &document_payload.ring_id,
+                    &fields,
+                    ticket,
+                    current_time,
                 )
-            }
+                .await,
+            )
         } else {
             None
         };

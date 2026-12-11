@@ -42,7 +42,7 @@ pub struct PolicyContext {
     /// same mutual-exclusivity and re-verification notes as
     /// `webauthn_assertion` apply. Unlike that field, its presence also
     /// means ACP was never run for this request at all (see
-    /// `crate::helpers::auth::resolve_request_auth_with_ticket`'s own doc
+    /// `crate::helpers::auth::resolve_request_auth`'s own doc
     /// comment) — every peer re-verifies the proof itself, not a trust
     /// claim that ACP already passed. See
     /// `orbis_zk_ticket_core::sign_wire`.

@@ -53,7 +53,7 @@ pub struct PreRequestContext {
     /// — same mutual-exclusivity and re-verification notes as
     /// `webauthn_assertion` apply. Unlike that field, its presence also
     /// means ACP was never run for this request at all (see
-    /// `crate::helpers::auth::resolve_request_auth_with_ticket`'s own doc
+    /// `crate::helpers::auth::resolve_request_auth`'s own doc
     /// comment); `rdr_pk_signature`'s own independent check is unaffected
     /// — a ticket proves ticket possession, not reader-key possession. See
     /// `orbis_zk_ticket_core::pre_wire`.

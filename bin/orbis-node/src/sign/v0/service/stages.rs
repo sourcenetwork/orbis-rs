@@ -33,6 +33,7 @@ use crate::sign::v0::coordinator::{SignCoordinator, SigningOptions};
 use crate::sign::v0::email_auth;
 use crate::sign::v0::helpers::{
     check_policy_access_at, fetch_bulletin_payloads_for_version, policy_access_timestamp,
+    reserve_sign_ticket_spend, resolve_sign_zk_ticket,
 };
 use crate::sign::v0::messages::{PolicyContext, SignContext};
 use crate::sign::v0::webauthn_auth;
@@ -199,35 +200,26 @@ where
         // runs its own, separate read afterwards — the minor double read is
         // deliberately accepted, not engineered around).
         let zk_ticket_result = if let Some(assertion) = &zk_ticket_assertion {
-            if let Err(violation) = orbis_zk_ticket_core::enforce_sign_ticket_restrictions(
-                &assertion.restrictions,
-                &req.message,
-            ) {
-                Some(Err(violation))
-            } else {
-                let (key_derivation, _ring_payload) = fetch_bulletin_payloads_for_version(
+            let (key_derivation, _ring_payload) = fetch_bulletin_payloads_for_version(
+                &*self.state.bulletin,
+                &req.derivation_id,
+                false,
+                self.routes.version,
+            )
+            .await?;
+            Some(
+                resolve_sign_zk_ticket(
                     &*self.state.bulletin,
+                    &*self.state.zk_ticket_verifier,
                     &req.derivation_id,
-                    false,
-                    self.routes.version,
+                    &key_derivation.ring_id,
+                    &fields,
+                    assertion,
+                    Some(&req.message),
+                    current_time,
                 )
-                .await?;
-                Some(
-                    orbis_zk_ticket_core::verify_ticket_evidence::<
-                        authn::endpoints::sign::SignEndpoint,
-                    >(
-                        &*self.state.bulletin,
-                        &*self.state.zk_ticket_verifier,
-                        &req.derivation_id,
-                        &key_derivation.ring_id,
-                        &fields,
-                        &assertion.evidence,
-                        assertion.restrictions.clone(),
-                        current_time,
-                    )
-                    .await,
-                )
-            }
+                .await,
+            )
         } else {
             None
         };
@@ -264,15 +256,12 @@ where
         // contributes locally, every time this node happens to be the one
         // a client's request landed on.
         if let Some(assertion) = &zk_ticket_assertion {
-            self.state
-                .ticket_spend_cache
-                .reserve(
-                    &hex::encode(&assertion.evidence.ticket_id),
-                    &hex::encode(&message_sha256),
-                    assertion.evidence.redemption_deadline,
-                )
-                .await
-                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+            reserve_sign_ticket_spend(
+                &self.state.ticket_spend_cache,
+                &assertion.evidence,
+                &message_sha256,
+            )
+            .await?;
         }
 
         let valid_window = client_valid_window(req.valid_window.map(|w| (w.start, w.end)));
