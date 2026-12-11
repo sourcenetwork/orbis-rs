@@ -57,12 +57,17 @@ wasm32-unknown-unknown` output if you'd rather not install it.)
 
 ## Layout
 
-- `src/main.rs`: the HTTP↔gRPC bridge (axum) — creating a derivation and
-  registering ticket auth are chain-admin operations (the master key,
-  reused from `orbis-dev-cluster`); redeeming a ticket is a single raw
-  `StartSign` call carrying the browser's already-finished assertion (see
-  `redeem_sign`'s own doc comment for why not
-  `orbis_sdk::submit_sign_with_ticket`).
+- `src/main.rs`: the HTTP↔gRPC bridge (axum) — creating a derivation/
+  document and registering ticket auth are chain-admin operations (the
+  master key, reused from `orbis-dev-cluster`; storing a document itself
+  goes through the real production `StoreSecret` flow instead, since
+  that's permissionless by design — see `create_document`'s own doc
+  comment); redeeming a Sign ticket is a single raw `StartSign` call
+  carrying the browser's already-finished assertion (see `redeem_sign`'s
+  own doc comment for why not `orbis_sdk::submit_sign_with_ticket`), while
+  redeeming a PRE ticket goes through `orbis_sdk::OrbisClient::
+  submit_pre_with_ticket` directly (see `redeem_pre`'s own doc comment for
+  why the two differ).
 - `src/defra.rs`/`src/provision.rs`: unchanged from `defra-orbis-jwt` —
   defra's own JWT verification doesn't care how Orbis minted the token.
 - `web/`: the browser UI, including the ticket issuance/redemption logic
@@ -104,6 +109,13 @@ a couple of examples, but it's a free-text field — leave it blank for no
 restriction) to something shorter than the lifetime Bob asks for when
 redeeming, to see it rejected.
 
+Further down the page, a second, self-contained PRE flow (no defradb
+involved): store a secret, configure and register ticket auth for the
+resulting document (same in-browser mechanism, reused unchanged), issue a
+PRE ticket, then redeem it — the backend decrypts it via
+`orbis_sdk::OrbisClient::submit_pre_with_ticket` and hands back the
+plaintext directly.
+
 Optionally, before issuing: step 2b lets Alice run her *own* from-scratch
 Groth16 trusted setup, entirely in her browser, instead of reusing this
 app's shared default one — click it, then "Register on chain" picks up
@@ -119,7 +131,7 @@ it's optional rather than the default.
   config live at its creation time) — not built yet; see the
   implementation plan's own "2.4" note for exactly why it's deferred and
   what's still undecided about it.
-- **PRE** — this app is Sign-only; a PRE flow (encrypt a secret, issue a
-  ticket against it, redeem for the decrypted plaintext — no defradb
-  involved at all) is planned as a second pass reusing this app's
-  browser/WASM infrastructure unchanged.
+- **Pinning a PRE ticket's `allowed_reader_pubkey`** — redemption is
+  backend-mediated (`submit_pre_with_ticket` generates Bob's ephemeral
+  reader keypair itself), so there's no reader public key for Alice to
+  pin against in this demo.

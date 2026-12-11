@@ -22,6 +22,8 @@ import init, {
   issue_sign_ticket_request,
   finish_sign_ticket,
   build_redemption,
+  issue_pre_ticket_request,
+  finish_pre_ticket,
 } from "/pkg/orbis_zk_ticket_wasm.js";
 
 await init();
@@ -55,14 +57,32 @@ const defraRelationshipResult = document.getElementById("defra-relationship-resu
 const defraReadJwtInput = document.getElementById("defra-read-jwt");
 const defraReadButton = document.getElementById("defra-read");
 const defraReadResult = document.getElementById("defra-read-result");
+const documentNameInput = document.getElementById("document-name");
+const documentSecretInput = document.getElementById("document-secret");
+const createDocumentButton = document.getElementById("create-document");
+const createDocumentResult = document.getElementById("create-document-result");
+const ticketDocumentSelect = document.getElementById("ticket-document");
+const configureDocumentTicketButton = document.getElementById("configure-document-ticket");
+const registerDocumentTicketButton = document.getElementById("register-document-ticket");
+const configureDocumentTicketResult = document.getElementById("configure-document-ticket-result");
+const issuePreTicketButton = document.getElementById("issue-pre-ticket");
+const issuePreTicketResult = document.getElementById("issue-pre-ticket-result");
+const redeemPreTicketJsonInput = document.getElementById("redeem-pre-ticket-json");
+const redeemPreObjectSelect = document.getElementById("redeem-pre-object");
+const redeemPreButton = document.getElementById("redeem-pre");
+const redeemPreResult = document.getElementById("redeem-pre-result");
 
 // Alice's owner secrets, held only in this page's memory, keyed by
 // derivation_id -- never sent anywhere. Lost on reload, same as any real
 // owner would need to back `k` up themselves rather than rely on this
 // demo page to remember it.
 const ownerSecrets = new Map();
+// PRE's own counterpart, keyed by object_id instead of derivation_id --
+// same "never sent anywhere" rule.
+const documentOwnerSecrets = new Map();
 let cachedConfig = null;
 let cachedDerivations = [];
+let cachedDocuments = [];
 
 // Alice's own from-scratch trusted setups (step 2b), keyed by
 // derivation_id -- an alternative to issuing against this app's shared
@@ -135,6 +155,26 @@ async function refreshDerivations() {
   return derivations;
 }
 
+async function refreshDocuments() {
+  const response = await fetch("/api/documents");
+  const documents = await response.json();
+  cachedDocuments = documents;
+  for (const select of [ticketDocumentSelect, redeemPreObjectSelect]) {
+    const previous = select.value;
+    select.innerHTML = "";
+    for (const doc of documents) {
+      const option = document.createElement("option");
+      option.value = doc.object_id;
+      option.textContent = `${doc.name} (${doc.object_id.slice(0, 12)}…)`;
+      select.appendChild(option);
+    }
+    if (documents.some((d) => d.object_id === previous)) {
+      select.value = previous;
+    }
+  }
+  return documents;
+}
+
 (async function loadConfig() {
   try {
     const response = await fetch("/api/config");
@@ -145,6 +185,7 @@ async function refreshDerivations() {
     showResult(configResult, String(error), true);
   }
   await refreshDerivations().catch(() => {});
+  await refreshDocuments().catch(() => {});
 })();
 
 // Alice's own, from-scratch, single-party Groth16 setup, run entirely in
@@ -410,5 +451,116 @@ defraReadButton.addEventListener("click", async () => {
     );
   } catch (error) {
     showResult(defraReadResult, String(error), true);
+  }
+});
+
+// --- PRE: a second, self-contained flow (encrypt a secret, issue a
+// ticket against it, redeem for the decrypted plaintext) -- reuses every
+// piece of the browser/WASM infrastructure above unchanged. No defradb
+// involved at all.
+
+createDocumentButton.addEventListener("click", async () => {
+  showResult(createDocumentResult, "Storing…", false);
+  try {
+    const name = documentNameInput.value.trim() || null;
+    const secret = documentSecretInput.value;
+    if (!secret) throw new Error("enter a secret to store");
+    const doc = await postJson("/api/documents", { name, secret });
+    showResult(createDocumentResult, JSON.stringify(doc, null, 2), false);
+    await refreshDocuments();
+  } catch (error) {
+    showResult(createDocumentResult, String(error), true);
+  }
+});
+
+configureDocumentTicketButton.addEventListener("click", () => {
+  showResult(configureDocumentTicketResult, "Configuring (in your browser)…", false);
+  try {
+    const objectId = ticketDocumentSelect.value;
+    if (!objectId) throw new Error("store a secret first");
+    const configured = JSON.parse(configure(objectId));
+    documentOwnerSecrets.set(objectId, configured);
+    showResult(
+      configureDocumentTicketResult,
+      `owner_secret_commitment_hex = ${configured.owner_secret_commitment_hex}\n\n` +
+        `(owner_secret_hex is held only in this page's memory -- never shown or sent anywhere)`,
+      false,
+    );
+  } catch (error) {
+    showResult(configureDocumentTicketResult, String(error), true);
+  }
+});
+
+registerDocumentTicketButton.addEventListener("click", async () => {
+  showResult(configureDocumentTicketResult, "Registering on chain…", false);
+  try {
+    const objectId = ticketDocumentSelect.value;
+    const configured = documentOwnerSecrets.get(objectId);
+    if (!configured) throw new Error("click \"Configure (in-browser)\" first");
+    const result = await postJson("/api/zk-ticket/register-commitment-pre", {
+      object_id: objectId,
+      owner_secret_commitment_hex: configured.owner_secret_commitment_hex,
+    });
+    showResult(configureDocumentTicketResult, `registered: ${JSON.stringify(result, null, 2)}`, false);
+  } catch (error) {
+    showResult(configureDocumentTicketResult, String(error), true);
+  }
+});
+
+issuePreTicketButton.addEventListener("click", async () => {
+  showResult(issuePreTicketResult, "Issuing (proving in your browser — this can take a few seconds)…", false);
+  try {
+    const objectId = ticketDocumentSelect.value;
+    const configured = documentOwnerSecrets.get(objectId);
+    if (!configured) throw new Error("click \"Configure (in-browser)\" and register it first");
+    if (!cachedConfig) throw new Error("cluster config not loaded yet");
+
+    const now = Math.floor(Date.now() / 1000);
+    // No way to pin `allowed_reader_pubkey` in this demo -- Bob's reader
+    // key is generated fresh, server-side, by submit_pre_with_ticket
+    // itself, never chosen by the caller issuing the ticket.
+    const restrictions = { allowed_reader_pubkey: null };
+    const params = {
+      owner_secret_hex: configured.owner_secret_hex,
+      network_id: cachedConfig.network_id,
+      ring_id: cachedConfig.ring_id,
+      object_id: objectId,
+      config_revision: 1,
+      redemption_deadline: now + 600,
+      restrictions,
+    };
+    const issued = JSON.parse(issue_pre_ticket_request(JSON.stringify(params)));
+    const { proof } = await snarkjs.groth16.fullProve(
+      issued.witness_input,
+      "/circuit/grant_binding.wasm",
+      "/circuit/circuit_final.zkey",
+    );
+
+    const ticketJson = finish_pre_ticket(JSON.stringify(issued.pending_ticket), JSON.stringify(proof));
+    showResult(
+      issuePreTicketResult,
+      `Ticket issued -- hand this to Bob out of band:\n\n${ticketJson}`,
+      false,
+    );
+    redeemPreTicketJsonInput.value = ticketJson;
+    redeemPreObjectSelect.value = objectId;
+  } catch (error) {
+    showResult(issuePreTicketResult, String(error), true);
+  }
+});
+
+redeemPreButton.addEventListener("click", async () => {
+  showResult(redeemPreResult, "Redeeming and decrypting…", false);
+  try {
+    const ticketJson = redeemPreTicketJsonInput.value.trim();
+    if (!ticketJson) throw new Error("paste a ticket first");
+    const objectId = redeemPreObjectSelect.value;
+    if (!objectId) throw new Error("select the document this ticket targets");
+    const ticket = JSON.parse(ticketJson);
+
+    const result = await postJson("/api/zk-ticket/redeem-pre", { object_id: objectId, ticket });
+    showResult(redeemPreResult, `decrypted secret:\n\n${result.secret}`, false);
+  } catch (error) {
+    showResult(redeemPreResult, String(error), true);
   }
 });

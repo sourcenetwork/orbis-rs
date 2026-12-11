@@ -168,6 +168,72 @@
   <pre id="defra-read-result">—</pre>
 </section>
 
+<section class="master">
+  <h2>PRE: encrypt-and-decrypt-by-ticket</h2>
+  <p class="hint">
+    A second, self-contained flow, reusing every piece of the browser/WASM infrastructure above
+    unchanged: Alice issues a ticket against a stored encrypted document instead of a Sign key
+    derivation, and Bob redeems it for the decrypted plaintext directly — no defradb involved at
+    all, and no "grant/revoke" step, since a ticket skips ACP here too.
+  </p>
+</section>
+
+<section>
+  <h2>8. Store a secret (document)</h2>
+  <label>Name (optional — a fresh one is generated if left blank)
+    <input id="document-name" placeholder="e.g. alice-secret-note">
+  </label>
+  <label>Secret text
+    <textarea id="document-secret" rows="2" placeholder="the plaintext to encrypt and store"></textarea>
+  </label>
+  <button id="create-document">Store secret</button>
+  <pre id="create-document-result">—</pre>
+</section>
+
+<section class="alice">
+  <h2>9. Alice: configure ticket auth for this document (runs in your browser)</h2>
+  <p class="hint">
+    Same mechanism as step 2, against the document's own commitment instead of a key derivation's.
+  </p>
+  <label>Document
+    <select id="ticket-document"></select>
+  </label>
+  <button id="configure-document-ticket">Configure (in-browser)</button>
+  <button id="register-document-ticket">Register on chain</button>
+  <pre id="configure-document-ticket-result">—</pre>
+</section>
+
+<section class="alice">
+  <h2>10. Alice: issue a PRE ticket (runs in your browser)</h2>
+  <p class="hint">
+    Same proof mechanism as step 3 (<code>issue_pre_ticket_request</code>/<code>finish_pre_ticket</code>
+    instead of their Sign counterparts), against the committed circuit at <code>/circuit</code>.
+    There's no way to pin this ticket to one specific reader key in this demo — Bob's reader key is
+    generated fresh, server-side, by the redemption call itself
+    (<code>orbis_sdk::submit_pre_with_ticket</code>), never chosen by whoever issues the ticket.
+  </p>
+  <button id="issue-pre-ticket">Issue ticket</button>
+  <pre id="issue-pre-ticket-result">—</pre>
+</section>
+
+<section class="bob">
+  <h2>11. Bob: redeem the ticket for the decrypted secret</h2>
+  <p class="hint">
+    Unlike Sign's redemption, this is backend-mediated, not in-browser: the backend generates Bob's
+    ephemeral reader keypair and calls <code>orbis_sdk::OrbisClient::submit_pre_with_ticket</code>
+    directly (there is no PRE-shaped <code>build_redemption</code> — see this crate's own module doc
+    comment), returning the decrypted plaintext.
+  </p>
+  <label>Ticket (JSON, from step 10)
+    <textarea id="redeem-pre-ticket-json" rows="4" placeholder="paste the ticket JSON"></textarea>
+  </label>
+  <label>Document (must match the ticket)
+    <select id="redeem-pre-object"></select>
+  </label>
+  <button id="redeem-pre">Redeem and decrypt</button>
+  <pre id="redeem-pre-result">—</pre>
+</section>
+
 <!-- snarkjs's own UMD browser build -- see this app's README.md for why a
      CDN script tag is fine here (an ordinary, non-sandboxed local page). -->
 <script src="https://cdn.jsdelivr.net/npm/snarkjs@0.7.5/build/snarkjs.min.js"></script>

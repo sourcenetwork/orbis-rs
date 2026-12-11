@@ -47,7 +47,8 @@ use clap::Parser;
 use crypto::r#trait::ThresholdSigner;
 use crypto::{CryptoDeserialize, CryptoSerialize, GroupAffine, SignImpl};
 use orbis_dev_cluster::native_admin;
-use orbis_zk_ticket_core::SignTicketRestrictions;
+use orbis_sdk::{InMemoryEd25519Signer, OrbisClient, SdkError};
+use orbis_zk_ticket_core::{PreTicketRestrictions, SignTicketRestrictions, ZkTicket};
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 use tower_http::services::ServeDir;
@@ -136,6 +137,19 @@ struct AppState {
     chain_id: String,
     audience: String,
     derivations: Mutex<HashMap<String, DerivationInfo>>,
+    /// PRE's own targets — a `DocumentPayload` object id per stored secret,
+    /// parallel to `derivations` above. Created live through the UI's own
+    /// "Store a secret" step (`create_document`), same "nothing pre-seeded"
+    /// convention 1.4 settled on for derivations.
+    documents: Mutex<HashMap<String, DocumentInfo>>,
+    /// Fixed, in-process JWT identity this app uses to authenticate every
+    /// `StoreSecret` call it makes. StoreSecret's own authentication is
+    /// JWT-only and doesn't gate *writing* at all (only reading does, via
+    /// ACP's `reader` relation — see `orbis-dev-cluster`'s own
+    /// `store_sample_document` doc comment for the identical point) — so
+    /// this never needs to be a persistent, recognized identity; it only
+    /// has to be *some* valid signer.
+    document_owner_signer: InMemoryEd25519Signer,
     /// Hex-encoded raw bytes of `crates/zk-ticket/circuits/e2e-setup/
     /// verification_key.json`, embedded at compile time — every
     /// `ZkTicketAuth` this app registers declares this same verifying key,
@@ -238,6 +252,10 @@ async fn main() {
         chain_id: args.chain_id,
         audience: args.audience,
         derivations: Mutex::new(HashMap::new()),
+        documents: Mutex::new(HashMap::new()),
+        document_owner_signer: InMemoryEd25519Signer::from_seed_str(
+            "zk-ticket-jwt-demo-document-owner",
+        ),
         verifying_key_hex,
         defra,
         defra_owner_identity: owner_identity,
@@ -260,6 +278,12 @@ async fn main() {
             post(register_ticket_auth),
         )
         .route("/api/zk-ticket/redeem-sign", post(redeem_sign))
+        .route("/api/documents", get(list_documents).post(create_document))
+        .route(
+            "/api/zk-ticket/register-commitment-pre",
+            post(register_document_ticket_auth),
+        )
+        .route("/api/zk-ticket/redeem-pre", post(redeem_pre))
         .route("/api/verify", post(verify))
         .route("/api/defra/grant", post(defra_grant))
         .route("/api/defra/revoke", post(defra_revoke))
@@ -503,6 +527,210 @@ async fn register_ticket_auth(
         object_id: req.derivation_id,
         revision: 1,
     }))
+}
+
+/// A document this app has stored via the real production `StoreSecret`
+/// flow — PRE's own counterpart to [`DerivationInfo`].
+#[derive(Clone)]
+struct DocumentInfo {
+    name: String,
+    object_id: String,
+}
+
+#[derive(Serialize, Clone)]
+struct DocumentResponse {
+    name: String,
+    object_id: String,
+}
+
+impl From<DocumentInfo> for DocumentResponse {
+    fn from(info: DocumentInfo) -> Self {
+        Self {
+            name: info.name,
+            object_id: info.object_id,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateDocumentRequest {
+    name: Option<String>,
+    /// Stored as-is (UTF-8 text) — this demo only ever round-trips text,
+    /// so [`redeem_pre`] can hand the decrypted bytes straight back as a
+    /// string with no separate encoding negotiated between the two ends.
+    secret: String,
+}
+
+/// Encrypts `req.secret` for the ring and stores it via the real
+/// production `StoreSecret` gRPC flow (`OrbisClient::store_secret_with_jwt`
+/// — not `cli_tool`/`crates/test-support`'s helpers, since this app
+/// already talks to `orbis_sdk` directly elsewhere), then registers the
+/// resulting object id under ACP's `document` resource with the master
+/// key — same two-step shape `orbis-dev-cluster`'s own
+/// `store_sample_document`+`register_object` already establishes.
+/// PRE's ticket path never uses ACP at all (Finding 6), but keeping this
+/// step mirrors the already-verified Sign-side `create_derivation`
+/// pattern exactly rather than guessing it's safe to drop.
+async fn create_document(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateDocumentRequest>,
+) -> Result<Json<DocumentResponse>, ApiError> {
+    let name = req
+        .name
+        .unwrap_or_else(|| format!("alice-secret-{}", unix_now()));
+
+    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+        .await
+        .map_err(ApiError::from_sdk_error)?;
+    let result = client
+        .store_secret_with_jwt(
+            req.secret.as_bytes(),
+            &state.ring_pk_hex,
+            state.ring_id.clone(),
+            state.policy_id.clone(),
+            "document".to_string(),
+            "read".to_string(),
+            None,
+            None,
+            None,
+            &state.document_owner_signer,
+            None,
+            false,
+        )
+        .await
+        .map_err(ApiError::from_sdk_error)?;
+    let object_id = result.object_id;
+
+    let client = VeraClient::new(state.rpc_url.clone());
+    let keys = native_admin::derive_admin_keys(&client)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    native_admin::register_object(&client, &keys, &state.policy_id, "document", &object_id)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+
+    let info = DocumentInfo { name, object_id };
+    state
+        .documents
+        .lock()
+        .expect("documents mutex poisoned")
+        .insert(info.object_id.clone(), info.clone());
+    Ok(Json(info.into()))
+}
+
+async fn list_documents(State(state): State<Arc<AppState>>) -> Json<Vec<DocumentResponse>> {
+    let documents = state.documents.lock().expect("documents mutex poisoned");
+    Json(documents.values().cloned().map(Into::into).collect())
+}
+
+fn document_info(state: &AppState, object_id: &str) -> Result<DocumentInfo, ApiError> {
+    state
+        .documents
+        .lock()
+        .expect("documents mutex poisoned")
+        .get(object_id)
+        .cloned()
+        .ok_or_else(|| ApiError::bad_request("unknown object_id — store a secret first"))
+}
+
+#[derive(Deserialize)]
+struct RegisterDocumentTicketAuthRequest {
+    object_id: String,
+    /// Non-secret — see [`RegisterTicketAuthRequest`]'s identical field.
+    owner_secret_commitment_hex: String,
+    verifying_key_hex: Option<String>,
+}
+
+/// PRE's counterpart to [`register_ticket_auth`] — identical in every
+/// respect except looking the target up in `state.documents` instead of
+/// `state.derivations`. Kept as its own small handler rather than a
+/// generalized one, matching this app's own established "small duplicated
+/// helper over a shared abstraction" convention (see e.g.
+/// `crates/zk-ticket/wasm`'s `issue_sign_ticket_request`/
+/// `issue_pre_ticket_request` pair).
+async fn register_document_ticket_auth(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RegisterDocumentTicketAuthRequest>,
+) -> Result<Json<RegisterTicketAuthResponse>, ApiError> {
+    document_info(&state, &req.object_id)?;
+    let client = VeraClient::new(state.rpc_url.clone());
+    let keys = native_admin::derive_admin_keys(&client)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    let verifying_key = req
+        .verifying_key_hex
+        .unwrap_or_else(|| state.verifying_key_hex.clone());
+    let payload = vera_client::zk_ticket_auth::ZkTicketAuthPayload {
+        owner_secret_commitment: req.owner_secret_commitment_hex,
+        suite_id: ZK_SUITE_ID.to_string(),
+        circuit_version: ZK_CIRCUIT_VERSION,
+        verifying_key,
+        proving_artifacts_digest: None,
+    };
+    native_admin::set_zk_ticket_auth(&client, &keys, &req.object_id, 0, payload)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    Ok(Json(RegisterTicketAuthResponse {
+        object_id: req.object_id,
+        revision: 1,
+    }))
+}
+
+#[derive(Deserialize)]
+struct RedeemPreRequest {
+    object_id: String,
+    /// The complete ticket JSON `finish_pre_ticket` produced — exactly
+    /// [`ZkTicket::to_wire_json`]'s own fields, plus `restrictions`
+    /// alongside them (see that function's own doc comment for why
+    /// `ZkTicket` itself has no field for restrictions at all).
+    ticket: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct RedeemPreResponse {
+    secret: String,
+}
+
+/// Unlike Sign's `redeem_sign`, this *does* go through
+/// `orbis_sdk::OrbisClient::submit_pre_with_ticket` directly (per 2.3's own
+/// design) rather than a raw tonic call — PRE redemption needs a fresh
+/// ephemeral reader keypair generated for this one operation, independent
+/// of the ticket itself, and that SDK function already does exactly that
+/// internally; there is no browser-side equivalent to reuse instead (PRE
+/// has no `build_redemption`, per `crates/zk-ticket/wasm`'s own module doc
+/// comment).
+async fn redeem_pre(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RedeemPreRequest>,
+) -> Result<Json<RedeemPreResponse>, ApiError> {
+    let restrictions: PreTicketRestrictions =
+        serde_json::from_value(req.ticket.get("restrictions").cloned().ok_or_else(|| {
+            ApiError::bad_request("ticket is missing its own restrictions field")
+        })?)
+        .map_err(|e| ApiError::bad_request(format!("invalid restrictions: {e}")))?;
+    let ticket = ZkTicket::from_wire_json(&req.ticket)
+        .map_err(|e| ApiError::bad_request(format!("invalid ticket: {e}")))?;
+
+    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+        .await
+        .map_err(ApiError::from_sdk_error)?;
+    let plaintext = client
+        .submit_pre_with_ticket(
+            state.chain_id.clone(),
+            state.ring_pk_hex.clone(),
+            req.object_id,
+            None,
+            None,
+            None,
+            None,
+            &ticket,
+            restrictions,
+        )
+        .await
+        .map_err(ApiError::from_sdk_error)?;
+    let secret = String::from_utf8(plaintext)
+        .map_err(|e| ApiError::internal(format!("decrypted secret is not valid UTF-8: {e}")))?;
+    Ok(Json(RedeemPreResponse { secret }))
 }
 
 /// Mirrors `crates/zk-ticket/wasm`'s own `build_redemption` JSON output
@@ -803,6 +1031,33 @@ impl ApiError {
         Self {
             status: http_status,
             message: status.message().to_string(),
+        }
+    }
+
+    /// Classifies an `orbis_sdk::SdkError` — identical mapping to
+    /// `defra-orbis-jwt`/`passkey-sign`'s own `ApiError::from_sdk_error`,
+    /// used here for PRE's `OrbisClient`-mediated calls
+    /// (`create_document`/`redeem_pre`), the one place this app goes
+    /// through the SDK's own client instead of a raw tonic call.
+    fn from_sdk_error(error: SdkError) -> Self {
+        match error {
+            SdkError::Transport(status) => {
+                let http_status = match status.code() {
+                    tonic::Code::Unauthenticated | tonic::Code::PermissionDenied => {
+                        StatusCode::FORBIDDEN
+                    }
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Self {
+                    status: http_status,
+                    message: status.message().to_string(),
+                }
+            }
+            SdkError::Connect { .. } | SdkError::Rejected(_) => Self {
+                status: StatusCode::BAD_GATEWAY,
+                message: error.to_string(),
+            },
+            _ => Self::bad_request(error.to_string()),
         }
     }
 }
