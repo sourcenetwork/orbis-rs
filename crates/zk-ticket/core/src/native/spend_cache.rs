@@ -28,30 +28,17 @@
 //!
 //! Placement: constructed once per node (held in `orbis-node`'s own
 //! `AppState`), shared via `Arc` between the Sign and PRE coordinators,
-//! since both protocols redeem tickets.
+//! since both protocols redeem tickets. The three limits below ([`TicketSpendCache::new`]'s
+//! parameters) are deliberately not constants of this crate -- `orbis-node`
+//! defines and owns them (`constants.rs`'s own "ZK Ticket Constants"
+//! section), so every lever that affects this cache's behavior is visible
+//! and tunable from the node binary, not buried inside the library.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::RwLock;
-
-/// Mirrors `authn`'s own JTI-replay cache sizing reasoning: each entry is
-/// small, and a reservation is retained only until the ticket's own `expires_at`
-/// (clamped to [`MAX_TICKET_SPEND_LIFETIME_SECS`]), then swept. Past this
-/// cap the oldest entry is evicted to make room.
-pub const MAX_TICKET_SPEND_ENTRIES: usize = 1_000_000;
-
-/// Interval between sweeps of expired ticket-spend reservations.
-pub const TICKET_SPEND_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Upper bound on how long a single ticket-spend reservation is retained,
-/// regardless of how far in the future the ticket's own `expires_at` claims
-/// to be -- caps the cost of a maliciously distant deadline.
-///
-/// Independent of, and not a substitute for, the ticket's own deadline
-/// validation elsewhere in the request pipeline.
-pub const MAX_TICKET_SPEND_LIFETIME_SECS: u64 = 24 * 60 * 60;
 
 /// A ticket_id already reserved for a different redemption than the one
 /// being attempted.
@@ -72,9 +59,9 @@ enum Outcome {
     /// Recorded with room to spare.
     Recorded,
     /// Recorded only after evicting the oldest (still-unexpired) entry
-    /// because the map was at [`MAX_TICKET_SPEND_ENTRIES`]. The evicted
-    /// ticket is reservable again until its own entry would have expired --
-    /// the caller warns.
+    /// because the map was at [`TicketSpendCache`]'s own configured
+    /// `max_entries`. The evicted ticket is reservable again until its own
+    /// entry would have expired -- the caller warns.
     RecordedAfterEvicting,
 }
 
@@ -84,20 +71,21 @@ enum Outcome {
 pub struct TicketSpendCache {
     /// `ticket_id` -> (redemption digest, instant the entry may be swept).
     reserved: Arc<RwLock<HashMap<String, (String, Instant)>>>,
-}
-
-impl Default for TicketSpendCache {
-    fn default() -> Self {
-        Self::new()
-    }
+    max_entries: usize,
+    max_lifetime: Duration,
 }
 
 impl TicketSpendCache {
-    pub fn new() -> Self {
+    /// `max_entries`/`max_lifetime` bound this cache's own memory and
+    /// per-entry retention; `sweep_interval` paces the background task that
+    /// evicts expired entries. The caller (`orbis-node`'s own `AppState`
+    /// construction) supplies all three from its own tunable constants --
+    /// see this module's own doc comment.
+    pub fn new(max_entries: usize, sweep_interval: Duration, max_lifetime: Duration) -> Self {
         let reserved = Arc::new(RwLock::new(HashMap::new()));
         let sweep = reserved.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(TICKET_SPEND_EXPIRATION_CHECK_INTERVAL);
+            let mut interval = tokio::time::interval(sweep_interval);
             loop {
                 interval.tick().await;
                 let mut map = sweep.write().await;
@@ -113,7 +101,11 @@ impl TicketSpendCache {
                 }
             }
         });
-        Self { reserved }
+        Self {
+            reserved,
+            max_entries,
+            max_lifetime,
+        }
     }
 
     /// Reserve `ticket_id` for `redemption_digest`, or confirm an identical
@@ -124,8 +116,8 @@ impl TicketSpendCache {
     /// `redemption_digest` (a competing redemption).
     ///
     /// `expires_at_unix` is the ticket's own grant deadline (unix seconds);
-    /// the entry is retained until then, clamped to
-    /// [`MAX_TICKET_SPEND_LIFETIME_SECS`].
+    /// the entry is retained until then, clamped to this cache's own
+    /// configured `max_lifetime`.
     pub async fn reserve(
         &self,
         ticket_id: &str,
@@ -133,45 +125,34 @@ impl TicketSpendCache {
         expires_at_unix: u64,
     ) -> Result<bool, TicketSpendConflict> {
         let now = Instant::now();
-        let deadline = now + Self::retention(expires_at_unix);
+        let deadline = now + Self::retention(expires_at_unix, self.max_lifetime);
         let mut map = self.reserved.write().await;
         Self::sweep_expired(&mut map, now);
-        Self::try_reserve(&mut map, ticket_id, redemption_digest, deadline)
+        Self::try_reserve_with_cap(
+            &mut map,
+            ticket_id,
+            redemption_digest,
+            deadline,
+            self.max_entries,
+        )
     }
 
-    /// How long a reservation stays on record: `expires_at - now`, clamped to
-    /// [`MAX_TICKET_SPEND_LIFETIME_SECS`].
-    fn retention(expires_at_unix: u64) -> Duration {
+    /// How long a reservation stays on record: `expires_at - now`, clamped
+    /// to `max_lifetime`.
+    fn retention(expires_at_unix: u64, max_lifetime: Duration) -> Duration {
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let secs = expires_at_unix
             .saturating_sub(now_unix)
-            .min(MAX_TICKET_SPEND_LIFETIME_SECS);
+            .min(max_lifetime.as_secs());
         Duration::from_secs(secs)
     }
 
     /// Core insert: sweep, resolve a duplicate, evict the oldest entry if the
     /// map is full, then record. Split out so it can be unit tested with
-    /// controlled `Instant`s.
-    fn try_reserve(
-        map: &mut HashMap<String, (String, Instant)>,
-        ticket_id: &str,
-        redemption_digest: &str,
-        deadline: Instant,
-    ) -> Result<bool, TicketSpendConflict> {
-        Self::try_reserve_with_cap(
-            map,
-            ticket_id,
-            redemption_digest,
-            deadline,
-            MAX_TICKET_SPEND_ENTRIES,
-        )
-    }
-
-    /// [`try_reserve`] with an explicit capacity, so the eviction branch can
-    /// be unit-tested without inserting a million entries.
+    /// controlled `Instant`s and an explicit `max_entries`.
     fn try_reserve_with_cap(
         map: &mut HashMap<String, (String, Instant)>,
         ticket_id: &str,
@@ -203,7 +184,7 @@ impl TicketSpendCache {
         );
         if outcome == Outcome::RecordedAfterEvicting {
             tracing::warn!(
-                capacity = MAX_TICKET_SPEND_ENTRIES,
+                capacity = max_entries,
                 "TicketSpendCache at capacity: evicted a still-valid reservation to record a new one"
             );
         }
@@ -224,6 +205,10 @@ impl TicketSpendCache {
 mod tests {
     use super::*;
 
+    /// A cap generous enough that none of the tests below that don't
+    /// specifically exercise eviction ever hit it.
+    const PLENTY: usize = 1000;
+
     fn map() -> HashMap<String, (String, Instant)> {
         HashMap::new()
     }
@@ -235,11 +220,11 @@ mod tests {
         let deadline = now + Duration::from_secs(3600);
 
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "aa", deadline, PLENTY),
             Ok(true)
         );
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "aa", deadline, PLENTY),
             Ok(false)
         );
         assert_eq!(m.len(), 1);
@@ -252,11 +237,11 @@ mod tests {
         let deadline = now + Duration::from_secs(3600);
 
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "aa", deadline, PLENTY),
             Ok(true)
         );
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "bb", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "bb", deadline, PLENTY),
             Err(TicketSpendConflict)
         );
         assert_eq!(m.get("ticket-1").map(|(d, _)| d.as_str()), Some("aa"));
@@ -268,11 +253,11 @@ mod tests {
         let now = Instant::now();
         let deadline = now + Duration::from_secs(3600);
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "aa", deadline, PLENTY),
             Ok(true)
         );
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-2", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-2", "aa", deadline, PLENTY),
             Ok(true)
         );
         assert_eq!(m.len(), 2);
@@ -284,13 +269,13 @@ mod tests {
         let t0 = Instant::now();
         let deadline = t0 + Duration::from_secs(10);
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "aa", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "aa", deadline, PLENTY),
             Ok(true)
         );
 
         // Same instant: still on record, conflicting digest rejected.
         assert_eq!(
-            TicketSpendCache::try_reserve(&mut m, "ticket-1", "bb", deadline),
+            TicketSpendCache::try_reserve_with_cap(&mut m, "ticket-1", "bb", deadline, PLENTY),
             Err(TicketSpendConflict)
         );
 
@@ -299,11 +284,12 @@ mod tests {
         let later = t0 + Duration::from_secs(20);
         TicketSpendCache::sweep_expired(&mut m, later);
         assert_eq!(
-            TicketSpendCache::try_reserve(
+            TicketSpendCache::try_reserve_with_cap(
                 &mut m,
                 "ticket-1",
                 "bb",
-                later + Duration::from_secs(10)
+                later + Duration::from_secs(10),
+                PLENTY
             ),
             Ok(true)
         );
@@ -312,8 +298,9 @@ mod tests {
 
     #[test]
     fn at_capacity_the_oldest_entry_is_evicted() {
-        // Small explicit cap -- the real MAX_TICKET_SPEND_ENTRIES is 1M and
-        // `try_reserve` would take a long time to fill for real.
+        // Small explicit cap -- a real deployment's own configured
+        // max_entries (e.g. orbis-node's 1M) would take a long time to
+        // fill for real.
         const CAP: usize = 8;
         let mut m = map();
         let now = Instant::now();
@@ -347,7 +334,8 @@ mod tests {
 
     #[tokio::test]
     async fn cache_reserves_confirms_and_rejects_conflicts() {
-        let cache = TicketSpendCache::new();
+        let cache =
+            TicketSpendCache::new(PLENTY, Duration::from_secs(60), Duration::from_secs(3600));
         let future_exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

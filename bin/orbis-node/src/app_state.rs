@@ -18,10 +18,15 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::constants::MAX_CACHED_PEER_CONNECTIONS;
+use crate::constants::{
+    MAX_TICKET_SPEND_ENTRIES, MAX_TICKET_SPEND_LIFETIME_SECS,
+    TICKET_SPEND_EXPIRATION_CHECK_INTERVAL,
+};
 
 /// Global per-peer, per-protocol connection pool.
 ///
@@ -429,7 +434,11 @@ where
             reporting_state: Arc::new(ReportingState::new()),
             jti_guard: Arc::new(JtiReplayGuard::new()),
             defra: Arc::new(DefraNodeConfig::new()),
-            ticket_spend_cache: Arc::new(orbis_zk_ticket_core::TicketSpendCache::new()),
+            ticket_spend_cache: Arc::new(orbis_zk_ticket_core::TicketSpendCache::new(
+                MAX_TICKET_SPEND_ENTRIES,
+                TICKET_SPEND_EXPIRATION_CHECK_INTERVAL,
+                Duration::from_secs(MAX_TICKET_SPEND_LIFETIME_SECS),
+            )),
             zk_ticket_verifier: Arc::new(orbis_zk_groth16::Groth16Bls12381Verifier::new()),
             webauthn_rp_id,
             webauthn_origin,
