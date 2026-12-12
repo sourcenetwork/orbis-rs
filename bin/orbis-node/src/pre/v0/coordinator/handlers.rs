@@ -186,7 +186,7 @@ where
         )
         .await?;
 
-        let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+        let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
             Some(
                 resolve_pre_zk_ticket(
                     &*self.app_state.bulletin,
@@ -202,6 +202,8 @@ where
         } else {
             None
         };
+        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
         let token: BearerToken<PreClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
@@ -296,11 +298,19 @@ where
         .to_bytes()
         .map_err(|e| PreError::AuthZ(format!("Error formatting access request: {}", e)))?;
 
-        // Ticket-authenticated requests never run ACP at all (deliberate design
-        // choice) — the verified ZK proof plus the target's registered `ZkTicketAuth` plus the
-        // ticket-possession signature already *is* the complete authorization. The
-        // PET-required check and reader-authorization signature check further down
-        // are unaffected either way.
+        // Ticket-authenticated requests whose registered `ZkTicketAuth` leaves
+        // `require_acp` at its default `false` never run ACP at all
+        // (deliberate design choice) — the verified ZK proof plus the target's
+        // registered `ZkTicketAuth` plus the ticket-possession signature
+        // already *is* the complete authorization. A `require_acp=true`
+        // ticket additionally needs a second, independently resolved real
+        // identity — never trusting the leader's resolution of it either —
+        // checked against ACP exactly like the no-ticket branch here, just
+        // substituting that secondary identity for the primary one (see
+        // `ZkTicketAuth::require_acp`'s doc comment). The PET-required check
+        // and reader-authorization signature check further down are
+        // unaffected either way.
+        let mut secondary_actor_id: Option<String> = None;
         if ctx.zk_ticket_assertion.is_none() {
             if let Err(error) = check_policy_access(
                 &*self.app_state.authz,
@@ -326,6 +336,58 @@ where
                 }
                 return Err(error);
             }
+        } else if require_acp {
+            let secondary_token: BearerToken<PreClaims> =
+                crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
+                    &fields,
+                    None,
+                    ctx.token_string.as_deref(),
+                    ctx.webauthn_assertion.as_ref(),
+                    self.app_state.webauthn_rp_id.as_deref(),
+                    self.app_state.webauthn_origin.as_deref(),
+                    ctx.email_assertion.as_ref(),
+                    self.app_state.email_authenticator.as_deref(),
+                    self.app_state.email_dns_cache.as_deref(),
+                    current_time,
+                    MAX_TOKEN_LIFETIME_SECS,
+                    MAX_JWT_BYTES,
+                    JWT_CLOCK_SKEW_LEEWAY_SECS,
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+            let resolved_secondary_actor_id = request_actor(
+                &secondary_token,
+                ring_payload.trusted_auth_relay_dids.as_deref(),
+            )
+            .map_err(PreError::Unauthorized)?;
+            if let Err(error) = check_policy_access(
+                &*self.app_state.authz,
+                &document_payload,
+                &ctx.object_id,
+                &resolved_secondary_actor_id,
+                ctx.valid_window.clone(),
+            )
+            .await
+            {
+                if let PreError::Unauthorized(_) = &error {
+                    let secondary_relay_binding = RelayRequestBinding {
+                        actor_id: resolved_secondary_actor_id.clone(),
+                        user_signed_at: secondary_token.issued_time,
+                        ..relay_binding.clone()
+                    };
+                    self.report_relay_if_bound(
+                        &request_id,
+                        &ctx,
+                        secondary_relay_binding,
+                        current_time,
+                        document_evidence.clone(),
+                        checked_at_permission.clone(),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+            secondary_actor_id = Some(resolved_secondary_actor_id);
         }
 
         // Each responder independently requires either the existing read_all
@@ -487,6 +549,7 @@ where
             &ctx,
             &actor_id,
             &self.app_state.ticket_spend_cache,
+            secondary_actor_id.as_deref(),
         )
         .await?;
         let reply = dealer

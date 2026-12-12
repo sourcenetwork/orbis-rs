@@ -66,10 +66,10 @@ acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 vera-client = "=0.2.0"
 vera-crypto = "=0.2.0"
 vera-domain = "=0.2.0"
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
 vera-identity = "=0.2.0"
 vera-modules = "=0.2.0"
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -136,10 +136,10 @@ tempfile = "3"
 # and restore the plain "=0.2.0"/old git-rev pins once vera.rs publishes a
 # release that includes these changes.
 [patch.crates-io]
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "7d2c1a885f614d2049a0dfd176876052f48c1ec0" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d8399d8378ad0117a5418af1ae21bc04e74a84bd" }

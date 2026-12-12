@@ -34,8 +34,8 @@ use orbis_zk_ticket_core::{PreTicketRestrictions, ZkTicket};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use test_support::fixture::{
-    BulletinTestDriver, FixtureId, NetworkTestDriver, NodeFixture, NodeRef, NodeRole,
-    PolicyFixture, RingFixture, ScenarioFixture, TestEnvironment,
+    AuthorizationTestDriver, BulletinTestDriver, FixtureId, NetworkTestDriver, NodeFixture,
+    NodeRef, NodeRole, PolicyFixture, RingFixture, ScenarioFixture, TestEnvironment,
 };
 use tokio::process::Command;
 use tokio::time::Duration;
@@ -330,6 +330,7 @@ async fn test_zk_ticket_authorized_pre() {
             CIRCUIT_VERSION,
             &verifying_key_hex,
             0,
+            false,
         )
         .await;
     assert_eq!(revision, 1, "first install must land at revision 1");
@@ -533,6 +534,7 @@ async fn test_zk_ticket_authorized_pre() {
             CIRCUIT_VERSION,
             &verifying_key_hex,
             1,
+            false,
         )
         .await;
     assert_eq!(rotated_revision, 2, "rotation must bump the revision");
@@ -574,6 +576,7 @@ async fn test_zk_ticket_authorized_pre() {
             CIRCUIT_VERSION,
             &verifying_key_hex,
             2,
+            false,
         )
         .await;
     assert_eq!(restored_revision, 3, "restore must bump the revision again");
@@ -604,5 +607,223 @@ async fn test_zk_ticket_authorized_pre() {
     assert_eq!(
         fresh_decrypted, PLAINTEXT,
         "zk-ticket-authorized PRE must still recover the original plaintext with a fresh ticket"
+    );
+}
+
+/// PRE's counterpart to `zk_ticket_sign_scenario.rs::test_zk_ticket_require_acp_signing`
+/// -- `require_acp=true`: a redemption must carry both the ticket and a
+/// second, real identity (Bob's own JWT) ACP already separately
+/// recognizes as a `reader`. Unlike every other PRE JWT in this file's
+/// siblings, this one has to commit to the exact ephemeral `rdr_pk` this
+/// redemption will use (`PreClaims` binds the two together) -- so, unlike
+/// `submit_pre_with_ticket`'s one-shot internal keypair generation, this
+/// test generates the reader keypair itself first and hands it to
+/// `submit_pre_with_ticket_and_jwt` via its `reader_keypair` parameter,
+/// mirroring exactly what `zk-ticket-jwt`'s own `prepare_pre_reader_key`/
+/// `redeem_pre` two-step flow does for a browser caller that can't mint a
+/// JWT inside the SDK call itself either.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_zk_ticket_require_acp_pre() {
+    const RELATION: &str = "reader";
+
+    let ring_policy = FixtureId::new("zk-ticket-require-acp-pre-ring-policy");
+    let document_policy = FixtureId::new("zk-ticket-require-acp-pre-document-policy");
+    let ring = FixtureId::new("zk-ticket-require-acp-pre-ring");
+    let fixture = ScenarioFixture {
+        requires_unsafe_testing: true,
+        nodes: (0..3)
+            .map(|_| NodeFixture {
+                id: FixtureId::new("node"),
+                role: NodeRole::Running,
+            })
+            .collect(),
+        policies: vec![
+            PolicyFixture {
+                id: ring_policy.clone(),
+                definition: POLICY_YAML.to_string(),
+            },
+            PolicyFixture {
+                id: document_policy.clone(),
+                definition: POLICY_YAML.to_string(),
+            },
+        ],
+        rings: vec![RingFixture {
+            id: ring.clone(),
+            members: vec![
+                NodeRef::Running(0),
+                NodeRef::Running(1),
+                NodeRef::Running(2),
+            ],
+            threshold: 2,
+            pss_interval: Duration::from_secs(5),
+            requires_pet: false,
+            policy: ring_policy,
+            reporting: Default::default(),
+            upgrade: None,
+        }],
+        ..Default::default()
+    };
+
+    let environment = TestEnvironmentImpl::provision(fixture).await;
+    let ring_id = environment.fixture().rings[&ring].id.clone();
+    let policy_id = environment.fixture().policies[&document_policy].id.clone();
+
+    let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
+
+    let prepared = pre_scenario::prepare(
+        b"zk-ticket require_acp authorized PRE",
+        &keys.main,
+        &policy_id.0,
+        None,
+        None,
+        None,
+        None,
+    );
+    let object_id = register_prepared_document(&environment, &ring_id, &prepared, &policy_id).await;
+    assert!(
+        !object_id.is_empty(),
+        "register_document must return an object id"
+    );
+
+    let network_id = environment.chain_id();
+    let (owner_secret_hex, owner_secret_commitment_hex) = configure(&object_id).await;
+    let verifying_key_hex =
+        hex::encode(std::fs::read(e2e_setup_dir().join("verification_key.json")).unwrap());
+    let revision = environment
+        .set_zk_ticket_auth(
+            &object_id,
+            &owner_secret_commitment_hex,
+            SUITE_ID,
+            CIRCUIT_VERSION,
+            &verifying_key_hex,
+            0,
+            true,
+        )
+        .await;
+    assert_eq!(revision, 1, "first install must land at revision 1");
+
+    // Bob's own, real, already-ACP-granted identity -- completely separate
+    // from the ticket's own anonymous key pair below. Granted the normal
+    // `reader` relation the exact same way a non-ticket PRE caller would
+    // be.
+    environment
+        .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
+        .await;
+    let bob = authn::JwtSigner::new();
+    environment
+        .grant(
+            &policy_id,
+            pre_scenario::RESOURCE,
+            &object_id,
+            RELATION,
+            &bob.did_uri,
+        )
+        .await;
+
+    // An ungranted second identity, for the negative "ticket + JWT for the
+    // wrong actor" case below.
+    let ungranted = authn::JwtSigner::new();
+
+    let restrictions = PreTicketRestrictions::default();
+    let ticket = issue_ticket(
+        &owner_secret_hex,
+        network_id.clone(),
+        ring_id.0.clone(),
+        &object_id,
+        revision,
+        restrictions.clone(),
+    )
+    .await;
+
+    let client = orbis_sdk::OrbisClient::connect(environment.nodes()[0].grpc_endpoint.clone())
+        .await
+        .expect("connect to node for require_acp zk-ticket PRE");
+
+    // Negative: the ticket alone, exactly as `test_zk_ticket_authorized_pre`
+    // proves succeeds for a `require_acp=false` target, must now fail --
+    // this target demands a second identity too.
+    let ticket_alone = client
+        .submit_pre_with_ticket(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            None,
+            None,
+            None,
+            None,
+            &ticket,
+            restrictions.clone(),
+        )
+        .await;
+    assert!(
+        ticket_alone.is_err(),
+        "a require_acp=true target must reject a ticket with no secondary identity: \
+         {ticket_alone:?}"
+    );
+
+    // Negative: ticket + a real JWT, but for an actor ACP never granted.
+    // Needs its own fresh reader keypair, same reasoning as the happy
+    // path below -- `PreClaims` binds the JWT to the exact `rdr_pk` used.
+    let (ungranted_reader_sk, ungranted_reader_pk) = crypto::helpers::generate_keypair()
+        .expect("generate reader keypair for ungranted-actor case");
+    let ungranted_reader_pk_bytes = crypto::CryptoSerialize::to_bytes(&ungranted_reader_pk)
+        .expect("serialize ungranted reader public key");
+    let (ungranted_jwt, _metadata) = ungranted
+        .create_pre_jwt(ungranted_reader_pk_bytes, &object_id, None, None)
+        .expect("create PRE JWT for ungranted actor");
+    let ticket_with_ungranted_jwt = client
+        .submit_pre_with_ticket_and_jwt(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            None,
+            None,
+            None,
+            None,
+            &ticket,
+            restrictions.clone(),
+            &ungranted_jwt,
+            Some((ungranted_reader_sk, ungranted_reader_pk)),
+        )
+        .await;
+    assert!(
+        ticket_with_ungranted_jwt.is_err(),
+        "a require_acp=true target must reject a ticket paired with an ungranted secondary \
+         identity: {ticket_with_ungranted_jwt:?}"
+    );
+
+    // Happy path: the ticket *and* Bob's own, already-granted JWT
+    // together. Exercised against a 3-node ring with threshold 2, so this
+    // necessarily also exercises the two non-coordinator peers'
+    // independent re-verification (`coordinator::handlers::handle_reencrypt_request`'s
+    // `require_acp` branch), not only the node the client's own request
+    // first reached.
+    let (bob_reader_sk, bob_reader_pk) =
+        crypto::helpers::generate_keypair().expect("generate reader keypair for Bob");
+    let bob_reader_pk_bytes = crypto::CryptoSerialize::to_bytes(&bob_reader_pk)
+        .expect("serialize Bob's reader public key");
+    let (bob_jwt, _metadata) = bob
+        .create_pre_jwt(bob_reader_pk_bytes, &object_id, None, None)
+        .expect("create Bob's PRE JWT");
+    let decrypted = client
+        .submit_pre_with_ticket_and_jwt(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            None,
+            None,
+            None,
+            None,
+            &ticket,
+            restrictions.clone(),
+            &bob_jwt,
+            Some((bob_reader_sk, bob_reader_pk)),
+        )
+        .await
+        .expect("ticket + Bob's granted JWT together must succeed under require_acp=true");
+    assert_eq!(
+        decrypted, b"zk-ticket require_acp authorized PRE",
+        "require_acp=true PRE must recover the original plaintext"
     );
 }

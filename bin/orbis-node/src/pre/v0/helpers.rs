@@ -156,7 +156,7 @@ pub async fn resolve_pre_zk_ticket(
     fields: &authn::endpoints::pre::PreFields,
     assertion: &orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence,
     current_time: u64,
-) -> std::result::Result<BearerToken<PreClaims>, String> {
+) -> std::result::Result<orbis_zk_ticket_core::TicketAuthResolution<PreClaims>, String> {
     orbis_zk_ticket_core::check_reader_pubkey_restriction(&assertion.restrictions, &fields.rdr_pk)?;
     orbis_zk_ticket_core::verify_ticket_evidence::<authn::endpoints::pre::PreEndpoint>(
         bulletin,
@@ -406,15 +406,19 @@ pub(crate) async fn requires_pet(
 /// Recheck the grant for this release mode and the document permission
 /// before computing a share.
 ///
-/// Ticket-authenticated requests never run ACP at all -- same skip as
-/// `authorize_pre_request`'s and `handle_reencrypt_request`'s own
-/// identical guards around their `check_policy_access` calls. This is a
-/// fourth, independent call site those two didn't cover: a real gap,
-/// found via `zk_ticket_pre_scenario.rs` actually running this path end
-/// to end against a 3-node cluster (a single-node/local-only run never
-/// reaches the inter-node share-request path this guards). The
-/// PET-required re-check above is unaffected either way, matching the
-/// other two call sites' own doc comments on why.
+/// Ticket-authenticated requests normally never run ACP at all -- same
+/// skip as `authorize_pre_request`'s and `handle_reencrypt_request`'s own
+/// identical guards around their `check_policy_access` calls, unless the
+/// ticket's own registered `ZkTicketAuth.require_acp` is set, in which
+/// case `secondary_actor` is `Some` and this function additionally checks
+/// ACP against that second, real identity -- see `secondary_actor`'s own
+/// doc comment below. This is a fourth, independent call site the other
+/// two didn't cover: a real gap, found via `zk_ticket_pre_scenario.rs`
+/// actually running this path end to end against a 3-node cluster (a
+/// single-node/local-only run never reaches the inter-node share-request
+/// path this guards). The PET-required re-check above is unaffected
+/// either way, matching the other two call sites' own doc comments on
+/// why.
 ///
 /// Deliberately the one shared place the `TicketSpendCache` reservation
 /// lives, rather than duplicated at this function's own two call sites
@@ -427,6 +431,7 @@ pub(crate) async fn requires_pet(
 /// at all. Putting the reservation anywhere else risked silently missing
 /// one of the two call sites, exactly the mistake almost made while
 /// building this.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
     ring: &RingPayload,
@@ -434,6 +439,11 @@ pub(super) async fn check_share_access(
     ctx: &super::messages::PreRequestContext,
     actor: &str,
     ticket_spend_cache: &orbis_zk_ticket_core::TicketSpendCache,
+    // `Some` only for a `require_acp=true` ticket whose secondary identity
+    // was already independently resolved and verified by the caller — see
+    // this function's own doc comment above. `None` for every other case,
+    // ticketed or not.
+    secondary_actor: Option<&str>,
 ) -> Result<()> {
     if ring.requires_pet {
         if let Some(target) = ctx.audit_target_object_id.as_deref() {
@@ -477,6 +487,22 @@ pub(super) async fn check_share_access(
             .await?;
         }
         Some(ticket) => {
+            // When the registered `ZkTicketAuth` demands it (see
+            // `ZkTicketAuth::require_acp`'s doc comment), the ticket alone
+            // no longer suffices: a second, independently resolved real
+            // identity must also hold the normal ACP grant, checked here
+            // exactly as the no-ticket branch above checks the primary
+            // one.
+            if let Some(secondary_actor) = secondary_actor {
+                check_policy_access(
+                    authz,
+                    document,
+                    &ctx.object_id,
+                    secondary_actor,
+                    ctx.valid_window.clone(),
+                )
+                .await?;
+            }
             // the digest is the live `rdr_pk`'s own hash, not `object_id`
             // (already proof-bound, can't legitimately vary) and not a pinned
             // `allowed_reader_pubkey` (`check_reader_pubkey_restriction`

@@ -239,6 +239,64 @@ impl OrbisClient {
         })
     }
 
+    /// Calls `SignService.StartSign` carrying *both* a ZK ticket and a
+    /// bearer JWT at once — exercises the `require_acp` opt-in mode (see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment):
+    /// `derivation_id`'s registered config demands a second, real identity
+    /// alongside the ticket, and `bob_jwt` is a complete, already-signed
+    /// JWT for that identity (already ACP-granted independently of the
+    /// ticket) — a `BearerToken<SignClaims>` matching this exact
+    /// `derivation_id`/`message`, signed by whatever key minted it. Takes
+    /// the finished token rather than a [`JwtIdentitySigner`] (unlike
+    /// [`OrbisClient::submit_sign_with_jwt`]) so a caller that only ever
+    /// holds an already-signed string — e.g. one a browser produced
+    /// itself, never handing its signing key to this process — can use it
+    /// too. Everything else mirrors [`OrbisClient::submit_sign_with_ticket`]
+    /// exactly — same evidence, same restrictions.
+    #[cfg(feature = "zk-ticket")]
+    pub async fn submit_sign_with_ticket_and_jwt(
+        &self,
+        message: Vec<u8>,
+        derivation_id: impl Into<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &orbis_zk_ticket_core::ZkTicket,
+        restrictions: orbis_zk_ticket_core::SignTicketRestrictions,
+        bob_jwt: &str,
+    ) -> Result<SignResult> {
+        let derivation_id = derivation_id.into();
+        let fields = authn::endpoints::sign::SignFields {
+            derivation_id: derivation_id.clone(),
+            message_sha256: Sha256::digest(&message).to_vec(),
+        };
+        let evidence =
+            ticket.redeem::<authn::endpoints::sign::SignEndpoint>(&fields, restrictions.clone());
+        let zk_ticket_assertion = Some(orbis_zk_ticket_core::sign_wire::assertion_to_proto(
+            &evidence,
+            &restrictions,
+        ));
+
+        let mut client = SignServiceClient::new(self.channel());
+        let request = StartSignRequest {
+            message,
+            derivation_id,
+            valid_window: valid_window(valid_window_start, valid_window_end),
+            webauthn_assertion: None,
+            email_assertion: None,
+            zk_ticket_assertion,
+        };
+        let tonic_request = create_authenticated_request(request, bob_jwt)
+            .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;
+
+        let response = client.start_sign(tonic_request).await?.into_inner();
+        Ok(SignResult {
+            status: response.status,
+            message: response.message,
+            created_at: response.created_at,
+            signature: response.signature,
+        })
+    }
+
     /// Calls `SignService.StartSign` with evidence produced for
     /// `pending`'s challenge. `derivation_id` must have been granted (via
     /// ACP) to the identity `evidence` authenticates as; there is no

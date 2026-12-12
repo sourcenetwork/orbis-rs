@@ -125,6 +125,7 @@ where
         ctx: PreRequestContext,
         report_binding: PreReportBinding,
         local_reader_auth_context: ReaderAuthorizationContext,
+        secondary_actor_id: Option<String>,
     ) -> Result<Vec<u8>> {
         // Determine our node_id (if we're in the ring) - single source of truth
         let node_id_opt = determine_session_node_id(&self.app_state.node_key, &ring.peer_node_keys);
@@ -192,6 +193,7 @@ where
                 ctx,
                 report_binding,
                 local_reader_auth_context,
+                secondary_actor_id,
             )
             .await;
 
@@ -226,6 +228,7 @@ where
         mut ctx: PreRequestContext,
         report_binding: PreReportBinding,
         local_reader_auth_context: ReaderAuthorizationContext,
+        secondary_actor_id: Option<String>,
     ) -> Result<Vec<u8>> {
         let material = self
             .resolve_reencryption_material(&ring, self_in_list, actual_peer_count)
@@ -253,6 +256,7 @@ where
                 &ctx,
                 &local_reader_auth_context.resolved_actor,
                 &self.app_state.ticket_spend_cache,
+                secondary_actor_id.as_deref(),
             )
             .await?;
         }

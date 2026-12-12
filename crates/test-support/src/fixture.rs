@@ -427,7 +427,10 @@ pub trait BulletinTestDriver {
     /// has to name either backend's own `ZkTicketAuthPayload` type, which
     /// differ in crate and in one field's integer width. Returns the new
     /// revision. `expected_revision` is a compare-and-swap precondition: 0
-    /// to install for the first time.
+    /// to install for the first time. `require_acp` installs the opt-in
+    /// mode where a redemption against `object_id` must also carry and
+    /// independently verify a second, ACP-resolvable identity alongside
+    /// the ticket — see `orbis_zk_ticket_core::ZkTicketAuth::require_acp`.
     #[allow(clippy::too_many_arguments)]
     async fn set_zk_ticket_auth(
         &self,
@@ -437,6 +440,7 @@ pub trait BulletinTestDriver {
         circuit_version: u32,
         verifying_key_hex: &str,
         expected_revision: u64,
+        require_acp: bool,
     ) -> u64;
 
     /// Announce a committee/threshold change for `ring` and return once the

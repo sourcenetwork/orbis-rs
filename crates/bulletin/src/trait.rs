@@ -400,6 +400,18 @@ pub struct ZkTicketAuthPayload {
     /// Content-addressed digest (hex) of this configuration's proving
     /// artifacts, held in artifact storage elsewhere.
     pub proving_artifacts_digest: Option<String>,
+    /// When true, a redemption against this object must *also* carry and
+    /// independently verify a second, ACP-resolvable identity (JWT,
+    /// WebAuthn, or email) alongside the ticket itself — see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s own doc
+    /// comment for the full design. `false` (the default) is today's
+    /// unchanged "ticket alone suffices" behavior. `#[serde(default)]` so
+    /// an already-stored record predating this field still deserializes
+    /// on a backend whose own storage is field-sensitive to a missing
+    /// key (e.g. `vera.rs`'s `deny_unknown_fields` JSON record) — though
+    /// this struct itself derives `Default` and has no such attribute.
+    #[serde(default)]
+    pub require_acp: bool,
 }
 
 /// The installed `zk_ticket_auth` side-record for one object id.

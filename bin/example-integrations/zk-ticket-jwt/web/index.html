@@ -66,6 +66,12 @@
   <label>Derivation
     <select id="ticket-derivation"></select>
   </label>
+  <label>
+    <input type="checkbox" id="require-acp" style="width:auto;display:inline;margin-right:6px;">
+    Require ACP too — redemption must carry <em>both</em> the ticket <em>and</em> a real,
+    independently ACP-granted identity (Bob's own JWT, signed in his browser — see step 4's
+    "Grant Bob ACP access" below)
+  </label>
   <button id="configure-ticket">Configure (in-browser)</button>
   <button id="register-ticket">Register on chain</button>
   <pre id="configure-ticket-result">—</pre>
@@ -133,6 +139,15 @@
   </label>
   <button id="redeem-ticket">Redeem (in-browser) and sign</button>
   <pre id="redeem-ticket-result">—</pre>
+  <p class="hint">
+    If step 2's derivation has <code>require_acp</code> set, redemption above also generates
+    (once per page load) Bob's own, separate <code>did:key</code> identity entirely in this
+    browser and signs a second JWT for it, attached alongside the ticket. That identity needs
+    its own ACP grant first — a dev-only admin-key shortcut, standing in for whatever real
+    grant flow an app would normally use for a non-ticket identity:
+  </p>
+  <button id="grant-bob-sign">Grant Bob ACP access (dev convenience)</button>
+  <pre id="grant-bob-sign-result">—</pre>
 </section>
 
 <section>
@@ -198,6 +213,10 @@
   <label>Document
     <select id="ticket-document"></select>
   </label>
+  <label>
+    <input type="checkbox" id="require-acp-pre" style="width:auto;display:inline;margin-right:6px;">
+    Require ACP too — same opt-in as step 2's checkbox, against this document instead
+  </label>
   <button id="configure-document-ticket">Configure (in-browser)</button>
   <button id="register-document-ticket">Register on chain</button>
   <pre id="configure-document-ticket-result">—</pre>
@@ -232,6 +251,12 @@
   </label>
   <button id="redeem-pre">Redeem and decrypt</button>
   <pre id="redeem-pre-result">—</pre>
+  <p class="hint">
+    Same <code>require_acp</code> mechanism as step 4, for this document — same cached Bob
+    identity too. Grant it access here first if step 9's checkbox was set:
+  </p>
+  <button id="grant-bob-pre">Grant Bob ACP access (dev convenience)</button>
+  <pre id="grant-bob-pre-result">—</pre>
 </section>
 
 <!-- snarkjs's own UMD browser build -- see this app's README.md for why a

@@ -82,7 +82,8 @@ pub use native::{
     pre_wire, sign_wire,
     spend_cache::{TicketSpendCache, TicketSpendConflict},
     ticket_auth_resolution::{
-        verify_ticket_evidence, zk_ticket_auth_from_record, ZkTicketAuthRecordError,
+        verify_ticket_evidence, zk_ticket_auth_from_record, TicketAuthResolution,
+        ZkTicketAuthRecordError,
     },
 };
 

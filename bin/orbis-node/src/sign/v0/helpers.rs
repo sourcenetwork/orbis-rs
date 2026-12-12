@@ -20,7 +20,6 @@ use crate::sign::v0::{
     },
     response_state::SignResponseManager,
 };
-use authn::BearerToken;
 use authz::r#trait::Authz;
 use authz::request::{AccessCheckRequest, ValidWindow};
 use bulletin::r#trait::{
@@ -844,7 +843,10 @@ pub async fn resolve_sign_zk_ticket(
     assertion: &orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence,
     restriction_subject: Option<&[u8]>,
     current_time: u64,
-) -> std::result::Result<BearerToken<authn::endpoints::sign::SignClaims>, String> {
+) -> std::result::Result<
+    orbis_zk_ticket_core::TicketAuthResolution<authn::endpoints::sign::SignClaims>,
+    String,
+> {
     if let Some(message) = restriction_subject {
         orbis_zk_ticket_core::enforce_sign_ticket_restrictions(&assertion.restrictions, message)?;
     }

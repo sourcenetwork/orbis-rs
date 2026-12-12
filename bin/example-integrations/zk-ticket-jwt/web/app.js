@@ -36,6 +36,9 @@ const ticketDerivationSelect = document.getElementById("ticket-derivation");
 const configureTicketButton = document.getElementById("configure-ticket");
 const registerTicketButton = document.getElementById("register-ticket");
 const configureTicketResult = document.getElementById("configure-ticket-result");
+const requireAcpCheckbox = document.getElementById("require-acp");
+const grantBobSignButton = document.getElementById("grant-bob-sign");
+const grantBobSignResult = document.getElementById("grant-bob-sign-result");
 const runOwnSetupButton = document.getElementById("run-own-setup");
 const ownSetupResult = document.getElementById("own-setup-result");
 const ticketMaxLifetimeInput = document.getElementById("ticket-max-lifetime");
@@ -65,6 +68,9 @@ const ticketDocumentSelect = document.getElementById("ticket-document");
 const configureDocumentTicketButton = document.getElementById("configure-document-ticket");
 const registerDocumentTicketButton = document.getElementById("register-document-ticket");
 const configureDocumentTicketResult = document.getElementById("configure-document-ticket-result");
+const requireAcpPreCheckbox = document.getElementById("require-acp-pre");
+const grantBobPreButton = document.getElementById("grant-bob-pre");
+const grantBobPreResult = document.getElementById("grant-bob-pre-result");
 const issuePreTicketButton = document.getElementById("issue-pre-ticket");
 const issuePreTicketResult = document.getElementById("issue-pre-ticket-result");
 const redeemPreTicketJsonInput = document.getElementById("redeem-pre-ticket-json");
@@ -125,10 +131,96 @@ function toHex(bytes) {
     .join("");
 }
 
+function fromHex(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  }
+  return bytes;
+}
+
 function base64UrlEncode(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// --- require_acp: Bob's own, second, real identity -- entirely separate
+// from the ticket machinery above. A require_acp=true object demands
+// both the ticket (still anonymous, still proves Alice's delegation) AND
+// this: a self-signed JWT for a real did:key identity, independently
+// granted ACP access (see "Grant Bob ACP access" below) -- never the
+// ticket's own `zk-ticket:{hex}` pseudonym, which orbis-node's own ACP
+// can never resolve (see docs/zk-ticket-authorization.md). Minted and
+// signed entirely in this page via WebCrypto's Ed25519 support -- Bob's
+// private key never leaves this page either, same rule as every other
+// secret in this demo.
+
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+// Plain base58btc (no leading-zero run-length tricks needed -- the input
+// here is always a fixed-length, non-zero-leading multicodec+pubkey
+// buffer): repeated divide-by-58 over a big integer built from the input
+// bytes, matching exactly what `bs58::encode` (used server-side by every
+// `did:key` this app's own backend mints, e.g. `jwt_builder.rs`) produces.
+function base58btcEncode(bytes) {
+  let value = 0n;
+  for (const byte of bytes) value = value * 256n + BigInt(byte);
+  let out = "";
+  while (value > 0n) {
+    const remainder = value % 58n;
+    value = value / 58n;
+    out = BASE58_ALPHABET[Number(remainder)] + out;
+  }
+  return out || BASE58_ALPHABET[0];
+}
+
+// This page's one Bob identity, generated lazily and cached for the rest
+// of the page's lifetime -- same "lost on reload" rule as `ownerSecrets`.
+let bobIdentity = null;
+
+async function getBobIdentity() {
+  if (bobIdentity) return bobIdentity;
+  const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
+  // Ed25519 multicodec prefix (0xed, 0x01) -- exactly `did_key.rs`'s and
+  // `jwt_builder.rs`'s own `[0xed, 0x01]` prefix, confirmed by reading
+  // both directly.
+  const prefixed = new Uint8Array(2 + rawPublicKey.length);
+  prefixed[0] = 0xed;
+  prefixed[1] = 0x01;
+  prefixed.set(rawPublicKey, 2);
+  const did = `did:key:z${base58btcEncode(prefixed)}`;
+  bobIdentity = { keyPair, did };
+  return bobIdentity;
+}
+
+// Builds and signs a complete `authn::BearerToken<T>`-shaped JWT for
+// Bob's own identity -- `endpointClaims` is just `T`'s own fields
+// (`derivation_id`/`message_sha256` for Sign, `rdr_pk`/`object_id`/
+// `derivation`/`salt` for PRE); `iss`/`iat`/`exp`/`jti` are filled in here
+// exactly like `jwt_builder.rs::build_token` fills them in server-side.
+// EdDSA over the raw JWS signing input, via WebCrypto -- no JWT library
+// needed for just this.
+async function signBobIdentityJwt(endpointClaims, lifetimeSecs = 3600) {
+  const identity = await getBobIdentity();
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    iss: identity.did,
+    iat: now,
+    exp: now + lifetimeSecs,
+    jti: toHex(crypto.getRandomValues(new Uint8Array(16))),
+    ...endpointClaims,
+  };
+  const headerB64 = base64UrlEncode(new TextEncoder().encode('{"alg":"EdDSA","typ":"JWT"}'));
+  const claimsB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+  const signingInput = `${headerB64}.${claimsB64}`;
+  const signature = await crypto.subtle.sign(
+    "Ed25519",
+    identity.keyPair.privateKey,
+    new TextEncoder().encode(signingInput),
+  );
+  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
 }
 
 async function refreshDerivations() {
@@ -304,6 +396,7 @@ registerTicketButton.addEventListener("click", async () => {
     const body = {
       derivation_id: derivationId,
       owner_secret_commitment_hex: configured.owner_secret_commitment_hex,
+      require_acp: requireAcpCheckbox.checked,
     };
     const ownSetup = ownSetups.get(derivationId);
     if (ownSetup) {
@@ -318,6 +411,22 @@ registerTicketButton.addEventListener("click", async () => {
     );
   } catch (error) {
     showResult(configureTicketResult, String(error), true);
+  }
+});
+
+grantBobSignButton.addEventListener("click", async () => {
+  showResult(grantBobSignResult, "Granting…", false);
+  try {
+    const derivationId = ticketDerivationSelect.value;
+    if (!derivationId) throw new Error("create a derivation first");
+    const identity = await getBobIdentity();
+    const result = await postJson("/api/zk-ticket/grant-bob-sign", {
+      object_id: derivationId,
+      bob_did: identity.did,
+    });
+    showResult(grantBobSignResult, `granted sign to ${result.bob_did}`, false);
+  } catch (error) {
+    showResult(grantBobSignResult, String(error), true);
   }
 });
 
@@ -399,11 +508,22 @@ redeemTicketButton.addEventListener("click", async () => {
     const redemptionJson = build_redemption(ticketJson, messageHex, derivationId);
     const assertion = JSON.parse(redemptionJson);
 
-    const result = await postJson("/api/zk-ticket/redeem-sign", {
+    const redeemBody = {
       derivation_id: derivationId,
       message_hex: messageHex,
       assertion,
-    });
+    };
+    if (requireAcpCheckbox.checked) {
+      const messageDigest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(signingInput),
+      );
+      redeemBody.bob_jwt = await signBobIdentityJwt({
+        derivation_id: derivationId,
+        message_sha256: Array.from(new Uint8Array(messageDigest)),
+      });
+    }
+    const result = await postJson("/api/zk-ticket/redeem-sign", redeemBody);
     const verification = result.defra_verification.ok
       ? "✓ verified by defradb.rs's identity crate"
       : `✗ defra verification failed: ${result.defra_verification.error}`;
@@ -509,10 +629,27 @@ registerDocumentTicketButton.addEventListener("click", async () => {
     const result = await postJson("/api/zk-ticket/register-commitment-pre", {
       object_id: objectId,
       owner_secret_commitment_hex: configured.owner_secret_commitment_hex,
+      require_acp: requireAcpPreCheckbox.checked,
     });
     showResult(configureDocumentTicketResult, `registered: ${JSON.stringify(result, null, 2)}`, false);
   } catch (error) {
     showResult(configureDocumentTicketResult, String(error), true);
+  }
+});
+
+grantBobPreButton.addEventListener("click", async () => {
+  showResult(grantBobPreResult, "Granting…", false);
+  try {
+    const objectId = ticketDocumentSelect.value;
+    if (!objectId) throw new Error("store a secret first");
+    const identity = await getBobIdentity();
+    const result = await postJson("/api/zk-ticket/grant-bob-pre", {
+      object_id: objectId,
+      bob_did: identity.did,
+    });
+    showResult(grantBobPreResult, `granted read to ${result.bob_did}`, false);
+  } catch (error) {
+    showResult(grantBobPreResult, String(error), true);
   }
 });
 
@@ -567,7 +704,25 @@ redeemPreButton.addEventListener("click", async () => {
     if (!objectId) throw new Error("select the document this ticket targets");
     const ticket = JSON.parse(ticketJson);
 
-    const result = await postJson("/api/zk-ticket/redeem-pre", { object_id: objectId, ticket });
+    const redeemBody = { object_id: objectId, ticket };
+    if (requireAcpPreCheckbox.checked) {
+      // Unlike Sign's redemption, Bob's identity JWT here has to commit to
+      // the exact reader key this redemption will use (`PreClaims` binds
+      // the two together) -- but that key is normally generated fresh,
+      // silently, server-side. So this round trip asks for one *first*,
+      // signs against the `rdr_pk` it returns, then hands the signed JWT
+      // and the key's id back together -- see `AppState::pre_reader_keys`'s
+      // own doc comment.
+      const prepared = await postJson("/api/zk-ticket/prepare-pre-reader-key", {});
+      redeemBody.reader_key_id = prepared.reader_key_id;
+      redeemBody.bob_jwt = await signBobIdentityJwt({
+        rdr_pk: Array.from(fromHex(prepared.rdr_pk_hex)),
+        object_id: objectId,
+        derivation: null,
+        salt: null,
+      });
+    }
+    const result = await postJson("/api/zk-ticket/redeem-pre", redeemBody);
     showResult(redeemPreResult, `decrypted secret:\n\n${result.secret}`, false);
   } catch (error) {
     showResult(redeemPreResult, String(error), true);

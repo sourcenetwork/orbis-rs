@@ -48,6 +48,7 @@ pub fn zk_ticket_auth_from_record(
     Ok(ZkTicketAuth {
         revision: record.revision,
         owner_secret_commitment,
+        require_acp: record.payload.require_acp,
         verifier: ZkVerifierConfig {
             suite_id,
             circuit_version: record.payload.circuit_version,
@@ -57,13 +58,29 @@ pub fn zk_ticket_auth_from_record(
     })
 }
 
+/// Outcome of a successful [`verify_ticket_evidence`] call: the verified
+/// bearer token, plus whether the target's registered `ZkTicketAuth` this
+/// ticket was checked against additionally requires a second, real
+/// identity alongside it — see [`crate::ZkTicketAuth::require_acp`]'s own
+/// doc comment for the full design. A named struct, not a bare
+/// `(BearerToken<C>, bool)` tuple, so a caller forwarding this through two
+/// more hops (`resolve_sign_zk_ticket`/`resolve_pre_zk_ticket`, then each
+/// service's own dispatch) can't mix up which field means what.
+pub struct TicketAuthResolution<C> {
+    pub token: BearerToken<C>,
+    pub require_acp: bool,
+}
+
 /// Independently verifies a ticket-authenticated request's evidence
 /// against the caller's own bulletin read of the target's registered
 /// `ZkTicketAuth` — never trusting a relay's/leader's word that this
 /// already passed. The one, shared place Sign's and PRE's own ingress and
-/// coordinator call sites all route through; its result is handed to
-/// `orbis-node`'s own `resolve_request_auth` as that function's
-/// highest-priority, already-resolved `zk_ticket` branch.
+/// coordinator call sites all route through; the returned token is handed
+/// to `orbis-node`'s own `resolve_request_auth` as that function's
+/// highest-priority, already-resolved `zk_ticket` branch, while
+/// `require_acp` tells the caller whether it additionally needs to
+/// resolve and verify a second identity before treating the request as
+/// authorized — see `TicketAuthResolution`'s own doc comment.
 ///
 /// `ring_id` is supplied by the caller rather than resolved here, since
 /// Sign and PRE each already read it through their own, differently-shaped
@@ -78,7 +95,7 @@ pub async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
     evidence: &ZkTicketEvidence,
     restrictions: E::Restrictions,
     current_time: u64,
-) -> Result<BearerToken<E::Claims>, String> {
+) -> Result<TicketAuthResolution<E::Claims>, String> {
     let registered_record = bulletin
         .zk_ticket_auth(target_object_id.to_string())
         .await
@@ -101,7 +118,10 @@ pub async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
         current_time,
     )
     .map_err(|e| e.to_string())?;
-    Ok(token)
+    Ok(TicketAuthResolution {
+        token,
+        require_acp: registered.require_acp,
+    })
 }
 
 #[cfg(test)]
@@ -118,6 +138,7 @@ mod tests {
                 circuit_version: 1,
                 verifying_key: hex::encode([2u8; 16]),
                 proving_artifacts_digest: Some(hex::encode([3u8; 8])),
+                require_acp: false,
             },
         }
     }
@@ -134,6 +155,15 @@ mod tests {
             converted.verifier.proving_artifacts_digest,
             Some(vec![3u8; 8])
         );
+        assert!(!converted.require_acp);
+    }
+
+    #[test]
+    fn converts_a_record_with_require_acp_true() {
+        let mut record = sample_record();
+        record.payload.require_acp = true;
+        let converted = zk_ticket_auth_from_record(record).unwrap();
+        assert!(converted.require_acp);
     }
 
     #[test]

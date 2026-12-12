@@ -596,6 +596,11 @@ pub enum SubCommands {
         /// Content-addressed digest (hex) of this configuration's proving artifacts
         #[clap(long)]
         proving_artifacts_digest: Option<String>,
+        /// Require a redemption against this object to also carry and
+        /// independently verify a second, ACP-resolvable identity alongside
+        /// the ticket (see docs/zk-ticket-authorization.md)
+        #[clap(long)]
+        require_acp: bool,
     },
     /// Delete the ZK ticket-authorization side-record for an existing
     /// KeyDerivation or Document
@@ -1191,6 +1196,7 @@ async fn main() -> Result<()> {
             circuit_version,
             verifying_key,
             proving_artifacts_digest,
+            require_acp,
         } => {
             let signing_key = network.require_signing_key()?;
             set_zk_ticket_auth(
@@ -1201,6 +1207,7 @@ async fn main() -> Result<()> {
                 circuit_version,
                 verifying_key,
                 proving_artifacts_digest,
+                require_acp,
                 network.chain_config(),
                 &signing_key,
             )

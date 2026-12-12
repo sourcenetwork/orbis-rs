@@ -421,6 +421,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context.clone(),
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -565,6 +566,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             second_reader_auth_context,
+            None,
         )
         .await;
 
@@ -1220,6 +1222,7 @@ async fn test_pre_with_large_secret() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -1389,6 +1392,7 @@ async fn test_pre_fails_with_wrong_key() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -1542,6 +1546,7 @@ async fn test_pre_fails_with_invalid_jwt_token() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -1765,6 +1770,7 @@ async fn test_pre_fails_with_forged_webauthn_assertion() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -1941,6 +1947,7 @@ async fn test_pre_fails_with_mismatched_jwt_claims() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -2340,6 +2347,7 @@ async fn test_pre_fails_with_wrong_derivation() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE with correct derivation should succeed");
@@ -2549,6 +2557,7 @@ async fn test_pre_fails_with_bad_proof() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -2716,6 +2725,7 @@ async fn test_pre_rejects_peers_with_mismatched_pinned_generation() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -2895,6 +2905,7 @@ async fn test_pre_with_defra_stored_delivery_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("Defra-backed PRE should succeed");
@@ -3149,6 +3160,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
             },
             test_report_binding(&bulletin, &ring, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 

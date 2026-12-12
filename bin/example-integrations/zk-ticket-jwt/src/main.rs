@@ -45,7 +45,7 @@ use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
 use crypto::r#trait::{EncryptionProof, ThresholdSigner};
-use crypto::{CryptoDeserialize, CryptoSerialize, GroupAffine, SignImpl};
+use crypto::{CryptoDeserialize, CryptoSerialize, GroupAffine, ScalarField, SignImpl};
 use orbis_dev_cluster::native_admin;
 use orbis_sdk::{OrbisClient, SdkError};
 use orbis_zk_ticket_core::{PreTicketRestrictions, SignTicketRestrictions, ZkTicket};
@@ -159,6 +159,17 @@ struct AppState {
     /// originally-minted token's 3600s TTL passed).
     defra_owner_identity: identity::RawIdentity,
     defra_setup: provision::DefraSetup,
+    /// Ephemeral PRE reader keypairs the browser has asked this backend to
+    /// generate ahead of time (via `prepare_pre_reader_key`) but not yet
+    /// redeemed, keyed by a random, single-use `reader_key_id`. Exists only
+    /// for `require_acp=true` PRE redemptions: the browser's own identity
+    /// JWT has to commit to `rdr_pk` in its claims (`PreClaims` binds the
+    /// JWT to the exact reader key used), which means the reader keypair
+    /// — normally generated fresh, silently, inside `redeem_pre` itself —
+    /// has to be generated and handed to the browser *first*, so it can
+    /// sign against a known `rdr_pk`, then handed back to `redeem_pre` by
+    /// this id. `require_acp=false` redemptions never touch this map.
+    pre_reader_keys: Mutex<HashMap<String, (ScalarField, GroupAffine)>>,
 }
 
 struct DefraNode {
@@ -250,6 +261,7 @@ async fn main() {
         defra,
         defra_owner_identity: owner_identity,
         defra_setup,
+        pre_reader_keys: Mutex::new(HashMap::new()),
     });
 
     let circuit_dir = manifest_dir().join("../../../crates/zk-ticket/circuits/e2e-setup");
@@ -268,12 +280,18 @@ async fn main() {
             post(register_ticket_auth),
         )
         .route("/api/zk-ticket/redeem-sign", post(redeem_sign))
+        .route("/api/zk-ticket/grant-bob-sign", post(grant_bob_sign_acp))
         .route("/api/documents", get(list_documents).post(create_document))
         .route(
             "/api/zk-ticket/register-commitment-pre",
             post(register_document_ticket_auth),
         )
         .route("/api/zk-ticket/redeem-pre", post(redeem_pre))
+        .route("/api/zk-ticket/grant-bob-pre", post(grant_bob_pre_acp))
+        .route(
+            "/api/zk-ticket/prepare-pre-reader-key",
+            post(prepare_pre_reader_key),
+        )
         .route("/api/verify", post(verify))
         .route("/api/defra/grant", post(defra_grant))
         .route("/api/defra/revoke", post(defra_revoke))
@@ -478,6 +496,14 @@ struct RegisterTicketAuthRequest {
     /// original behavior — every derivation registered against
     /// `state.verifying_key_hex`.
     verifying_key_hex: Option<String>,
+    /// Opts this derivation into the `require_acp` security mode: a
+    /// redemption against it must also carry and independently verify a
+    /// second, ACP-resolvable identity alongside the ticket — see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s own doc
+    /// comment. Defaults to `false` (today's "ticket alone suffices")
+    /// when the request omits it.
+    #[serde(default)]
+    require_acp: bool,
 }
 
 #[derive(Serialize)]
@@ -509,6 +535,7 @@ async fn register_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
+        require_acp: req.require_acp,
     };
     native_admin::set_zk_ticket_auth(&client, &keys, &req.derivation_id, 0, payload)
         .await
@@ -653,6 +680,9 @@ struct RegisterDocumentTicketAuthRequest {
     /// Non-secret — see [`RegisterTicketAuthRequest`]'s identical field.
     owner_secret_commitment_hex: String,
     verifying_key_hex: Option<String>,
+    /// See [`RegisterTicketAuthRequest::require_acp`]'s identical field.
+    #[serde(default)]
+    require_acp: bool,
 }
 
 /// PRE's counterpart to [`register_ticket_auth`] — identical in every
@@ -680,6 +710,7 @@ async fn register_document_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
+        require_acp: req.require_acp,
     };
     native_admin::set_zk_ticket_auth(&client, &keys, &req.object_id, 0, payload)
         .await
@@ -691,6 +722,126 @@ async fn register_document_ticket_auth(
 }
 
 #[derive(Deserialize)]
+struct GrantBobAcpRequest {
+    object_id: String,
+    /// `did:key:z...` for a fresh Ed25519 keypair Bob's browser just
+    /// generated for itself — see `app.js`'s `mintBobIdentity`. Entirely
+    /// independent of the ticket's own one-time key `t`: this is the
+    /// "real, already-ACP-granted identity" `require_acp` demands
+    /// alongside the ticket (see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment),
+    /// never the ticket's own non-ACP-resolvable pseudonym.
+    bob_did: String,
+}
+
+#[derive(Serialize)]
+struct GrantBobAcpResponse {
+    object_id: String,
+    bob_did: String,
+}
+
+/// Grants Bob's own did:key the `sign` relation on `object_id`'s `key`
+/// resource — the normal ACP permission `authorize_sign_request` checks
+/// for a non-ticket request, here granted to the *second* identity a
+/// `require_acp=true` ticket demands alongside itself. Uses the master
+/// key, same as every other admin operation in this app (this demo has
+/// no separate "resource owner" identity of its own — see this file's own
+/// `RESOURCE`/`PERMISSION` doc comment).
+async fn grant_bob_sign_acp(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GrantBobAcpRequest>,
+) -> Result<Json<GrantBobAcpResponse>, ApiError> {
+    derivation_info(&state, &req.object_id)?;
+    let client = VeraClient::new(state.rpc_url.clone());
+    let keys = native_admin::derive_admin_keys(&client)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    // The policy's own relation name, not `PERMISSION` ("sign") — this
+    // app's seeded policy (`orbis-dev-cluster`'s `COMBINED_POLICY_YAML`)
+    // maps relation `signer` to permission `sign` on the `key` resource;
+    // granting the permission name itself as if it were a relation would
+    // silently create a relationship ACP's own policy never defined,
+    // which `check_policy_access` would then never recognize either.
+    const RELATION: &str = "signer";
+    native_admin::grant_relationship(
+        &client,
+        &keys,
+        &state.policy_id,
+        RESOURCE,
+        &req.object_id,
+        RELATION,
+        &req.bob_did,
+    )
+    .await
+    .map_err(ApiError::from_anyhow)?;
+    Ok(Json(GrantBobAcpResponse {
+        object_id: req.object_id,
+        bob_did: req.bob_did,
+    }))
+}
+
+/// PRE's counterpart to [`grant_bob_sign_acp`] — identical except the
+/// `document`/`reader`/`read` resource/relation/permission a stored
+/// document's own policy uses (see `create_document`'s `prepare_secret`
+/// call).
+async fn grant_bob_pre_acp(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GrantBobAcpRequest>,
+) -> Result<Json<GrantBobAcpResponse>, ApiError> {
+    document_info(&state, &req.object_id)?;
+    let client = VeraClient::new(state.rpc_url.clone());
+    let keys = native_admin::derive_admin_keys(&client)
+        .await
+        .map_err(ApiError::from_anyhow)?;
+    native_admin::grant_relationship(
+        &client,
+        &keys,
+        &state.policy_id,
+        "document",
+        &req.object_id,
+        "reader",
+        &req.bob_did,
+    )
+    .await
+    .map_err(ApiError::from_anyhow)?;
+    Ok(Json(GrantBobAcpResponse {
+        object_id: req.object_id,
+        bob_did: req.bob_did,
+    }))
+}
+
+#[derive(Serialize)]
+struct PrepareReaderKeyResponse {
+    reader_key_id: String,
+    rdr_pk_hex: String,
+}
+
+/// First half of a `require_acp=true` PRE redemption — see
+/// `AppState::pre_reader_keys`'s own doc comment for why this round trip
+/// has to happen before the browser can sign its identity JWT. A
+/// `require_acp=false` redemption skips this entirely; `redeem_pre`
+/// generates its reader keypair the usual way (internally, on the single
+/// `submit_pre_with_ticket` call) in that case.
+async fn prepare_pre_reader_key(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<PrepareReaderKeyResponse>, ApiError> {
+    let (reader_sk, reader_pk) = crypto::helpers::generate_keypair()
+        .map_err(|e| ApiError::internal(format!("generate reader keypair: {e}")))?;
+    let reader_pk_bytes = CryptoSerialize::to_bytes(&reader_pk)
+        .map_err(|e| ApiError::internal(format!("serialize reader public key: {e}")))?;
+    let reader_key_id = format!("{:032x}", rand::random::<u128>());
+    state
+        .pre_reader_keys
+        .lock()
+        .expect("pre_reader_keys mutex poisoned")
+        .insert(reader_key_id.clone(), (reader_sk, reader_pk));
+    Ok(Json(PrepareReaderKeyResponse {
+        reader_key_id,
+        rdr_pk_hex: hex::encode(reader_pk_bytes),
+    }))
+}
+
+#[derive(Deserialize)]
 struct RedeemPreRequest {
     object_id: String,
     /// The complete ticket JSON `finish_pre_ticket` produced — exactly
@@ -698,6 +849,16 @@ struct RedeemPreRequest {
     /// alongside them (see that function's own doc comment for why
     /// `ZkTicket` itself has no field for restrictions at all).
     ticket: serde_json::Value,
+    /// Same role as `RedeemSignRequest::bob_jwt` — present only when this
+    /// document's registered `ZkTicketAuth` has `require_acp: true`.
+    #[serde(default)]
+    bob_jwt: Option<String>,
+    /// The id `prepare_pre_reader_key` returned — required alongside
+    /// `bob_jwt` (the reader keypair that call generated is what
+    /// `bob_jwt`'s own claims committed to as `rdr_pk`; this redemption
+    /// must reuse that exact keypair, not a fresh one).
+    #[serde(default)]
+    reader_key_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -706,13 +867,16 @@ struct RedeemPreResponse {
 }
 
 /// Unlike Sign's `redeem_sign`, this *does* go through
-/// `orbis_sdk::OrbisClient::submit_pre_with_ticket` directly (per 2.3's own
-/// design) rather than a raw tonic call — PRE redemption needs a fresh
-/// ephemeral reader keypair generated for this one operation, independent
-/// of the ticket itself, and that SDK function already does exactly that
-/// internally; there is no browser-side equivalent to reuse instead (PRE
-/// has no `build_redemption`, per `crates/zk-ticket/wasm`'s own module doc
-/// comment).
+/// `orbis_sdk::OrbisClient` directly (per 2.3's own design) rather than a
+/// raw tonic call — PRE redemption needs a fresh ephemeral reader keypair
+/// generated for this one operation, independent of the ticket itself,
+/// and the SDK already does exactly that internally; there is no
+/// browser-side equivalent to reuse instead (PRE has no
+/// `build_redemption`, per `crates/zk-ticket/wasm`'s own module doc
+/// comment). `bob_jwt` picks which SDK method: plain
+/// `submit_pre_with_ticket` when absent, `submit_pre_with_ticket_and_jwt`
+/// when present (`require_acp=true`) to additionally attach it as this
+/// request's bearer header.
 async fn redeem_pre(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RedeemPreRequest>,
@@ -728,20 +892,50 @@ async fn redeem_pre(
     let client = OrbisClient::connect(state.orbis_endpoint.clone())
         .await
         .map_err(ApiError::from_sdk_error)?;
-    let plaintext = client
-        .submit_pre_with_ticket(
-            state.chain_id.clone(),
-            state.ring_pk_hex.clone(),
-            req.object_id,
-            None,
-            None,
-            None,
-            None,
-            &ticket,
-            restrictions,
-        )
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    let plaintext = match &req.bob_jwt {
+        Some(bob_jwt) => {
+            let reader_key_id = req.reader_key_id.ok_or_else(|| {
+                ApiError::bad_request("bob_jwt requires reader_key_id from prepare_pre_reader_key")
+            })?;
+            let reader_keypair = state
+                .pre_reader_keys
+                .lock()
+                .expect("pre_reader_keys mutex poisoned")
+                .remove(&reader_key_id)
+                .ok_or_else(|| ApiError::bad_request("unknown or already-used reader_key_id"))?;
+            client
+                .submit_pre_with_ticket_and_jwt(
+                    state.chain_id.clone(),
+                    state.ring_pk_hex.clone(),
+                    req.object_id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &ticket,
+                    restrictions,
+                    bob_jwt,
+                    Some(reader_keypair),
+                )
+                .await
+        }
+        None => {
+            client
+                .submit_pre_with_ticket(
+                    state.chain_id.clone(),
+                    state.ring_pk_hex.clone(),
+                    req.object_id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &ticket,
+                    restrictions,
+                )
+                .await
+        }
+    }
+    .map_err(ApiError::from_sdk_error)?;
     let secret = String::from_utf8(plaintext)
         .map_err(|e| ApiError::internal(format!("decrypted secret is not valid UTF-8: {e}")))?;
     Ok(Json(RedeemPreResponse { secret }))
@@ -775,6 +969,15 @@ struct RedeemSignRequest {
     /// with its own `signing_input`.
     message_hex: String,
     assertion: ZkTicketAssertionRequest,
+    /// A self-signed JWT for Bob's own identity (see `app.js`'s
+    /// `mintBobIdentity`), present only when this derivation's registered
+    /// `ZkTicketAuth` has `require_acp: true` (see
+    /// `RegisterTicketAuthRequest::require_acp`). Attached as this
+    /// request's bearer header alongside the ticket, exactly like a
+    /// normal JWT-authenticated request would carry it — never folded
+    /// into the ticket assertion itself.
+    #[serde(default)]
+    bob_jwt: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -844,15 +1047,24 @@ async fn redeem_sign(
         .await
         .map_err(|e| ApiError::internal(format!("connect to orbis-node: {e}")))?;
     let mut client = proto::v0::sign::sign_service_client::SignServiceClient::new(channel);
+    let start_sign_request = proto::v0::sign::StartSignRequest {
+        message,
+        derivation_id: req.derivation_id,
+        valid_window: None,
+        webauthn_assertion: None,
+        email_assertion: None,
+        zk_ticket_assertion: Some(zk_ticket_assertion),
+    };
+    // `bob_jwt` rides as this request's ordinary bearer header, exactly
+    // like a non-ticket request would carry one — see
+    // `RedeemSignRequest::bob_jwt`'s own doc comment.
+    let tonic_request = match &req.bob_jwt {
+        Some(jwt) => authn::create_authenticated_request(start_sign_request, jwt)
+            .map_err(|e| ApiError::bad_request(format!("invalid bob_jwt: {e}")))?,
+        None => tonic::Request::new(start_sign_request),
+    };
     let response = client
-        .start_sign(tonic::Request::new(proto::v0::sign::StartSignRequest {
-            message,
-            derivation_id: req.derivation_id,
-            valid_window: None,
-            webauthn_assertion: None,
-            email_assertion: None,
-            zk_ticket_assertion: Some(zk_ticket_assertion),
-        }))
+        .start_sign(tonic_request)
         .await
         .map_err(ApiError::from_tonic_status)?
         .into_inner();

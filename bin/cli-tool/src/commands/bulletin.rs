@@ -156,6 +156,7 @@ pub async fn set_zk_ticket_auth(
     circuit_version: u32,
     verifying_key: String,
     proving_artifacts_digest: Option<String>,
+    require_acp: bool,
     config: ChainConfig,
     signing_key_hex: &str,
 ) -> Result<()> {
@@ -167,6 +168,7 @@ pub async fn set_zk_ticket_auth(
             circuit_version,
             verifying_key,
             proving_artifacts_digest,
+            require_acp,
         },
         expected_revision,
         config,
@@ -206,13 +208,14 @@ pub async fn retire_zk_ticket_auth(
 pub async fn read_zk_ticket_auth(object_id: String, config: ChainConfig) -> Result<()> {
     match orbis_sdk::read_zk_ticket_auth(object_id.clone(), config).await? {
         Some(record) => println!(
-            "zk_ticket_auth for {object_id}: revision={} suite_id={} circuit_version={} owner_secret_commitment={} verifying_key={} proving_artifacts_digest={:?}",
+            "zk_ticket_auth for {object_id}: revision={} suite_id={} circuit_version={} owner_secret_commitment={} verifying_key={} proving_artifacts_digest={:?} require_acp={}",
             record.revision,
             record.payload.suite_id,
             record.payload.circuit_version,
             record.payload.owner_secret_commitment,
             record.payload.verifying_key,
             record.payload.proving_artifacts_digest,
+            record.payload.require_acp,
         ),
         None => println!("No zk_ticket_auth installed for object_id={object_id}"),
     }

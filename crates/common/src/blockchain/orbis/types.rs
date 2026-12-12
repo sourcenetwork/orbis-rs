@@ -182,6 +182,8 @@ pub struct ZkTicketAuth {
     pub verifying_key: String,
     #[prost(string, tag = "7")]
     pub proving_artifacts_digest: String,
+    #[prost(bool, tag = "8")]
+    pub require_acp: bool,
 }
 
 /// Node info stored in x/orbis.
@@ -649,6 +651,8 @@ pub struct MsgSetZkTicketAuth {
     pub verifying_key: String,
     #[prost(string, tag = "8")]
     pub proving_artifacts_digest: String,
+    #[prost(bool, tag = "9")]
+    pub require_acp: bool,
 }
 
 impl MsgSetZkTicketAuth {

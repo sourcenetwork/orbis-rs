@@ -11,6 +11,7 @@ readme = "README.md"
 orbis-dev-cluster = { path = "../dev", default-features = false }
 orbis-sdk = { workspace = true, default-features = false, features = ["zk-ticket"] }
 orbis-zk-ticket-core = { workspace = true }
+authn = { path = "../../../crates/authn" }
 crypto = { path = "../../../crates/crypto", default-features = false }
 proto = { path = "../../../crates/proto" }
 vera-client = { workspace = true }
@@ -22,6 +23,7 @@ vera-client = { workspace = true }
 identity = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
 defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
 axum = "0.8"
+rand = { workspace = true }
 # `fs`: serves this app's wasm-pack bundle (`web/pkg/`) and the committed
 # circuit artifacts (`crates/zk-ticket/circuits/e2e-setup/`) as static
 # files for the browser -- see `src/main.rs`'s own doc comment on why

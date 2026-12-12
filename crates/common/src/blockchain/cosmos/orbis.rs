@@ -243,6 +243,7 @@ impl VeraGoClient {
         circuit_version: u64,
         verifying_key: &str,
         proving_artifacts_digest: &str,
+        require_acp: bool,
     ) -> Result<BroadcastResult> {
         let signer = self.require_signer()?;
         let msg = MsgSetZkTicketAuth {
@@ -254,6 +255,7 @@ impl VeraGoClient {
             circuit_version,
             verifying_key: verifying_key.to_string(),
             proving_artifacts_digest: proving_artifacts_digest.to_string(),
+            require_acp,
         };
         self.broadcast_proto_msg_with_gas(
             MsgSetZkTicketAuth::TYPE_URL,

@@ -281,7 +281,7 @@ where
                     self.routes.version,
                 )
                 .await?;
-                let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+                let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
                     Some(
                         resolve_sign_zk_ticket(
                             &*self.app_state.bulletin,
@@ -298,6 +298,8 @@ where
                 } else {
                     None
                 };
+                let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+                let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
                 let token: BearerToken<SignClaims> = crate::helpers::auth::resolve_request_auth::<
                     authn::endpoints::sign::SignEndpoint,
                 >(
@@ -318,12 +320,19 @@ where
                 .await
                 .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
-                // Ticket-authenticated requests never run ACP at all (deliberate
-                // design choice) — the verified proof plus the target's registered
-                // `ZkTicketAuth` plus the ticket-possession signature already *is*
-                // the complete authorization — and their single-use enforcement is
-                // the separate `TicketSpendCache` (reserved in the service layer's
-                // `authenticate_sign_request`), not this JWT-specific JTI guard.
+                // Ticket-authenticated requests whose registered `ZkTicketAuth`
+                // leaves `require_acp` at its default `false` never run ACP at
+                // all (deliberate design choice) — the verified proof plus the
+                // target's registered `ZkTicketAuth` plus the ticket-possession
+                // signature already *is* the complete authorization — and their
+                // single-use enforcement is the separate `TicketSpendCache`
+                // (reserved in the service layer's `authenticate_sign_request`),
+                // not this JWT-specific JTI guard. A `require_acp=true` ticket
+                // additionally needs a second, independently resolved real
+                // identity — never trusting the leader's resolution of it either
+                // — checked against ACP exactly like the no-ticket branch below,
+                // just substituting that secondary identity for the primary one
+                // throughout (see `ZkTicketAuth::require_acp`'s doc comment).
                 if ctx.zk_ticket_assertion.is_none() {
                     let actor_id =
                         request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
@@ -423,6 +432,112 @@ where
                         .check_and_record(
                             &token.jwt_id,
                             token.expiration_time,
+                            "sign_nonce_request",
+                        )
+                        .await
+                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                } else if require_acp {
+                    let secondary_token: BearerToken<SignClaims> =
+                        crate::helpers::auth::resolve_request_auth::<
+                            authn::endpoints::sign::SignEndpoint,
+                        >(
+                            &fields,
+                            None,
+                            ctx.token_string.as_deref(),
+                            ctx.webauthn_assertion.as_ref(),
+                            self.app_state.webauthn_rp_id.as_deref(),
+                            self.app_state.webauthn_origin.as_deref(),
+                            ctx.email_assertion.as_ref(),
+                            self.app_state.email_authenticator.as_deref(),
+                            self.app_state.email_dns_cache.as_deref(),
+                            current_time,
+                            MAX_TOKEN_LIFETIME_SECS,
+                            MAX_JWT_BYTES,
+                            JWT_CLOCK_SKEW_LEEWAY_SECS,
+                        )
+                        .await
+                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                    let actor_id = request_actor(
+                        &secondary_token,
+                        ring_payload.trusted_auth_relay_dids.as_deref(),
+                    )
+                    .map_err(SignError::Unauthorized)?;
+                    if let Err(error) = check_policy_access(
+                        &*self.app_state.authz,
+                        &key_derivation,
+                        derivation_id,
+                        &actor_id,
+                        valid_window.clone(),
+                    )
+                    .await
+                    {
+                        if let SignError::Unauthorized(_) = &error {
+                            if let Some(statement) = &ctx.relay_statement {
+                                let chain_id = self.app_state.bulletin.chain_id();
+                                let relay_request_id =
+                                    request_id.strip_prefix("nonce-").unwrap_or(&request_id);
+                                let binding = RelayRequestBinding {
+                                    ring: ring_payload.clone(),
+                                    ring_id: key_derivation.ring_id.clone(),
+                                    protocol_version: self.routes.version,
+                                    chain_id,
+                                    request_id: relay_request_id.to_string(),
+                                    origin_protocol: "sign".to_string(),
+                                    actor_id: actor_id.clone(),
+                                    object_id: derivation_id.clone(),
+                                    user_signed_at: secondary_token.issued_time,
+                                    valid_window: valid_window.clone(),
+                                    timestamp: RelayRequestTimestampBinding::SignPolicy,
+                                    from_node_id,
+                                    document_inline: false,
+                                };
+                                match validate_relay_request_binding(statement, binding) {
+                                    Ok(()) => {
+                                        let timestamp = valid_window.as_ref().map(|_| current_time);
+                                        let checked_at_permission = AccessCheckRequest::new(
+                                            key_derivation.policy_id.clone(),
+                                            key_derivation.resource.clone(),
+                                            derivation_id.clone(),
+                                            key_derivation.permission.clone(),
+                                            None,
+                                            timestamp,
+                                            valid_window.clone(),
+                                        )
+                                        .to_bytes()
+                                        .map_err(|e| {
+                                            SignError::AuthZ(format!(
+                                                "Error formatting access request: {}",
+                                                e
+                                            ))
+                                        })?;
+                                        report_unauthorized_relay::<D, S>(
+                                            self.app_state.clone(),
+                                            self.routes,
+                                            statement.clone(),
+                                            ctx.relay_signature.clone(),
+                                            current_time,
+                                            None,
+                                            checked_at_permission,
+                                        )
+                                        .await;
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            request_id = %request_id,
+                                            %error,
+                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign nonce request (require_acp secondary identity)"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        return Err(error);
+                    }
+                    self.app_state
+                        .jti_guard
+                        .check_and_record(
+                            &secondary_token.jwt_id,
+                            secondary_token.expiration_time,
                             "sign_nonce_request",
                         )
                         .await
@@ -672,7 +787,7 @@ where
             self.routes.version,
         )
         .await?;
-        let zk_ticket_result = if let Some(ticket) = &ctx.zk_ticket_assertion {
+        let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
             Some(
                 resolve_sign_zk_ticket(
                     &*self.app_state.bulletin,
@@ -689,6 +804,8 @@ where
         } else {
             None
         };
+        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
         let token: BearerToken<SignClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
                 &fields,
@@ -820,6 +937,112 @@ where
                     &fields.message_sha256,
                 )
                 .await?;
+
+                // `require_acp`: the ticket alone is not enough — a second,
+                // independently resolved real identity must also hold the
+                // normal ACP grant. Never trust the leader's resolution of
+                // it either: re-derive it here from `ctx`'s own
+                // token_string/webauthn_assertion/email_assertion, already
+                // forwarded on the wire regardless of which evidence won.
+                // Same ACP-check-then-relay-attribution-then-JTI shape as
+                // the `None` branch above, substituting this secondary
+                // identity for the primary one throughout.
+                if require_acp {
+                    let secondary_token: BearerToken<SignClaims> =
+                        crate::helpers::auth::resolve_request_auth::<
+                            authn::endpoints::sign::SignEndpoint,
+                        >(
+                            &fields,
+                            None,
+                            ctx.token_string.as_deref(),
+                            ctx.webauthn_assertion.as_ref(),
+                            self.app_state.webauthn_rp_id.as_deref(),
+                            self.app_state.webauthn_origin.as_deref(),
+                            ctx.email_assertion.as_ref(),
+                            self.app_state.email_authenticator.as_deref(),
+                            self.app_state.email_dns_cache.as_deref(),
+                            current_time,
+                            MAX_TOKEN_LIFETIME_SECS,
+                            MAX_JWT_BYTES,
+                            JWT_CLOCK_SKEW_LEEWAY_SECS,
+                        )
+                        .await
+                        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+                    let actor_id = request_actor(
+                        &secondary_token,
+                        ring_payload.trusted_auth_relay_dids.as_deref(),
+                    )
+                    .map_err(SignError::Unauthorized)?;
+                    if let Err(error) = check_policy_access(
+                        &*self.app_state.authz,
+                        &key_derivation,
+                        derivation_id,
+                        &actor_id,
+                        valid_window.clone(),
+                    )
+                    .await
+                    {
+                        if let SignError::Unauthorized(_) = &error {
+                            if let Some(statement) = &ctx.relay_statement {
+                                let chain_id = self.app_state.bulletin.chain_id();
+                                let binding = RelayRequestBinding {
+                                    ring: ring_payload.clone(),
+                                    ring_id: key_derivation.ring_id.clone(),
+                                    protocol_version: self.routes.version,
+                                    chain_id,
+                                    request_id: request_id.to_string(),
+                                    origin_protocol: "sign".to_string(),
+                                    actor_id: actor_id.clone(),
+                                    object_id: derivation_id.clone(),
+                                    user_signed_at: secondary_token.issued_time,
+                                    valid_window: valid_window.clone(),
+                                    timestamp: RelayRequestTimestampBinding::SignPolicy,
+                                    from_node_id,
+                                    document_inline: false,
+                                };
+                                match validate_relay_request_binding(statement, binding) {
+                                    Ok(()) => {
+                                        let timestamp = valid_window.as_ref().map(|_| current_time);
+                                        let checked_at_permission = AccessCheckRequest::new(
+                                            key_derivation.policy_id.clone(),
+                                            key_derivation.resource.clone(),
+                                            derivation_id.clone(),
+                                            key_derivation.permission.clone(),
+                                            None,
+                                            timestamp,
+                                            valid_window.clone(),
+                                        )
+                                        .to_bytes()
+                                        .map_err(|e| {
+                                            SignError::AuthZ(format!(
+                                                "Error formatting access request: {}",
+                                                e
+                                            ))
+                                        })?;
+                                        report_unauthorized_relay::<D, S>(
+                                            self.app_state.clone(),
+                                            self.routes,
+                                            statement.clone(),
+                                            ctx.relay_signature.clone(),
+                                            current_time,
+                                            None,
+                                            checked_at_permission,
+                                        )
+                                        .await;
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            request_id = %request_id,
+                                            %error,
+                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign request (require_acp secondary identity)"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
             }
         }
 

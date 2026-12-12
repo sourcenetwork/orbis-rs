@@ -179,6 +179,23 @@ pub struct ZkTicketAuth {
     /// `C = H(protocol_domain, account_scope, K)` — computed and installed
     /// by the owner; this crate never sees `K` itself.
     pub owner_secret_commitment: Vec<u8>,
+    /// When true, a redemption against this object must *also* carry and
+    /// independently verify a second, ACP-resolvable identity (JWT,
+    /// WebAuthn, or email — whichever this object's non-ticket path
+    /// already accepts) alongside the ticket itself. The ticket still
+    /// proves delegation (e.g. Alice issued it); this proves the holder's
+    /// own, already-ACP-granted identity (e.g. Bob's own key). The
+    /// consuming node's ACP policy check then runs against *that*
+    /// identity's resolved actor id — never against this ticket's own
+    /// `zk-ticket:{hex(ticket_id)}` pseudonym, which is not and can never
+    /// be an ACP-resolvable DID (see `docs/zk-ticket-authorization.md`'s
+    /// "Ticket admission deliberately skips ACP entirely"). A sibling of
+    /// `owner_secret_commitment`, not nested in `verifier`: this is about
+    /// whether ACP additionally applies, not about proof verification,
+    /// which is completely unaffected by this field either way. `false`
+    /// (the default) is today's unchanged "ticket alone suffices"
+    /// behavior.
+    pub require_acp: bool,
     pub verifier: ZkVerifierConfig,
 }
 

@@ -558,6 +558,134 @@ impl OrbisClient {
         .await
     }
 
+    /// Calls `PreService.StartPre` carrying *both* a ZK ticket and a bearer
+    /// JWT at once — exercises the `require_acp` opt-in mode (see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment):
+    /// `object_id`'s registered config demands a second, real identity
+    /// alongside the ticket, and `bob_jwt` is a complete, already-signed
+    /// JWT for that identity (already ACP-granted independently of the
+    /// ticket) — a `BearerToken<PreClaims>` matching this exact
+    /// `object_id`/`rdr_pk`/`derivation`/`salt`, signed by whatever key
+    /// minted it. Takes the finished token rather than a
+    /// [`JwtIdentitySigner`] (unlike [`OrbisClient::request_pre_with_jwt`])
+    /// so a caller that only ever holds an already-signed string — e.g.
+    /// one a browser produced itself, never handing its signing key to
+    /// this process — can use it too. Everything else — the ticket
+    /// redemption, the reader-authorization transcript bound to the
+    /// *ticket's* identity (reader authorization is orthogonal to
+    /// `require_acp` by design, unaffected either way) — mirrors
+    /// [`OrbisClient::submit_pre_with_ticket`] exactly.
+    ///
+    /// `reader_keypair`: `None` generates a fresh one internally, same as
+    /// every other PRE submit method. `Some` lets a caller supply one
+    /// generated earlier instead — needed when `bob_jwt`'s own claims had
+    /// to commit to `rdr_pk` *before* this call (`PreClaims` binds the
+    /// identity JWT to the exact reader key used, so a caller that mints
+    /// its own JWT rather than handing this method a signer to mint one
+    /// internally must already know `rdr_pk` first — see
+    /// `zk-ticket-jwt`'s `redeem_pre`/`prepare_pre_reader_key` for exactly
+    /// this case).
+    #[cfg(feature = "zk-ticket")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_pre_with_ticket_and_jwt(
+        &self,
+        chain_id: String,
+        ring_pk: String,
+        object_id: String,
+        derivation: Option<Vec<u8>>,
+        salt: Option<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &orbis_zk_ticket_core::ZkTicket,
+        restrictions: orbis_zk_ticket_core::PreTicketRestrictions,
+        bob_jwt: &str,
+        reader_keypair: Option<(Fr, G1Affine)>,
+    ) -> Result<Vec<u8>> {
+        let (reader_sk_scalar, reader_pk_point) = match reader_keypair {
+            Some(keypair) => keypair,
+            None => crypto::helpers::generate_keypair()
+                .map_err(|e| SdkError::Crypto(format!("failed to generate reader keypair: {e}")))?,
+        };
+        let reader_pk_bytes = CryptoSerialize::to_bytes(&reader_pk_point).map_err(|e| {
+            SdkError::Encoding(format!("failed to serialize reader public key: {e}"))
+        })?;
+
+        let fields = authn::endpoints::pre::PreFields {
+            object_id: object_id.clone(),
+            rdr_pk: reader_pk_bytes.clone(),
+            derivation: derivation.clone(),
+            salt: salt.clone(),
+        };
+        let evidence =
+            ticket.redeem::<authn::endpoints::pre::PreEndpoint>(&fields, restrictions.clone());
+        let zk_ticket_assertion = Some(orbis_zk_ticket_core::pre_wire::assertion_to_proto(
+            &evidence,
+            &restrictions,
+        ));
+
+        let ring_pk_bytes = hex::decode(&ring_pk)
+            .map_err(|e| SdkError::Encoding(format!("failed to decode ring_pk hex: {e}")))?;
+        let valid_window_binding = match (valid_window_start, valid_window_end) {
+            (Some(start), Some(end)) => Some(ValidWindowBinding { start, end }),
+            _ => None,
+        };
+        let ticket_issuer = format!("zk-ticket:{}", hex::encode(&evidence.ticket_id));
+        let reader_auth_context = ReaderAuthorizationContext {
+            chain_id,
+            ring_pk: ring_pk_bytes.clone(),
+            jwt_issuer: ticket_issuer.clone(),
+            jwt_subject: None,
+            resolved_actor: ticket_issuer,
+            jwt_id: hex::encode(&evidence.nonce),
+            jwt_issued_time: 0,
+            jwt_expiration_time: evidence.redemption_deadline,
+            jwt_not_before: None,
+            object_id: object_id.clone(),
+            recipient_pk: reader_pk_bytes.clone(),
+            derivation: derivation.clone(),
+            salt: salt.clone(),
+            valid_window: valid_window_binding,
+            audit_target_object_id: None,
+        };
+        let rdr_pk_signature = ThresholdDealerNode::sign_reader_authorization(
+            &reader_sk_scalar,
+            &reader_pk_point,
+            &reader_auth_context,
+        )
+        .map_err(|e| SdkError::Crypto(format!("failed to sign reader authorization: {e}")))?;
+
+        let mut client = PreServiceClient::new(self.channel());
+        let request = StartPreRequest {
+            rdr_pk: reader_pk_bytes,
+            object_id,
+            derivation: derivation.clone(),
+            salt,
+            valid_window: valid_window(valid_window_start, valid_window_end),
+            document: None,
+            rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+                challenge: rdr_pk_signature.challenge,
+                response: rdr_pk_signature.response,
+            }),
+            audit_target_object_id: None,
+            webauthn_assertion: None,
+            email_assertion: None,
+            zk_ticket_assertion,
+        };
+        let tonic_request = create_authenticated_request(request, bob_jwt)
+            .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;
+
+        let response = client.start_pre(tonic_request).await?.into_inner();
+        let pre_response = parse_pre_response(response.encrypted_secret)?;
+
+        decrypt_pre_response(
+            pre_response,
+            reader_sk_scalar,
+            &ring_pk_bytes,
+            derivation.as_deref(),
+        )
+        .await
+    }
+
     /// Runs the on-wire part of a JWT-authenticated PRE request — ephemeral
     /// reader keypair, JWT, signed reader-authorization transcript, the
     /// actual `StartPre` call — and returns the parsed response plus the
