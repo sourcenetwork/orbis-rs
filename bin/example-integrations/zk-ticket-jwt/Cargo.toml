@@ -1,0 +1,56 @@
+[package]
+name = "zk-ticket-jwt"
+description = "ZK-ticket-authorized, defra-verified JWT reference application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+orbis-dev-cluster = { path = "../dev", default-features = false }
+orbis-sdk = { workspace = true, default-features = false, features = ["zk-ticket"] }
+orbis-zk-ticket-core = { workspace = true }
+authn = { path = "../../../crates/authn" }
+crypto = { path = "../../../crates/crypto", default-features = false }
+proto = { path = "../../../crates/proto" }
+vera-client = { workspace = true }
+# Same sibling-repo situation as `defra-orbis-jwt`'s own identical
+# dependencies and doc comment — see that crate's `Cargo.toml` for why
+# `rev`, not `branch`, and why this isn't a reimplementation risk: this
+# app's minted JWT is verified against defradb.rs's own real, patched
+# `identity` crate, not a copy of its logic.
+identity = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
+defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", rev = "59825393f023773c47ff725f9069705a4f0639b6" }
+axum = "0.8"
+rand = { workspace = true }
+# `fs`: serves this app's wasm-pack bundle (`web/pkg/`) and the committed
+# circuit artifacts (`crates/zk-ticket/circuits/e2e-setup/`) as static
+# files for the browser -- see `src/main.rs`'s own doc comment on why
+# ticket issuance/redemption runs client-side instead of through this
+# app's HTTP bridge like every other operation here.
+tower-http = { version = "0.6", features = ["fs"] }
+tokio = { workspace = true }
+tonic = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+bs58 = "0.5"
+anyhow = { workspace = true }
+clap = { version = "4.5", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tempfile = { workspace = true }
+
+[features]
+default = ["bls12-381"]
+# Forwards to `orbis-sdk`/`crypto`'s matching curve backend -- same
+# convention as every other example app's identical comment: hardcoding
+# one here unconditionally would force that backend on for any
+# whole-workspace build, breaking the other backend's build via
+# `crypto`'s own "mutually exclusive" guard.
+bls12-381 = ["orbis-sdk/bls12-381", "crypto/bls12-381", "orbis-dev-cluster/bls12-381"]
+jubjub = ["orbis-sdk/jubjub", "crypto/jubjub", "orbis-dev-cluster/jubjub"]
+
+[lints]
+workspace = true

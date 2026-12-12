@@ -38,6 +38,23 @@ pub struct PolicyContext {
     /// `webauthn_assertion` apply, also with respect to that field. See
     /// `sign::v0::email_auth`.
     pub email_assertion: Option<orbis_email::EmailEvidence>,
+    /// ZK-ticket-authorized signing evidence, in place of `token_string` —
+    /// same mutual-exclusivity and re-verification notes as
+    /// `webauthn_assertion` apply, with one exception: `token_string`/
+    /// `webauthn_assertion`/`email_assertion` are *not* necessarily `None`
+    /// here. Normally this field's presence means ACP was never run for
+    /// this request at all (see
+    /// `crate::helpers::auth::resolve_request_auth`'s own doc comment) —
+    /// but when the ticket's own registered `ZkTicketAuth.require_acp` is
+    /// set, one of those three fields is also required, carries a second,
+    /// real identity, and ACP *does* run, against that identity — a peer
+    /// resolves it the normal (non-ticket) way, from whichever of
+    /// `token_string`/`webauthn_assertion`/`email_assertion` the caller
+    /// sent alongside this field, exactly like `coordinator::handlers`'
+    /// own `require_acp` branches do. Every peer re-verifies the proof
+    /// itself, not a trust claim that ACP already passed — same for the
+    /// secondary identity when present. See `orbis_zk_ticket_core::sign_wire`.
+    pub zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
     /// SHA-256 of the message being signed, computed once at stage 1.
     /// FROST's Round 1 (`handle_nonce_request`) has no message bytes of its
     /// own to hash — the JWT path defers message checking to Round 2, but

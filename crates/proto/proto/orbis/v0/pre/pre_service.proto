@@ -117,6 +117,64 @@ message EmailAssertion {
   bytes nonce = 5;
 }
 
+// Restrictions a ZK ticket grant places on PRE redemption. Authorizing
+// "the specified document" is this request's own `object_id`, not a field
+// here; this message only carries the *operation-specific* restriction the
+// spec calls out — recipient selection. See
+// `orbis_zk_ticket_core::PreTicketRestrictions`.
+message PreTicketRestrictions {
+  // Pins redemption to one specific reader key. Absent leaves the
+  // recipient unknown until redemption — distinct from this request's own
+  // ephemeral `rdr_pk`, which PRE already requires fresh on every call;
+  // see docs/zk-ticket-authorization.md's "PRE" section.
+  optional bytes allowed_reader_pubkey = 1;
+}
+
+// A ZK ticket redemption authorizing a PRE decrypt request in place of a
+// JWT/WebAuthn/email — see docs/zk-ticket-authorization.md. Unlike those
+// persistent-identity mechanisms, a ticket authenticates one single-use
+// grant Alice (the document's owner) already issued, not a reusable actor;
+// it carries only the ticket-specific fields
+// `orbis_zk_ticket_core::GrantAuthorizationStatement` needs beyond what's
+// already on this request (`object_id`) or what nodes resolve themselves
+// from registered configuration (network/ring context, the owner's
+// `account_scope`) — never trusted from the request, same reasoning as
+// every other field `WebAuthnAssertion` already omits for the same reason.
+// The ticket signature here proves ticket possession only — it does not
+// replace `ReaderAuthorizationSignature`, which separately proves
+// possession of `rdr_pk`'s own private key; both are verified
+// independently against this request's own reconstructed context. Same
+// shape as `orbis.v0.sign.ZkTicketAssertion` — kept as its own message per
+// service, matching this file's own `TimestampRange` precedent.
+message ZkTicketAssertion {
+  // Stable ticket identifier Alice chose at issuance.
+  bytes ticket_id = 1;
+  // The ticket's own public key `T`; Bob signs the redemption with the
+  // matching private key `t` — see `ticket_signature` below.
+  bytes ticket_pubkey = 2;
+  // Revision of the target's registered `ZkTicketAuth` config this grant
+  // was authorized against.
+  uint64 config_revision = 3;
+  // Unix seconds; redemption is rejected once `now` passes this.
+  uint64 redemption_deadline = 4;
+  // Per-grant randomness, part of what the proof binds.
+  bytes nonce = 5;
+  // Alice's ZK proof that she knows the secret `K` matching the target's
+  // registered commitment, over the complete canonical grant.
+  bytes proof = 6;
+  // Caller-supplied anti-replay tag the proof binds to the grant and
+  // Alice's secret — only someone who knows `K` can produce it. A
+  // successful verification makes this safe to use as the redemption
+  // digest the node-local `TicketSpendCache` records (see the
+  // implementation plan's 0.6 — not chain state).
+  bytes redemption_tag = 7;
+  // Bob's signature, with `ticket_pubkey`, over the exact redemption
+  // request — not redirectable to another request.
+  bytes ticket_signature = 8;
+  // Restrictions this grant places on PRE redemption.
+  PreTicketRestrictions restrictions = 9;
+}
+
 message StartPreRequest {
   // Ephemeral recipient public key for this PRE operation, on either backend.
   // Clients MUST generate a fresh, independent keypair for each new operation;
@@ -154,6 +212,17 @@ message StartPreRequest {
   // Email-authorized decryption: same mutual-exclusivity note as
   // `webauthn_assertion` applies, also with respect to that field.
   optional EmailAssertion email_assertion = 10;
+  // Ticket-authorized decryption. Usually mutually exclusive with the
+  // other three fields the same way they're mutually exclusive with each
+  // other (see `webauthn_assertion`'s note) -- except when the ticket's
+  // own registered `ZkTicketAuth.require_acp` is set, in which case a
+  // request must legitimately carry this *and* one of the other three at
+  // once: the ticket proves delegation, the other field proves the
+  // caller's own, separate, already-ACP-granted identity. Still not
+  // enforced by the message shape itself either way -- see
+  // `resolve_request_auth`'s own doc comment in orbis-node for exactly how
+  // this is dispatched.
+  optional ZkTicketAssertion zk_ticket_assertion = 11;
 }
 
 message StartPreResponse {

@@ -582,6 +582,7 @@ mod tests {
     use bulletin::error::BulletinError;
     use bulletin::r#trait::{
         BulletinKind, BulletinPost, BulletinReportSubmission, RingFinalizationStatus,
+        ZkTicketAuthPayload, ZkTicketAuthRecord,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -731,6 +732,30 @@ mod tests {
         ) -> bulletin::error::Result<Vec<u8>> {
             Ok(Vec::new())
         }
+
+        async fn set_zk_ticket_auth(
+            &self,
+            _object_id: String,
+            _payload: ZkTicketAuthPayload,
+            _expected_revision: u64,
+        ) -> bulletin::error::Result<u64> {
+            unimplemented!("not exercised by this test")
+        }
+
+        async fn retire_zk_ticket_auth(
+            &self,
+            _object_id: String,
+            _expected_revision: u64,
+        ) -> bulletin::error::Result<()> {
+            unimplemented!("not exercised by this test")
+        }
+
+        async fn zk_ticket_auth(
+            &self,
+            _object_id: String,
+        ) -> bulletin::error::Result<Option<ZkTicketAuthRecord>> {
+            unimplemented!("not exercised by this test")
+        }
     }
 
     #[tokio::test]
@@ -848,6 +873,30 @@ mod tests {
             _block_number_nonce: u64,
         ) -> bulletin::error::Result<Vec<u8>> {
             Ok(Vec::new())
+        }
+
+        async fn set_zk_ticket_auth(
+            &self,
+            _object_id: String,
+            _payload: ZkTicketAuthPayload,
+            _expected_revision: u64,
+        ) -> bulletin::error::Result<u64> {
+            unimplemented!("not exercised by this test")
+        }
+
+        async fn retire_zk_ticket_auth(
+            &self,
+            _object_id: String,
+            _expected_revision: u64,
+        ) -> bulletin::error::Result<()> {
+            unimplemented!("not exercised by this test")
+        }
+
+        async fn zk_ticket_auth(
+            &self,
+            _object_id: String,
+        ) -> bulletin::error::Result<Option<ZkTicketAuthRecord>> {
+            unimplemented!("not exercised by this test")
         }
     }
 

@@ -825,6 +825,68 @@ pub async fn fetch_bulletin_payloads_for_version(
     Ok((derivation_payload, ring_payload))
 }
 
+/// Resolves Shape-A's ticket dispatch: enforces `SignTicketRestrictions`
+/// against the live message when one is available (`restriction_subject`
+/// — `None` for FROST Round 1, which only ever has `message_sha256`;
+/// restriction enforcement there is deferred to Round 2's call to this
+/// same function), then independently re-verifies the proof against the
+/// caller-resolved `ring_id`. Feeds straight into
+/// `crate::helpers::auth::resolve_request_auth`'s `zk_ticket` parameter,
+/// unchanged, at all 3 call sites (`authenticate_sign_request`,
+/// `handle_nonce_request`, `authorize_policy_sign_request`).
+pub async fn resolve_sign_zk_ticket(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
+    derivation_id: &str,
+    ring_id: &str,
+    fields: &authn::endpoints::sign::SignFields,
+    assertion: &orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence,
+    restriction_subject: Option<&[u8]>,
+    current_time: u64,
+) -> std::result::Result<
+    orbis_zk_ticket_core::TicketAuthResolution<authn::endpoints::sign::SignClaims>,
+    String,
+> {
+    if let Some(message) = restriction_subject {
+        orbis_zk_ticket_core::enforce_sign_ticket_restrictions(&assertion.restrictions, message)?;
+    }
+    orbis_zk_ticket_core::verify_ticket_evidence::<authn::endpoints::sign::SignEndpoint>(
+        bulletin,
+        verifier,
+        derivation_id,
+        ring_id,
+        fields,
+        &assertion.evidence,
+        assertion.restrictions.clone(),
+        current_time,
+    )
+    .await
+}
+
+/// Reserves `evidence`'s ticket against this node's `TicketSpendCache`,
+/// keyed by the message being signed — see `TicketSpendCache::reserve`'s
+/// own doc comment. Shared by both of Sign's two independent reservation
+/// points: `authenticate_sign_request`'s own guard for this node's later
+/// local signature-share contribution (which has no authorization
+/// recheck of its own), and `authorize_policy_sign_request`'s
+/// independent peer recheck. Both must call this, not just one — see
+/// each call site's own comment on why.
+pub async fn reserve_sign_ticket_spend(
+    ticket_spend_cache: &orbis_zk_ticket_core::TicketSpendCache,
+    evidence: &orbis_zk_ticket_core::ZkTicketEvidence,
+    message_sha256: &[u8],
+) -> Result<()> {
+    ticket_spend_cache
+        .reserve(
+            &hex::encode(&evidence.ticket_id),
+            &hex::encode(message_sha256),
+            evidence.redemption_deadline,
+        )
+        .await
+        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+    Ok(())
+}
+
 pub async fn verify_message_and_get_info_for_version<D: Dkg>(
     message: &[u8],
     local_storage: &impl LocalStorage,

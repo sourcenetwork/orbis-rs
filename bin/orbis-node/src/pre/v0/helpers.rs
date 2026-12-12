@@ -17,6 +17,7 @@ use crypto::context::{
 use crypto::r#trait::{EncryptionProof, PetTag, Secret, ThresholdDealer};
 use crypto::{CryptoDeserialize, GroupAffine as G1Affine, PreImpl as ThresholdDealerNode};
 use network::PeerId;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 async fn fetch_document_payload(
@@ -141,6 +142,35 @@ pub async fn check_policy_access(
     Ok(())
 }
 
+/// PRE's counterpart to `sign::v0::helpers::resolve_sign_zk_ticket` — no
+/// restriction-subject toggle needed, since `rdr_pk` is always available
+/// at both of PRE's Shape-A call sites (`authenticate_pre_request`,
+/// `handle_reencrypt_request`), unlike Sign's FROST Round 1. Feeds
+/// straight into `crate::helpers::auth::resolve_request_auth`'s
+/// `zk_ticket` parameter, unchanged.
+pub async fn resolve_pre_zk_ticket(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
+    object_id: &str,
+    ring_id: &str,
+    fields: &authn::endpoints::pre::PreFields,
+    assertion: &orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence,
+    current_time: u64,
+) -> std::result::Result<orbis_zk_ticket_core::TicketAuthResolution<PreClaims>, String> {
+    orbis_zk_ticket_core::check_reader_pubkey_restriction(&assertion.restrictions, &fields.rdr_pk)?;
+    orbis_zk_ticket_core::verify_ticket_evidence::<authn::endpoints::pre::PreEndpoint>(
+        bulletin,
+        verifier,
+        object_id,
+        ring_id,
+        fields,
+        &assertion.evidence,
+        assertion.restrictions.clone(),
+        current_time,
+    )
+    .await
+}
+
 /// Hex-decodes and deserializes the ring public key.
 ///
 /// Returns both the raw bytes (for forwarding to peers) and the deserialized key.
@@ -227,11 +257,28 @@ pub fn build_ciphertext_context(
 /// `token.jwt_id` must be non-empty: there is no legacy tolerance for a token
 /// minted before `jti` existed, since a request-unbound signature is exactly
 /// the vulnerability this context exists to close.
+///
+/// `is_ticket_authenticated` must be `true` iff `token` came from
+/// `verify_ticket_evidence`'s ZK ticket branch, not the ordinary JWT path.
+/// A ticket-derived `BearerToken::issued_time` is this *server's* wall-clock
+/// arrival time (`verify_ticket_auth` sets it to the `current_time` the
+/// caller was processing the request at — see `orbis_zk_ticket_core`'s own
+/// doc comment), which the client signing `sign_reader_authorization` has no
+/// way to predict before sending the request — unlike every other
+/// ticket-derived field here (`jwt_id`/`jwt_expiration_time`/`jwt_issuer`/
+/// `resolved_actor` all come straight from the ticket's own
+/// `nonce`/`redemption_deadline`/`ticket_id`, which Bob already knows). So
+/// for a ticket-authenticated request this binds a fixed `0` instead of
+/// `token.issued_time` — freshness still comes from `jwt_expiration_time`
+/// (the ticket's `redemption_deadline`) and `jwt_id` (the ticket's `nonce`),
+/// both already bound here; this field was only ever doing transcript
+/// domain-separation, not freshness, in the ticket path.
 #[allow(clippy::too_many_arguments)]
 pub fn build_reader_authorization_context(
     chain_id: String,
     ring_pk_hex: &str,
     token: &BearerToken<PreClaims>,
+    is_ticket_authenticated: bool,
     resolved_actor: &str,
     object_id: &str,
     rdr_pk_bytes: &[u8],
@@ -255,7 +302,11 @@ pub fn build_reader_authorization_context(
         jwt_subject: token.subject_id.clone(),
         resolved_actor: resolved_actor.to_string(),
         jwt_id: token.jwt_id.clone(),
-        jwt_issued_time: token.issued_time,
+        jwt_issued_time: if is_ticket_authenticated {
+            0
+        } else {
+            token.issued_time
+        },
         jwt_expiration_time: token.expiration_time,
         jwt_not_before: token.not_before,
         object_id: object_id.to_string(),
@@ -352,13 +403,47 @@ pub(crate) async fn requires_pet(
         .map_err(|e| PreError::AuthZ(e.to_string()))?)
 }
 
-/// Recheck the grant for this release mode and the document permission before computing a share.
+/// Recheck the grant for this release mode and the document permission
+/// before computing a share.
+///
+/// Ticket-authenticated requests normally never run ACP at all -- same
+/// skip as `authorize_pre_request`'s and `handle_reencrypt_request`'s own
+/// identical guards around their `check_policy_access` calls, unless the
+/// ticket's own registered `ZkTicketAuth.require_acp` is set, in which
+/// case `secondary_actor` is `Some` and this function additionally checks
+/// ACP against that second, real identity -- see `secondary_actor`'s own
+/// doc comment below. This is a fourth, independent call site the other
+/// two didn't cover: a real gap, found via `zk_ticket_pre_scenario.rs`
+/// actually running this path end to end against a 3-node cluster (a
+/// single-node/local-only run never reaches the inter-node share-request
+/// path this guards). The PET-required re-check above is unaffected
+/// either way, matching the other two call sites' own doc comments on
+/// why.
+///
+/// Deliberately the one shared place the `TicketSpendCache` reservation
+/// lives, rather than duplicated at this function's own two call sites
+/// (`coordinator::initiator.rs`'s leader-local path,
+/// `coordinator::handlers.rs`'s peer-response path): this is the single
+/// choke point every PRE share -- local or network -- passes through
+/// right before it's computed, found by tracing where PRE's
+/// leader-local-contribution shortcut (`compute_local_reencryption_share`,
+/// which has no authorization of its own at all) actually gets checked
+/// at all. Putting the reservation anywhere else risked silently missing
+/// one of the two call sites, exactly the mistake almost made while
+/// building this.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
     ring: &RingPayload,
     document: &DocumentPayload,
     ctx: &super::messages::PreRequestContext,
     actor: &str,
+    ticket_spend_cache: &orbis_zk_ticket_core::TicketSpendCache,
+    // `Some` only for a `require_acp=true` ticket whose secondary identity
+    // was already independently resolved and verified by the caller — see
+    // this function's own doc comment above. `None` for every other case,
+    // ticketed or not.
+    secondary_actor: Option<&str>,
 ) -> Result<()> {
     if ring.requires_pet {
         if let Some(target) = ctx.audit_target_object_id.as_deref() {
@@ -390,14 +475,60 @@ pub(super) async fn check_share_access(
             ));
         }
     }
-    check_policy_access(
-        authz,
-        document,
-        &ctx.object_id,
-        actor,
-        ctx.valid_window.clone(),
-    )
-    .await
+    match &ctx.zk_ticket_assertion {
+        None => {
+            check_policy_access(
+                authz,
+                document,
+                &ctx.object_id,
+                actor,
+                ctx.valid_window.clone(),
+            )
+            .await?;
+        }
+        Some(ticket) => {
+            // When the registered `ZkTicketAuth` demands it (see
+            // `ZkTicketAuth::require_acp`'s doc comment), the ticket alone
+            // no longer suffices: a second, independently resolved real
+            // identity must also hold the normal ACP grant, checked here
+            // exactly as the no-ticket branch above checks the primary
+            // one.
+            if let Some(secondary_actor) = secondary_actor {
+                check_policy_access(
+                    authz,
+                    document,
+                    &ctx.object_id,
+                    secondary_actor,
+                    ctx.valid_window.clone(),
+                )
+                .await?;
+            }
+            // the digest is the live `rdr_pk`'s own hash, not `object_id`
+            // (already proof-bound, can't legitimately vary) and not a pinned
+            // `allowed_reader_pubkey` (`check_reader_pubkey_restriction`
+            // already enforces, earlier in the request's lifecycle, that one
+            // matches `rdr_pk` whenever it's set, so hashing `rdr_pk` covers
+            // both the pinned and unconstrained cases identically): unlike Sign's
+            // `message`, PRE's `rdr_pk` is never bound into the proof at all
+            // (`PreEndpoint::request_binding` returns empty --
+            // `ReaderAuthorizationSignature` already covers `object_id`, see
+            // that trait impl's own doc comment), so without this, the same
+            // ticket could be freely redeemed toward any number of different
+            // reader keys. A retry that happens to reuse the identical
+            // `rdr_pk` resumes idempotently; any other `rdr_pk` is a competing
+            // redemption and is rejected here, before this node computes
+            // anything.
+            ticket_spend_cache
+                .reserve(
+                    &hex::encode(&ticket.evidence.ticket_id),
+                    &hex::encode(Sha256::digest(&ctx.rdr_pk_bytes)),
+                    ticket.evidence.redemption_deadline,
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 /// PET exemption never exempts the document's tag-knowledge proof.

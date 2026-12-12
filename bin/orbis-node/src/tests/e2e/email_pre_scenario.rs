@@ -381,6 +381,7 @@ async fn reject_reader_key_swapped_evidence(
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: Some(email_assertion),
+        zk_ticket_assertion: None,
     };
     let status = client
         .start_pre(tonic::Request::new(request))

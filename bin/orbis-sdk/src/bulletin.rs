@@ -16,7 +16,10 @@
 //! `cli-tool`'s own devnet tooling) decides that for itself and passes the
 //! key in explicitly.
 
-use bulletin::r#trait::{Bulletin, BulletinKind, BulletinWriteKind, KeyDerivation, RingPayload};
+use bulletin::r#trait::{
+    Bulletin, BulletinKind, BulletinWriteKind, KeyDerivation, RingPayload, ZkTicketAuthPayload,
+    ZkTicketAuthRecord,
+};
 use bulletin::vera_go::VeraGoBulletin;
 use common::blockchain::{ChainConfig, ChainConfigBuilder, TxSigner, VeraGoClient};
 use crypto::r#trait::ThresholdSigner;
@@ -222,4 +225,57 @@ pub async fn post_key_derivation(
         .map_err(|e| SdkError::Chain(format!("failed to post KeyDerivation: {e}")))?;
 
     Ok((post_id, derived_pk_hex))
+}
+
+/// Installs or updates the ZK ticket-authorization side-record for an
+/// existing `KeyDerivation` or `DocumentPayload` (see
+/// `docs/zk-ticket-authorization.md`) — a direct chain write, like the rest
+/// of this module, not an orbis-node RPC. `signing_key_hex`'s own account
+/// must resolve to the object's own stored `creator_did` (see
+/// `Bulletin::set_zk_ticket_auth`'s own doc comment). `expected_revision`
+/// is a compare-and-swap precondition: 0 to install for the first time,
+/// otherwise the chain's own current revision. Returns the new revision.
+pub async fn set_zk_ticket_auth(
+    object_id: String,
+    payload: ZkTicketAuthPayload,
+    expected_revision: u64,
+    config: ChainConfig,
+    signing_key_hex: &str,
+) -> Result<u64> {
+    let bulletin = signed_bulletin_client(config, signing_key_hex).await?;
+    bulletin
+        .set_zk_ticket_auth(object_id, payload, expected_revision)
+        .await
+        .map_err(|e| SdkError::Chain(format!("failed to set zk ticket auth: {e}")))
+}
+
+/// Deletes the ZK ticket-authorization side-record for an existing
+/// `KeyDerivation` or `DocumentPayload`, authorized the same way as
+/// [`set_zk_ticket_auth`]. `expected_revision` must match the chain's own
+/// current revision.
+pub async fn retire_zk_ticket_auth(
+    object_id: String,
+    expected_revision: u64,
+    config: ChainConfig,
+    signing_key_hex: &str,
+) -> Result<()> {
+    let bulletin = signed_bulletin_client(config, signing_key_hex).await?;
+    bulletin
+        .retire_zk_ticket_auth(object_id, expected_revision)
+        .await
+        .map_err(|e| SdkError::Chain(format!("failed to retire zk ticket auth: {e}")))
+}
+
+/// Reads the ZK ticket-authorization side-record for an object id.
+/// Read-only; no signing key needed. `None` when no record has been
+/// installed for `object_id` -- not an error.
+pub async fn read_zk_ticket_auth(
+    object_id: String,
+    config: ChainConfig,
+) -> Result<Option<ZkTicketAuthRecord>> {
+    let bulletin = bulletin_client(config).await?;
+    bulletin
+        .zk_ticket_auth(object_id)
+        .await
+        .map_err(|e| SdkError::Chain(format!("failed to read zk ticket auth: {e}")))
 }

@@ -37,7 +37,7 @@ use crate::pre::v0::coordinator::{PreCoordinator, PreReportBinding};
 use crate::pre::v0::email_auth;
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads,
+    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
     verify_encryption_binding,
 };
 use crate::pre::v0::messages::PreRequestContext;
@@ -59,6 +59,12 @@ pub(super) struct AuthenticatedPreRequest {
     token_str: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
+    /// Independently resolved, real identity `zk_ticket_assertion`'s own
+    /// registered `ZkTicketAuth::require_acp` demands alongside it — see
+    /// that field's own doc comment for the full design. Mirrors Sign's
+    /// identical field of the same name.
+    pub(super) secondary_token: Option<BearerToken<PreClaims>>,
     pub(super) token: BearerToken<PreClaims>,
     pub(super) object_id: String,
     rdr_pk: Vec<u8>,
@@ -79,6 +85,9 @@ pub(super) struct PreBulletinState {
     is_inline: bool,
     document_evidence: Option<ReportedDocumentEvidence>,
     actor_id: String,
+    /// Mirrors `actor_id`, resolved from `AuthenticatedPreRequest::secondary_token`
+    /// the same way — `None` whenever that field is `None`.
+    secondary_actor_id: Option<String>,
 }
 
 /// Output of stage 3: a request that has passed authentication, bulletin resolution,
@@ -89,6 +98,9 @@ pub(super) struct AuthorizedPreRequest {
     token_str: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
+    secondary_token: Option<BearerToken<PreClaims>>,
+    secondary_actor_id: Option<String>,
     token: BearerToken<PreClaims>,
     object_id: String,
     rdr_pk: Vec<u8>,
@@ -120,6 +132,15 @@ pub(super) struct PreRelaySetup {
     /// re-derived a second time for the same request. Never serialized onto
     /// `PreRequestContext`/the wire; every other node rebuilds its own.
     reader_auth_context: ReaderAuthorizationContext,
+    /// Resolved from `AuthorizedPreRequest::secondary_actor_id` — passed
+    /// into `PreCoordinator::initiate_reencryption` as a new plain
+    /// parameter (never folded into `reader_auth_context`, which is
+    /// cryptographically bound into the reader-authorization signature
+    /// transcript) for the leader-local path's own `check_share_access`
+    /// call, which doesn't independently re-resolve anything — it reuses
+    /// this already-authorized context. See
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment.
+    secondary_actor_id: Option<String>,
 }
 
 /// Rejects an oversized inline document before any JWT or crypto work — mirrors Sign's
@@ -234,7 +255,9 @@ where
         // `EmailAssertion`'s proto doc comments): a WebAuthn- or
         // email-bearing request's bearer header, if any, is never even
         // read, so it can never end up on the wire to peers alongside the
-        // evidence that actually authenticates it.
+        // evidence that actually authenticates it. A ticket's presence no
+        // longer belongs in this OR — see Sign's identical gate in
+        // `sign::v0::service::stages::authenticate_sign_request` for why.
         let has_evidence = request.get_ref().webauthn_assertion.is_some()
             || request.get_ref().email_assertion.is_some();
         let token_str = if has_evidence {
@@ -254,6 +277,10 @@ where
             .email_assertion
             .take()
             .map(email_auth::evidence_from_proto);
+        let zk_ticket_assertion = req
+            .zk_ticket_assertion
+            .take()
+            .map(|a| orbis_zk_ticket_core::pre_wire::assertion_evidence_from_proto(&a));
 
         let fields = authn::endpoints::pre::PreFields {
             object_id: req.object_id.clone(),
@@ -261,9 +288,52 @@ where
             derivation: req.derivation.clone(),
             salt: req.salt.clone(),
         };
+
+        let inline_document = req
+            .document
+            .take()
+            .map(document_payload_from_inline)
+            .transpose()?;
+
+        // A ticket-bearing request needs its own, earlier bulletin read: the
+        // ring id the statement's context needs (`verify_ticket_evidence`
+        // reads the registered `ZkTicketAuth` itself) is read here in stage
+        // 1, ahead of stage 2's normal bulletin resolution (which still
+        // runs its own, separate read afterwards — same shape as Sign's
+        // identical treatment; the minor double read is deliberately
+        // accepted, not engineered around).
+        let zk_ticket_resolution = if let Some(assertion) = &zk_ticket_assertion {
+            let (document_payload, _ring_payload) = resolve_document_and_ring_payloads(
+                &*self.state.bulletin,
+                &req.object_id,
+                self.routes.version,
+                inline_document.clone(),
+            )
+            .await?;
+            Some(
+                resolve_pre_zk_ticket(
+                    &*self.state.bulletin,
+                    &*self.state.zk_ticket_verifier,
+                    &req.object_id,
+                    &document_payload.ring_id,
+                    &fields,
+                    assertion,
+                    current_time,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        // Split off before feeding into `resolve_request_auth` below:
+        // that function only ever needs the bare token, never this flag.
+        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
+
         let token =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
+                zk_ticket_result,
                 token_str.as_deref(),
                 webauthn_assertion.as_ref(),
                 self.state.webauthn_rp_id.as_deref(),
@@ -279,6 +349,38 @@ where
             .await
             .map_err(|e| PreError::Unauthorized(e.to_string()))?;
 
+        // Resolves the *second*, real identity `require_acp` demands,
+        // alongside the ticket itself — see Sign's identical block in
+        // `sign::v0::service::stages::authenticate_sign_request` for the
+        // full rationale.
+        let secondary_token = if require_acp {
+            Some(
+                crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
+                    &fields,
+                    None,
+                    token_str.as_deref(),
+                    webauthn_assertion.as_ref(),
+                    self.state.webauthn_rp_id.as_deref(),
+                    self.state.webauthn_origin.as_deref(),
+                    email_assertion.as_ref(),
+                    self.state.email_authenticator.as_deref(),
+                    self.state.email_dns_cache.as_deref(),
+                    current_time,
+                    MAX_TOKEN_LIFETIME_SECS,
+                    MAX_JWT_BYTES,
+                    JWT_CLOCK_SKEW_LEEWAY_SECS,
+                )
+                .await
+                .map_err(|e| {
+                    PreError::Unauthorized(format!(
+                        "require_acp ticket needs a second, independently verified identity: {e}"
+                    ))
+                })?,
+            )
+        } else {
+            None
+        };
+
         let valid_window = client_valid_window(req.valid_window.map(|w| (w.start, w.end)));
 
         let rdr_pk_signature = req
@@ -290,17 +392,13 @@ where
             })
             .ok_or_else(|| PreError::InvalidInput("Missing rdr_pk_signature".to_string()))?;
 
-        let inline_document = req
-            .document
-            .take()
-            .map(document_payload_from_inline)
-            .transpose()?;
-
         Ok((
             AuthenticatedPreRequest {
                 token_str,
                 webauthn_assertion,
                 email_assertion,
+                zk_ticket_assertion,
+                secondary_token,
                 token,
                 object_id: req.object_id,
                 rdr_pk: req.rdr_pk,
@@ -323,6 +421,7 @@ where
         object_id: &str,
         inline_document: Option<DocumentPayload>,
         token: &BearerToken<PreClaims>,
+        secondary_token: Option<&BearerToken<PreClaims>>,
     ) -> Result<PreBulletinState, PreError> {
         let is_inline = inline_document.is_some();
         let (document_payload, ring_payload) = resolve_document_and_ring_payloads(
@@ -344,6 +443,12 @@ where
         });
         let actor_id = request_actor(token, ring_payload.trusted_auth_relay_dids.as_deref())
             .map_err(PreError::Unauthorized)?;
+        let secondary_actor_id = secondary_token
+            .map(|token| {
+                request_actor(token, ring_payload.trusted_auth_relay_dids.as_deref())
+                    .map_err(PreError::Unauthorized)
+            })
+            .transpose()?;
 
         Ok(PreBulletinState {
             document_payload,
@@ -351,6 +456,7 @@ where
             is_inline,
             document_evidence,
             actor_id,
+            secondary_actor_id,
         })
     }
 
@@ -367,14 +473,42 @@ where
         authenticated: AuthenticatedPreRequest,
         bulletin_state: PreBulletinState,
     ) -> Result<AuthorizedPreRequest, PreError> {
-        check_policy_access(
-            &*self.state.authz,
-            &bulletin_state.document_payload,
-            &authenticated.object_id,
-            &bulletin_state.actor_id,
-            authenticated.valid_window.clone(),
-        )
-        .await?;
+        // Which identity, if any, ACP must check against: `None` for a
+        // `require_acp=false` (today's default) ticket, which skips ACP
+        // entirely as before — the verified ZK proof plus the target's
+        // registered `ZkTicketAuth` plus the ticket-possession signature
+        // already *is* the complete authorization; the independently
+        // resolved secondary identity for a `require_acp=true` one (never
+        // the ticket's own pseudonym — see `ZkTicketAuth::require_acp`'s
+        // doc comment); the primary identity, unchanged, when there's no
+        // ticket at all. The reader-authorization signature check right
+        // below is unaffected either way: it proves possession of the reader private
+        // key, a completely independent fact from ticket possession (see
+        // `crypto::context::ReaderAuthorizationContext`'s own doc comment).
+        let acp_identity: Option<(&str, &BearerToken<PreClaims>)> = match (
+            &authenticated.zk_ticket_assertion,
+            &authenticated.secondary_token,
+        ) {
+            (Some(_), None) => None,
+            (Some(_), Some(secondary)) => Some((
+                bulletin_state
+                    .secondary_actor_id
+                    .as_deref()
+                    .expect("secondary_token implies secondary_actor_id was resolved in stage 2"),
+                secondary,
+            )),
+            (None, _) => Some((bulletin_state.actor_id.as_str(), &authenticated.token)),
+        };
+        if let Some((actor_id, _token)) = acp_identity {
+            check_policy_access(
+                &*self.state.authz,
+                &bulletin_state.document_payload,
+                &authenticated.object_id,
+                actor_id,
+                authenticated.valid_window.clone(),
+            )
+            .await?;
+        }
 
         // Rebuild the request-bound transcript the client's `sign_reader_authorization`
         // call signed, now that the ring key and the id-checked `object_id` are both
@@ -391,6 +525,7 @@ where
             self.state.bulletin.chain_id(),
             &bulletin_state.ring_payload.ring_pk,
             &authenticated.token,
+            authenticated.zk_ticket_assertion.is_some(),
             &bulletin_state.actor_id,
             &authenticated.object_id,
             &authenticated.rdr_pk,
@@ -414,16 +549,23 @@ where
         )
         .map_err(|e| PreError::Unauthorized(format!("Invalid reader authorization: {}", e)))?;
 
-        // Single-use JWT enforcement — see `record_client_jti_after_acp`'s docs for why
-        // this must come after the ACP check above.
-        record_client_jti_after_acp(
-            &self.state.jti_guard,
-            &authenticated.token.jwt_id,
-            authenticated.token.expiration_time,
-            "start_pre",
-        )
-        .await
-        .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        // Single-use JWT enforcement, for whichever identity ACP just ran against
+        // above (`acp_identity`) — see `record_client_jti_after_acp`'s docs for why
+        // this must come after the ACP check. Skipped for a `require_acp=false`
+        // (today's default) ticket-authenticated request: its single-use
+        // enforcement is the separate `TicketSpendCache` mechanism (wired into
+        // `check_share_access`), not this JWT-specific one — same reasoning as the
+        // ACP skip above.
+        if let Some((_actor_id, token)) = acp_identity {
+            record_client_jti_after_acp(
+                &self.state.jti_guard,
+                &token.jwt_id,
+                token.expiration_time,
+                "start_pre",
+            )
+            .await
+            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        }
 
         let secret = deserialize_secret(&bulletin_state.document_payload.document)?;
 
@@ -464,6 +606,9 @@ where
             token_str: authenticated.token_str,
             webauthn_assertion: authenticated.webauthn_assertion,
             email_assertion: authenticated.email_assertion,
+            zk_ticket_assertion: authenticated.zk_ticket_assertion,
+            secondary_token: authenticated.secondary_token,
+            secondary_actor_id: bulletin_state.secondary_actor_id,
             token: authenticated.token,
             object_id: authenticated.object_id,
             rdr_pk: authenticated.rdr_pk,
@@ -618,12 +763,32 @@ where
         // their wire-level default) is safe: `pre::v0::coordinator::handlers`'
         // `report_relay_if_bound` already treats a missing statement as best-effort
         // "nothing to attribute", not an error.
-        let is_ring_member = authorized
-            .ring_payload
-            .peer_node_keys
-            .iter()
-            .any(|key| key == &self.state.node_key);
+        // A `require_acp=false` (today's default) ticket never ran ACP, so
+        // it has no actor_id/ACP timestamp for this statement to attribute
+        // and nothing for a peer's `unauthorized_request` attribution to
+        // react to either — skipped for the same reason a non-ring-member
+        // relay already skips it below. A `require_acp=true` ticket *did*
+        // just run ACP, against its independently resolved secondary
+        // identity, so it gets a statement like any non-ticket request —
+        // just attributed to that secondary identity instead of the
+        // primary one. Mirrors Sign's identical fix in
+        // `sign::v0::service::stages::prepare_sign_relay`.
+        let acp_ran =
+            authorized.zk_ticket_assertion.is_none() || authorized.secondary_token.is_some();
+        let is_ring_member = acp_ran
+            && authorized
+                .ring_payload
+                .peer_node_keys
+                .iter()
+                .any(|key| key == &self.state.node_key);
         let (relay_statement, relay_signature) = if is_ring_member {
+            let (statement_actor_id, statement_user_signed_at) =
+                match (&authorized.secondary_actor_id, &authorized.secondary_token) {
+                    (Some(secondary_actor_id), Some(secondary_token)) => {
+                        (secondary_actor_id.clone(), secondary_token.issued_time)
+                    }
+                    _ => (authorized.actor_id.clone(), authorized.token.issued_time),
+                };
             let (statement, signature) = build_signed_relay_statement(
                 RelayStatementInputs {
                     ring: authorized.ring_payload.clone(),
@@ -633,9 +798,9 @@ where
                     request_id: request_id.clone(),
                     origin_protocol: "pre".to_string(),
                     relayer_node_key: self.state.node_key.clone(),
-                    actor_id: authorized.actor_id,
+                    actor_id: statement_actor_id,
                     object_id: authorized.object_id.clone(),
-                    user_signed_at: authorized.token.issued_time,
+                    user_signed_at: statement_user_signed_at,
                     acp_timestamp: authorized.document_payload.timestamp,
                     valid_window: authorized.valid_window.clone(),
                     document_inline: authorized.is_inline,
@@ -669,6 +834,7 @@ where
             token_string: authorized.token_str,
             webauthn_assertion: authorized.webauthn_assertion,
             email_assertion: authorized.email_assertion,
+            zk_ticket_assertion: authorized.zk_ticket_assertion,
             derivation: authorized.derivation,
             salt: authorized.salt,
             valid_window: authorized.valid_window,
@@ -693,6 +859,7 @@ where
             ctx,
             report_binding,
             reader_auth_context: authorized.reader_auth_context,
+            secondary_actor_id: authorized.secondary_actor_id,
         })
     }
 
@@ -711,6 +878,7 @@ where
                 setup.ctx,
                 setup.report_binding,
                 setup.reader_auth_context,
+                setup.secondary_actor_id,
             )
             .await
     }

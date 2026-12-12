@@ -163,6 +163,29 @@ pub struct KeyDerivation {
     pub permission: String,
 }
 
+/// Owner-authorized, mutable ZK ticket-authorization side-record for one
+/// existing `Document` or `KeyDerivation`, stored in x/orbis. See
+/// `docs/zk-ticket-authorization.md`.
+#[derive(Clone, Message)]
+pub struct ZkTicketAuth {
+    #[prost(string, tag = "1")]
+    pub object_id: String,
+    #[prost(uint64, tag = "2")]
+    pub revision: u64,
+    #[prost(string, tag = "3")]
+    pub owner_secret_commitment: String,
+    #[prost(string, tag = "4")]
+    pub suite_id: String,
+    #[prost(uint64, tag = "5")]
+    pub circuit_version: u64,
+    #[prost(string, tag = "6")]
+    pub verifying_key: String,
+    #[prost(string, tag = "7")]
+    pub proving_artifacts_digest: String,
+    #[prost(bool, tag = "8")]
+    pub require_acp: bool,
+}
+
 /// Node info stored in x/orbis.
 #[derive(Clone, Message)]
 pub struct NodeInfo {
@@ -606,6 +629,62 @@ pub struct MsgStoreKeyDerivationResponse {
     pub key_derivation_id: String,
 }
 
+/// Installs or updates the ZK ticket-authorization side-record for an
+/// existing `Document` or `KeyDerivation`. `expected_revision` is a
+/// compare-and-swap precondition: 0 to install for the first time, or the
+/// revision the caller believes is current to update it.
+#[derive(Clone, Message)]
+pub struct MsgSetZkTicketAuth {
+    #[prost(string, tag = "1")]
+    pub creator: String,
+    #[prost(string, tag = "2")]
+    pub object_id: String,
+    #[prost(uint64, tag = "3")]
+    pub expected_revision: u64,
+    #[prost(string, tag = "4")]
+    pub owner_secret_commitment: String,
+    #[prost(string, tag = "5")]
+    pub suite_id: String,
+    #[prost(uint64, tag = "6")]
+    pub circuit_version: u64,
+    #[prost(string, tag = "7")]
+    pub verifying_key: String,
+    #[prost(string, tag = "8")]
+    pub proving_artifacts_digest: String,
+    #[prost(bool, tag = "9")]
+    pub require_acp: bool,
+}
+
+impl MsgSetZkTicketAuth {
+    pub const TYPE_URL: &'static str = "/vera.orbis.MsgSetZkTicketAuth";
+}
+
+#[derive(Clone, Message)]
+pub struct MsgSetZkTicketAuthResponse {
+    #[prost(uint64, tag = "1")]
+    pub revision: u64,
+}
+
+/// Deletes the ZK ticket-authorization side-record for an existing
+/// `Document` or `KeyDerivation`, authorized the same way as
+/// `MsgSetZkTicketAuth`.
+#[derive(Clone, Message)]
+pub struct MsgRetireZkTicketAuth {
+    #[prost(string, tag = "1")]
+    pub creator: String,
+    #[prost(string, tag = "2")]
+    pub object_id: String,
+    #[prost(uint64, tag = "3")]
+    pub expected_revision: u64,
+}
+
+impl MsgRetireZkTicketAuth {
+    pub const TYPE_URL: &'static str = "/vera.orbis.MsgRetireZkTicketAuth";
+}
+
+#[derive(Clone, Message)]
+pub struct MsgRetireZkTicketAuthResponse {}
+
 #[derive(Clone, Message)]
 pub struct MsgCreateNodeInfo {
     #[prost(string, tag = "1")]
@@ -902,6 +981,22 @@ pub struct QueryKeyDerivationsResponse {
     pub key_derivations: Vec<KeyDerivation>,
     #[prost(message, optional, tag = "2")]
     pub pagination: Option<PageResponse>,
+}
+
+/// Queries the ZK ticket-authorization side-record for a `Document` or
+/// `KeyDerivation` by its object_id.
+#[derive(Clone, Message)]
+pub struct QueryZkTicketAuthRequest {
+    #[prost(string, tag = "1")]
+    pub object_id: String,
+}
+
+/// `zk_ticket_auth` is unset (not an error) when no record has been
+/// installed for `object_id`.
+#[derive(Clone, Message)]
+pub struct QueryZkTicketAuthResponse {
+    #[prost(message, optional, tag = "1")]
+    pub zk_ticket_auth: Option<ZkTicketAuth>,
 }
 
 #[derive(Clone, Message)]

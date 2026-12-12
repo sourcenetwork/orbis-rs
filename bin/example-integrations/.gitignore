@@ -1,3 +1,8 @@
 .env
 .env.*
 !.env.example
+
+# zk-ticket-jwt's wasm-pack bundle -- generated locally by a one-time manual
+# build step (see its own README.md), not committed, same as a `target/`
+# directory.
+web/pkg/

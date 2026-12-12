@@ -47,6 +47,7 @@ pub trait EndpointAuth {
 /// wants to support WebAuthn (or another mechanism) composes this with
 /// that mechanism's own verifier instead — see this module's own doc
 /// comment for where that composition happens.
+#[cfg(feature = "native")]
 pub fn resolve_jwt_auth<E: EndpointAuth>(
     token_str: &str,
     fields: &E::Fields,

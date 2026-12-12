@@ -418,6 +418,31 @@ pub trait BulletinTestDriver {
         permission: &str,
     ) -> String;
 
+    /// Installs or updates the `zk_ticket_auth` side-record for an existing
+    /// object (see `docs/zk-ticket-authorization.md`), authorized as that
+    /// object's own owner -- same authority `register_key_derivation`/
+    /// `register_document` already write under, not a policy grant. Plain
+    /// scalars rather than a typed payload struct (matching
+    /// `register_key_derivation`'s own shape) so this trait signature never
+    /// has to name either backend's own `ZkTicketAuthPayload` type, which
+    /// differ in crate and in one field's integer width. Returns the new
+    /// revision. `expected_revision` is a compare-and-swap precondition: 0
+    /// to install for the first time. `require_acp` installs the opt-in
+    /// mode where a redemption against `object_id` must also carry and
+    /// independently verify a second, ACP-resolvable identity alongside
+    /// the ticket — see `orbis_zk_ticket_core::ZkTicketAuth::require_acp`.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> u64;
+
     /// Announce a committee/threshold change for `ring` and return once the
     /// chain has accepted the *request* — not once the reshare completes;
     /// waiting for completion is a scenario-level concern (same as DKG

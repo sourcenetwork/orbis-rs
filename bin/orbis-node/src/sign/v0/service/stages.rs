@@ -33,6 +33,7 @@ use crate::sign::v0::coordinator::{SignCoordinator, SigningOptions};
 use crate::sign::v0::email_auth;
 use crate::sign::v0::helpers::{
     check_policy_access_at, fetch_bulletin_payloads_for_version, policy_access_timestamp,
+    reserve_sign_ticket_spend, resolve_sign_zk_ticket,
 };
 use crate::sign::v0::messages::{PolicyContext, SignContext};
 use crate::sign::v0::webauthn_auth;
@@ -49,6 +50,14 @@ pub(super) struct AuthenticatedSignRequest {
     token_string: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
+    /// Independently resolved, real identity `zk_ticket_assertion`'s own
+    /// registered `ZkTicketAuth::require_acp` demands alongside it — see
+    /// that field's own doc comment for the full design. `None` whenever
+    /// `zk_ticket_assertion` is `None`, or when it's `Some` but its
+    /// registered config leaves `require_acp` at its default `false`
+    /// (today's unchanged "ticket alone suffices" behavior).
+    pub(super) secondary_token: Option<BearerToken<SignClaims>>,
     /// Computed once here (needed either way: the WebAuthn branch requires
     /// it for verification itself, and it must reach `PolicyContext` so
     /// FROST's Round 1 peer re-check can verify WebAuthn evidence without
@@ -66,6 +75,9 @@ pub(super) struct SignBulletinState {
     key_derivation: KeyDerivation,
     ring_payload: RingPayload,
     actor_id: String,
+    /// Mirrors `actor_id`, resolved from `AuthenticatedSignRequest::secondary_token`
+    /// the same way — `None` whenever that field is `None`.
+    secondary_actor_id: Option<String>,
 }
 
 /// Output of stage 3: a request that has passed authentication, bulletin resolution,
@@ -75,6 +87,9 @@ pub(super) struct AuthorizedSignRequest {
     token_string: Option<String>,
     webauthn_assertion: Option<WebAuthnEvidence>,
     email_assertion: Option<EmailEvidence>,
+    zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
+    secondary_token: Option<BearerToken<SignClaims>>,
+    secondary_actor_id: Option<String>,
     message_sha256: Vec<u8>,
     token: BearerToken<SignClaims>,
     derivation_id: String,
@@ -159,7 +174,12 @@ where
         // `EmailAssertion`'s proto doc comments): a WebAuthn- or
         // email-bearing request's bearer header, if any, is never even
         // read, so it can never end up on the wire to peers alongside the
-        // evidence that actually authenticates it.
+        // evidence that actually authenticates it. A ticket's presence no
+        // longer belongs in this OR: when its registered config sets
+        // `require_acp`, the bearer token (or WebAuthn/email evidence,
+        // whichever is present) is this request's *secondary* identity,
+        // resolved further down — not a competing primary mechanism this
+        // gate should suppress.
         let has_evidence = request.get_ref().webauthn_assertion.is_some()
             || request.get_ref().email_assertion.is_some();
         let token_string = if has_evidence {
@@ -179,15 +199,55 @@ where
             .email_assertion
             .take()
             .map(email_auth::evidence_from_proto);
+        let zk_ticket_assertion = req
+            .zk_ticket_assertion
+            .take()
+            .map(|a| orbis_zk_ticket_core::sign_wire::assertion_evidence_from_proto(&a));
         let message_sha256 = Sha256::digest(&req.message).to_vec();
         let fields = authn::endpoints::sign::SignFields {
             derivation_id: req.derivation_id.clone(),
             message_sha256: message_sha256.clone(),
         };
 
+        // A ticket-bearing request needs its own, earlier bulletin read: the
+        // ring id the statement's context needs (`verify_ticket_evidence`
+        // reads the registered `ZkTicketAuth` itself) is read here in stage
+        // 1, ahead of stage 2's normal bulletin resolution (which still
+        // runs its own, separate read afterwards — the minor double read is
+        // deliberately accepted, not engineered around).
+        let zk_ticket_resolution = if let Some(assertion) = &zk_ticket_assertion {
+            let (key_derivation, _ring_payload) = fetch_bulletin_payloads_for_version(
+                &*self.state.bulletin,
+                &req.derivation_id,
+                false,
+                self.routes.version,
+            )
+            .await?;
+            Some(
+                resolve_sign_zk_ticket(
+                    &*self.state.bulletin,
+                    &*self.state.zk_ticket_verifier,
+                    &req.derivation_id,
+                    &key_derivation.ring_id,
+                    &fields,
+                    assertion,
+                    Some(&req.message),
+                    current_time,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        // Split off before feeding into `resolve_request_auth` below:
+        // that function only ever needs the bare token, never this flag.
+        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
+
         let token =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
                 &fields,
+                zk_ticket_result,
                 token_string.as_deref(),
                 webauthn_assertion.as_ref(),
                 self.state.webauthn_rp_id.as_deref(),
@@ -203,12 +263,71 @@ where
             .await
             .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
+        // Resolves the *second*, real identity `require_acp` demands,
+        // alongside the ticket itself — via the exact same webauthn/
+        // email/JWT dispatch the non-ticket path above already uses
+        // (`None` in the `zk_ticket` slot here, so it falls through to
+        // that, unchanged). Both must succeed, or the whole request
+        // fails — see `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s
+        // own doc comment for why this is never checked against the
+        // ticket's own non-ACP-resolvable pseudonym.
+        let secondary_token = if require_acp {
+            Some(
+                crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
+                    &fields,
+                    None,
+                    token_string.as_deref(),
+                    webauthn_assertion.as_ref(),
+                    self.state.webauthn_rp_id.as_deref(),
+                    self.state.webauthn_origin.as_deref(),
+                    email_assertion.as_ref(),
+                    self.state.email_authenticator.as_deref(),
+                    self.state.email_dns_cache.as_deref(),
+                    current_time,
+                    MAX_TOKEN_LIFETIME_SECS,
+                    MAX_JWT_BYTES,
+                    JWT_CLOCK_SKEW_LEEWAY_SECS,
+                )
+                .await
+                .map_err(|e| {
+                    SignError::Unauthorized(format!(
+                        "require_acp ticket needs a second, independently verified identity: {e}"
+                    ))
+                })?,
+            )
+        } else {
+            None
+        };
+
+        // Reserve this ticket's spend here, in the service layer --
+        // not only in the coordinator's own independent peer-recheck
+        // (`authorize_policy_sign_request`). This node's own local
+        // signature-share contribution (`compute_local_signature_share`)
+        // is computed directly from `resolve_signing_material`, which has
+        // no authorization recheck of its own at all for `SignContext::
+        // Policy` -- it relies entirely on this one, single, upstream
+        // check having already run for this exact request. Without this,
+        // a ticket's single-use enforcement would be silently bypassed
+        // for whichever one of `threshold` shares this node itself
+        // contributes locally, every time this node happens to be the one
+        // a client's request landed on.
+        if let Some(assertion) = &zk_ticket_assertion {
+            reserve_sign_ticket_spend(
+                &self.state.ticket_spend_cache,
+                &assertion.evidence,
+                &message_sha256,
+            )
+            .await?;
+        }
+
         let valid_window = client_valid_window(req.valid_window.map(|w| (w.start, w.end)));
 
         Ok(AuthenticatedSignRequest {
             token_string,
             webauthn_assertion,
             email_assertion,
+            zk_ticket_assertion,
+            secondary_token,
             message_sha256,
             token,
             derivation_id: req.derivation_id,
@@ -224,6 +343,7 @@ where
         &self,
         derivation_id: &str,
         token: &BearerToken<SignClaims>,
+        secondary_token: Option<&BearerToken<SignClaims>>,
     ) -> Result<SignBulletinState, SignError> {
         let (key_derivation, ring_payload) = fetch_bulletin_payloads_for_version(
             &*self.state.bulletin,
@@ -234,50 +354,91 @@ where
         .await?;
         let actor_id = request_actor(token, ring_payload.trusted_auth_relay_dids.as_deref())
             .map_err(SignError::Unauthorized)?;
+        let secondary_actor_id = secondary_token
+            .map(|token| {
+                request_actor(token, ring_payload.trusted_auth_relay_dids.as_deref())
+                    .map_err(SignError::Unauthorized)
+            })
+            .transpose()?;
 
         Ok(SignBulletinState {
             key_derivation,
             ring_payload,
             actor_id,
+            secondary_actor_id,
         })
     }
 
     /// Stage 3 (policy checks): checks on-chain ACP access at a timestamp pinned before
-    /// the check began, then enforces single-use JWT consumption.
+    /// the check began, then enforces single-use JWT consumption — except for a
+    /// ticket-authenticated request, which skips both entirely (deliberate design
+    /// choice): the verified ZK proof plus the target's registered
+    /// `ZkTicketAuth` plus the ticket-possession signature already *is* the complete
+    /// authorization, and single-use enforcement for a ticket is the separate
+    /// `TicketSpendCache` mechanism, not this JWT-specific one.
     ///
-    /// Security-sensitive ordering: `record_client_jti_after_acp` must run *after* the
-    /// ACP check succeeds (see that function's docs) — this stage preserves that order
-    /// so a caller cannot burn a client's one-time JWT against a request ACP would have
-    /// rejected.
+    /// Security-sensitive ordering (non-ticket path): `record_client_jti_after_acp`
+    /// must run *after* the ACP check succeeds (see that function's docs) — this stage
+    /// preserves that order so a caller cannot burn a client's one-time JWT against a
+    /// request ACP would have rejected.
     pub(super) async fn authorize_sign_request(
         &self,
         authenticated: AuthenticatedSignRequest,
         bulletin_state: SignBulletinState,
     ) -> Result<AuthorizedSignRequest, SignError> {
-        // Sign's ACP check only stamps a timestamp when a valid window is present. The
-        // exact timestamp is reused for the relay statement in the next stage so it
-        // cannot drift across a window boundary while JWT/bulletin IO is in flight.
-        let relay_acp_timestamp = policy_access_timestamp(authenticated.valid_window.as_ref())?;
-        check_policy_access_at(
-            &*self.state.authz,
-            &bulletin_state.key_derivation,
-            &authenticated.derivation_id,
-            &bulletin_state.actor_id,
-            authenticated.valid_window.clone(),
-            relay_acp_timestamp,
-        )
-        .await?;
+        // Which identity, if any, ACP must check against: `None` for a
+        // `require_acp=false` (today's default) ticket, which skips ACP
+        // entirely as before; the independently resolved secondary
+        // identity for a `require_acp=true` one (never the ticket's own
+        // pseudonym — see `ZkTicketAuth::require_acp`'s doc comment); the
+        // primary identity, unchanged, when there's no ticket at all.
+        let acp_identity: Option<(&str, &BearerToken<SignClaims>)> = match (
+            &authenticated.zk_ticket_assertion,
+            &authenticated.secondary_token,
+        ) {
+            (Some(_), None) => None,
+            (Some(_), Some(secondary)) => Some((
+                bulletin_state
+                    .secondary_actor_id
+                    .as_deref()
+                    .expect("secondary_token implies secondary_actor_id was resolved in stage 2"),
+                secondary,
+            )),
+            (None, _) => Some((bulletin_state.actor_id.as_str(), &authenticated.token)),
+        };
 
-        // Single-use JWT enforcement — see `record_client_jti_after_acp`'s docs for why
-        // this must come after the ACP check above.
-        record_client_jti_after_acp(
-            &self.state.jti_guard,
-            &authenticated.token.jwt_id,
-            authenticated.token.expiration_time,
-            "start_sign",
-        )
-        .await
-        .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+        let relay_acp_timestamp = match acp_identity {
+            None => None,
+            Some((actor_id, token)) => {
+                // Sign's ACP check only stamps a timestamp when a valid window is present.
+                // The exact timestamp is reused for the relay statement in the next stage so
+                // it cannot drift across a window boundary while JWT/bulletin IO is in flight.
+                let relay_acp_timestamp =
+                    policy_access_timestamp(authenticated.valid_window.as_ref())?;
+                check_policy_access_at(
+                    &*self.state.authz,
+                    &bulletin_state.key_derivation,
+                    &authenticated.derivation_id,
+                    actor_id,
+                    authenticated.valid_window.clone(),
+                    relay_acp_timestamp,
+                )
+                .await?;
+
+                // Single-use JWT enforcement — see `record_client_jti_after_acp`'s docs for
+                // why this must come after the ACP check above.
+                record_client_jti_after_acp(
+                    &self.state.jti_guard,
+                    &token.jwt_id,
+                    token.expiration_time,
+                    "start_sign",
+                )
+                .await
+                .map_err(|e| SignError::Unauthorized(e.to_string()))?;
+
+                relay_acp_timestamp
+            }
+        };
 
         tracing::info!(
             derivation_id = %authenticated.derivation_id,
@@ -293,6 +454,9 @@ where
             token_string: authenticated.token_string,
             webauthn_assertion: authenticated.webauthn_assertion,
             email_assertion: authenticated.email_assertion,
+            zk_ticket_assertion: authenticated.zk_ticket_assertion,
+            secondary_token: authenticated.secondary_token,
+            secondary_actor_id: bulletin_state.secondary_actor_id,
             message_sha256: authenticated.message_sha256,
             token: authenticated.token,
             derivation_id: authenticated.derivation_id,
@@ -358,12 +522,31 @@ where
         // `sign::v0::coordinator::handlers`' `ctx.relay_statement` checks) -- so skipping
         // it here only means this relay can't later be blamed through this one
         // mechanism, never that the relayed request itself is blocked.
-        let is_ring_member = authorized
-            .ring_payload
-            .peer_node_keys
-            .iter()
-            .any(|key| key == &self.state.node_key);
+        // A `require_acp=false` (today's default) ticket never ran ACP, so
+        // it has no actor_id/acp_timestamp for this statement to attribute
+        // and nothing for a peer's `unauthorized_request` attribution to
+        // react to either — skipped for the same reason a non-ring-member
+        // relay already skips it below. A `require_acp=true` ticket *did*
+        // just run ACP, against its independently resolved secondary
+        // identity, so it gets a statement like any non-ticket request —
+        // just attributed to that secondary identity instead of the
+        // primary one.
+        let acp_ran =
+            authorized.zk_ticket_assertion.is_none() || authorized.secondary_token.is_some();
+        let is_ring_member = acp_ran
+            && authorized
+                .ring_payload
+                .peer_node_keys
+                .iter()
+                .any(|key| key == &self.state.node_key);
         let (relay_statement, relay_signature) = if is_ring_member {
+            let (statement_actor_id, statement_user_signed_at) =
+                match (&authorized.secondary_actor_id, &authorized.secondary_token) {
+                    (Some(secondary_actor_id), Some(secondary_token)) => {
+                        (secondary_actor_id.clone(), secondary_token.issued_time)
+                    }
+                    _ => (authorized.actor_id.clone(), authorized.token.issued_time),
+                };
             let (statement, signature) = build_signed_relay_statement(
                 RelayStatementInputs {
                     ring: authorized.ring_payload.clone(),
@@ -373,9 +556,9 @@ where
                     request_id: request_id.clone(),
                     origin_protocol: "sign".to_string(),
                     relayer_node_key: self.state.node_key.clone(),
-                    actor_id: authorized.actor_id,
+                    actor_id: statement_actor_id,
                     object_id: authorized.derivation_id.clone(),
-                    user_signed_at: authorized.token.issued_time,
+                    user_signed_at: statement_user_signed_at,
                     acp_timestamp: authorized.relay_acp_timestamp,
                     valid_window: authorized.valid_window.clone(),
                     document_inline: false,
@@ -403,6 +586,7 @@ where
             token_string: authorized.token_string,
             webauthn_assertion: authorized.webauthn_assertion,
             email_assertion: authorized.email_assertion,
+            zk_ticket_assertion: authorized.zk_ticket_assertion,
             message_sha256: authorized.message_sha256,
             derivation_id: authorized.derivation_id,
             valid_window: authorized.valid_window,

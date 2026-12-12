@@ -37,7 +37,12 @@ async fn wait(
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(proof) = client.read_receipt(id, trusted).await.unwrap() {
-                assert!(proof.verify(id, trusted).unwrap().success());
+                let receipt = proof.verify(id, trusted).unwrap();
+                assert!(
+                    receipt.success(),
+                    "native submission phase={phase:?} refused: {:?}",
+                    receipt.refusal
+                );
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

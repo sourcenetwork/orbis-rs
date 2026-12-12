@@ -1,0 +1,32 @@
+[package]
+name = "orbis-zk-groth16"
+description = "Groth16-over-BLS12-381 verifier for ZK ticket authorization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+readme = "README.md"
+
+# This crate's Arkworks dependencies are pinned at 0.6.x, deliberately not
+# shared with the rest of the workspace (which is on Arkworks 0.4.x, e.g.
+# `crates/crypto`). `taceo-circom-types` -- the only maintained bridge from
+# snarkjs' proof/verifying-key JSON format to Arkworks types -- hard-pins
+# 0.6.x itself, and the two Arkworks major versions produce incompatible
+# Rust types across a crate boundary. `orbis-zk-ticket-core` (the trait this
+# crate implements) stays Arkworks-free by design precisely so this split is
+# possible -- see crates/zk-ticket/circuits/README.md for the full story
+# (confirmed by a hands-on toolchain spike before this crate was written).
+[dependencies]
+orbis-integration-core = { workspace = true }
+orbis-zk-ticket-core = { workspace = true }
+sha2 = { workspace = true }
+serde_json = { workspace = true }
+taceo-circom-types = { version = "0.3", default-features = false, features = ["bls12-381", "full-groth16"] }
+ark-bls12-381 = { version = "0.6", default-features = false, features = ["curve"] }
+ark-ff = { version = "0.6", default-features = false }
+ark-groth16 = { version = "0.6", default-features = false }
+ark-serialize = { version = "0.6", default-features = false }
+ark-snark = { version = "0.6", default-features = false }
+
+[lints]
+workspace = true

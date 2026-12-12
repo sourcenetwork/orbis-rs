@@ -384,6 +384,44 @@ impl TryFrom<NodeInfo> for Vec<u8> {
     }
 }
 
+/// Owner-supplied configuration for `zk_ticket_auth`. See
+/// `docs/zk-ticket-authorization.md`.
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+pub struct ZkTicketAuthPayload {
+    /// `C = H(protocol_domain, account_scope, K)`, hex-encoded. Public -- a
+    /// commitment to the owner's secret `K`, never `K` itself.
+    pub owner_secret_commitment: String,
+    /// Identifies the approved ZK proof suite (e.g. "groth16-bls12-381-v1").
+    pub suite_id: String,
+    /// Identifies the approved circuit construction within `suite_id`.
+    pub circuit_version: u32,
+    /// The verifying key, hex-encoded, in the backend's own canonical form.
+    pub verifying_key: String,
+    /// Content-addressed digest (hex) of this configuration's proving
+    /// artifacts, held in artifact storage elsewhere.
+    pub proving_artifacts_digest: Option<String>,
+    /// When true, a redemption against this object must *also* carry and
+    /// independently verify a second, ACP-resolvable identity (JWT,
+    /// WebAuthn, or email) alongside the ticket itself — see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s own doc
+    /// comment for the full design. `false` (the default) is today's
+    /// unchanged "ticket alone suffices" behavior. `#[serde(default)]` so
+    /// an already-stored record predating this field still deserializes
+    /// on a backend whose own storage is field-sensitive to a missing
+    /// key (e.g. `vera.rs`'s `deny_unknown_fields` JSON record) — though
+    /// this struct itself derives `Default` and has no such attribute.
+    #[serde(default)]
+    pub require_acp: bool,
+}
+
+/// The installed `zk_ticket_auth` side-record for one object id.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct ZkTicketAuthRecord {
+    /// Bumped on every owner-authorized change; absent is revision 0.
+    pub revision: u64,
+    pub payload: ZkTicketAuthPayload,
+}
+
 /// All fields required to apply a self-governed administrative ring update,
 /// authorized by the ring's own current threshold signature. Bundled the
 /// same way as `BulletinReportSubmission` below: both carry a signature
@@ -507,4 +545,28 @@ pub trait Bulletin {
             "ring self-governance is not supported on this backend".into(),
         ))
     }
+
+    /// Installs or updates the `zk_ticket_auth` side-record for an existing
+    /// document or key derivation, authorized by comparing this bulletin
+    /// client's own signing identity against the target object's stored
+    /// creator -- not an ACP policy check, since this is the object's owner
+    /// managing their own configuration. `expected_revision` is a
+    /// compare-and-swap precondition: 0 to install for the first time, or
+    /// the revision the caller believes is current to update it. Returns
+    /// the new revision.
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: String,
+        payload: ZkTicketAuthPayload,
+        expected_revision: u64,
+    ) -> Result<u64>;
+
+    /// Deletes the `zk_ticket_auth` side-record for an existing document or
+    /// key derivation, authorized the same way as `set_zk_ticket_auth`.
+    async fn retire_zk_ticket_auth(&self, object_id: String, expected_revision: u64) -> Result<()>;
+
+    /// Reads the `zk_ticket_auth` side-record for an object, or `None` if
+    /// none has been installed -- absence is the default, expected state
+    /// for most objects, not an error.
+    async fn zk_ticket_auth(&self, object_id: String) -> Result<Option<ZkTicketAuthRecord>>;
 }

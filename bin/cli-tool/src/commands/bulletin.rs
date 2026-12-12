@@ -9,7 +9,7 @@
 
 use anyhow::Result;
 use common::blockchain::{ChainConfig, TEST_ACCOUNT_HEX_KEY};
-use orbis_sdk::{BulletinKind, BulletinWriteKind};
+use orbis_sdk::{BulletinKind, BulletinWriteKind, ZkTicketAuthPayload};
 
 pub async fn register_bulletin_namespace(
     namespace: String,
@@ -140,4 +140,84 @@ pub async fn post_key_derivation_with_config(
         TEST_ACCOUNT_HEX_KEY,
     )
     .await
+}
+
+/// Install or update the ZK ticket-authorization side-record for an
+/// existing `KeyDerivation` or `DocumentPayload`. See
+/// `docs/zk-ticket-authorization.md`.
+// Only called via the `cli-tool` bin target (this CLI's own subcommands);
+// unused from the lib target.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub async fn set_zk_ticket_auth(
+    object_id: String,
+    expected_revision: u64,
+    owner_secret_commitment: String,
+    suite_id: String,
+    circuit_version: u32,
+    verifying_key: String,
+    proving_artifacts_digest: Option<String>,
+    require_acp: bool,
+    config: ChainConfig,
+    signing_key_hex: &str,
+) -> Result<()> {
+    let revision = orbis_sdk::set_zk_ticket_auth(
+        object_id,
+        ZkTicketAuthPayload {
+            owner_secret_commitment,
+            suite_id,
+            circuit_version,
+            verifying_key,
+            proving_artifacts_digest,
+            require_acp,
+        },
+        expected_revision,
+        config,
+        signing_key_hex,
+    )
+    .await?;
+    println!("Set zk_ticket_auth: revision={revision}");
+    Ok(())
+}
+
+/// Delete the ZK ticket-authorization side-record for an existing
+/// `KeyDerivation` or `DocumentPayload`, authorized the same way as
+/// [`set_zk_ticket_auth`].
+// Only called via the `cli-tool` bin target; unused from the lib target.
+#[allow(dead_code)]
+pub async fn retire_zk_ticket_auth(
+    object_id: String,
+    expected_revision: u64,
+    config: ChainConfig,
+    signing_key_hex: &str,
+) -> Result<()> {
+    orbis_sdk::retire_zk_ticket_auth(
+        object_id.clone(),
+        expected_revision,
+        config,
+        signing_key_hex,
+    )
+    .await?;
+    println!("Retired zk_ticket_auth for object_id={object_id}");
+    Ok(())
+}
+
+/// Read the ZK ticket-authorization side-record for an object id.
+/// Read-only; no signing key needed.
+// Only called via the `cli-tool` bin target; unused from the lib target.
+#[allow(dead_code)]
+pub async fn read_zk_ticket_auth(object_id: String, config: ChainConfig) -> Result<()> {
+    match orbis_sdk::read_zk_ticket_auth(object_id.clone(), config).await? {
+        Some(record) => println!(
+            "zk_ticket_auth for {object_id}: revision={} suite_id={} circuit_version={} owner_secret_commitment={} verifying_key={} proving_artifacts_digest={:?} require_acp={}",
+            record.revision,
+            record.payload.suite_id,
+            record.payload.circuit_version,
+            record.payload.owner_secret_commitment,
+            record.payload.verifying_key,
+            record.payload.proving_artifacts_digest,
+            record.payload.require_acp,
+        ),
+        None => println!("No zk_ticket_auth installed for object_id={object_id}"),
+    }
+    Ok(())
 }

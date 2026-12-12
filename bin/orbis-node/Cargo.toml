@@ -15,6 +15,8 @@ authn = { path = "../../crates/authn" }
 orbis-integration-core.workspace = true
 orbis-webauthn.workspace = true
 orbis-email.workspace = true
+orbis-zk-ticket-core.workspace = true
+orbis-zk-groth16.workspace = true
 mail-auth.workspace = true
 p256.workspace = true
 authz = { path = "../../crates/authz", default-features = false }
@@ -57,7 +59,17 @@ hyper-util = { workspace = true }
 
 [dev-dependencies]
 wiremock = "0.6"
-orbis-sdk = { workspace = true }
+# `zk-ticket`: needed by `tests::e2e::zk_ticket_sign_scenario`/
+# `zk_ticket_pre_scenario`, the only test-side callers of
+# `OrbisClient::submit_sign_with_ticket`/`submit_pre_with_ticket`. Ticket
+# *issuance* in those tests no longer computes its own Poseidon math
+# natively -- it shells out to `crates/zk-ticket/wasm`'s own real,
+# production `configure`/`issue_*_ticket_request`/`finish_*_ticket`
+# functions (a subprocess, not a dependency here at all -- see those
+# tests' own `zk_ticket_wasm_cli` helper for why), so this crate needs no
+# `jubjub`/`ff`/`num-bigint`/`orbis-zk-ticket-poseidon`/`ed25519-dalek` of
+# its own anymore.
+orbis-sdk = { workspace = true, features = ["zk-ticket"] }
 defra-edge = { package = "edge", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
 vera-light-client = "=0.2.0"
 defra-node = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["p2p"] }

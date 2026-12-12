@@ -131,6 +131,7 @@ where
             authn::endpoints::store_secret::StoreSecretEndpoint,
         >(
             &fields,
+            None,
             token_str.as_deref(),
             webauthn_assertion.as_ref(),
             self.state.webauthn_rp_id.as_deref(),

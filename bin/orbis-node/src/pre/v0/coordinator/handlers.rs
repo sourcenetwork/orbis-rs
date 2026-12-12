@@ -4,7 +4,7 @@ use crate::helpers::auth::request_actor;
 use crate::pre::v0::error::{PreError, Result};
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads,
+    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
     verify_encryption_binding,
 };
 use crate::pre::v0::messages::{PreMessage, PreRequestContext, ReencryptRequest};
@@ -161,16 +161,53 @@ where
             .as_secs();
 
         // Independently re-verified here regardless of method — never trust the
-        // leader's word that authentication already passed.
+        // leader's word that authentication already passed. A ticket-authenticated
+        // request independently re-verifies the proof itself from this node's own
+        // bulletin read too, rather than trusting the leader's claim that it
+        // already passed.
         let fields = authn::endpoints::pre::PreFields {
             object_id: ctx.object_id.clone(),
             rdr_pk: ctx.rdr_pk_bytes.clone(),
             derivation: ctx.derivation.clone(),
             salt: ctx.salt.clone(),
         };
+
+        // When the caller supplied the document inline (ctx.document), it's used directly and
+        // independently re-verified against object_id here — this node does not trust that the
+        // relay/leader already checked it. Otherwise this reads from the bulletin exactly as
+        // before. Read before the auth dispatch below (unlike Sign's two-stage pipeline, this
+        // single-round function needs it either way, so a ticket-authenticated request's own
+        // need for the ring id is covered by this one read, not a second one).
+        let (document_payload, ring_payload) = resolve_document_and_ring_payloads(
+            &*self.app_state.bulletin,
+            &ctx.object_id,
+            self.routes.version,
+            ctx.document.clone(),
+        )
+        .await?;
+
+        let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
+            Some(
+                resolve_pre_zk_ticket(
+                    &*self.app_state.bulletin,
+                    &*self.app_state.zk_ticket_verifier,
+                    &ctx.object_id,
+                    &document_payload.ring_id,
+                    &fields,
+                    ticket,
+                    current_time,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
         let token: BearerToken<PreClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                 &fields,
+                zk_ticket_result,
                 ctx.token_string.as_deref(),
                 ctx.webauthn_assertion.as_ref(),
                 self.app_state.webauthn_rp_id.as_deref(),
@@ -186,17 +223,6 @@ where
             .await
             .map_err(|e| PreError::Unauthorized(e.to_string()))?;
 
-        // When the caller supplied the document inline (ctx.document), it's used directly and
-        // independently re-verified against object_id here — this node does not trust that the
-        // relay/leader already checked it. Otherwise this reads from the bulletin exactly as
-        // before.
-        let (document_payload, ring_payload) = resolve_document_and_ring_payloads(
-            &*self.app_state.bulletin,
-            &ctx.object_id,
-            self.routes.version,
-            ctx.document.clone(),
-        )
-        .await?;
         let document_evidence = ctx.document.as_ref().map(|doc| ReportedDocumentEvidence {
             document: doc.document.clone(),
             proof: doc.proof.clone(),
@@ -229,6 +255,7 @@ where
             self.app_state.bulletin.chain_id(),
             &ring_payload.ring_pk,
             &token,
+            ctx.zk_ticket_assertion.is_some(),
             &actor_id,
             &ctx.object_id,
             &ctx.rdr_pk_bytes,
@@ -271,29 +298,96 @@ where
         .to_bytes()
         .map_err(|e| PreError::AuthZ(format!("Error formatting access request: {}", e)))?;
 
-        if let Err(error) = check_policy_access(
-            &*self.app_state.authz,
-            &document_payload,
-            &ctx.object_id,
-            &actor_id,
-            ctx.valid_window.clone(),
-        )
-        .await
-        {
-            // A relayed request that fails our ACP re-check is attributable to the relaying node,
-            // provided it signed a statement vouching that it forwarded this exact request.
-            if let PreError::Unauthorized(_) = &error {
-                self.report_relay_if_bound(
-                    &request_id,
-                    &ctx,
-                    relay_binding.clone(),
-                    current_time,
-                    document_evidence.clone(),
-                    checked_at_permission.clone(),
-                )
-                .await;
+        // Ticket-authenticated requests whose registered `ZkTicketAuth` leaves
+        // `require_acp` at its default `false` never run ACP at all
+        // (deliberate design choice) — the verified ZK proof plus the target's
+        // registered `ZkTicketAuth` plus the ticket-possession signature
+        // already *is* the complete authorization. A `require_acp=true`
+        // ticket additionally needs a second, independently resolved real
+        // identity — never trusting the leader's resolution of it either —
+        // checked against ACP exactly like the no-ticket branch here, just
+        // substituting that secondary identity for the primary one (see
+        // `ZkTicketAuth::require_acp`'s doc comment). The PET-required check
+        // and reader-authorization signature check further down are
+        // unaffected either way.
+        let mut secondary_actor_id: Option<String> = None;
+        if ctx.zk_ticket_assertion.is_none() {
+            if let Err(error) = check_policy_access(
+                &*self.app_state.authz,
+                &document_payload,
+                &ctx.object_id,
+                &actor_id,
+                ctx.valid_window.clone(),
+            )
+            .await
+            {
+                // A relayed request that fails our ACP re-check is attributable to the relaying node,
+                // provided it signed a statement vouching that it forwarded this exact request.
+                if let PreError::Unauthorized(_) = &error {
+                    self.report_relay_if_bound(
+                        &request_id,
+                        &ctx,
+                        relay_binding.clone(),
+                        current_time,
+                        document_evidence.clone(),
+                        checked_at_permission.clone(),
+                    )
+                    .await;
+                }
+                return Err(error);
             }
-            return Err(error);
+        } else if require_acp {
+            let secondary_token: BearerToken<PreClaims> =
+                crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
+                    &fields,
+                    None,
+                    ctx.token_string.as_deref(),
+                    ctx.webauthn_assertion.as_ref(),
+                    self.app_state.webauthn_rp_id.as_deref(),
+                    self.app_state.webauthn_origin.as_deref(),
+                    ctx.email_assertion.as_ref(),
+                    self.app_state.email_authenticator.as_deref(),
+                    self.app_state.email_dns_cache.as_deref(),
+                    current_time,
+                    MAX_TOKEN_LIFETIME_SECS,
+                    MAX_JWT_BYTES,
+                    JWT_CLOCK_SKEW_LEEWAY_SECS,
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+            let resolved_secondary_actor_id = request_actor(
+                &secondary_token,
+                ring_payload.trusted_auth_relay_dids.as_deref(),
+            )
+            .map_err(PreError::Unauthorized)?;
+            if let Err(error) = check_policy_access(
+                &*self.app_state.authz,
+                &document_payload,
+                &ctx.object_id,
+                &resolved_secondary_actor_id,
+                ctx.valid_window.clone(),
+            )
+            .await
+            {
+                if let PreError::Unauthorized(_) = &error {
+                    let secondary_relay_binding = RelayRequestBinding {
+                        actor_id: resolved_secondary_actor_id.clone(),
+                        user_signed_at: secondary_token.issued_time,
+                        ..relay_binding.clone()
+                    };
+                    self.report_relay_if_bound(
+                        &request_id,
+                        &ctx,
+                        secondary_relay_binding,
+                        current_time,
+                        document_evidence.clone(),
+                        checked_at_permission.clone(),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+            secondary_actor_id = Some(resolved_secondary_actor_id);
         }
 
         // Each responder independently requires either the existing read_all
@@ -391,16 +485,21 @@ where
         // above stays replayable against this guard, but repeatedly replaying it
         // can't spam the unauthorized-relay report either: `report_unauthorized_relay`
         // checks Vera's `accepted_report_session` first and skips a signing round
-        // for an incident already accepted on-chain.
-        self.app_state
-            .jti_guard
-            .check_and_record(
-                &token.jwt_id,
-                token.expiration_time,
-                "pre_reencrypt_request",
-            )
-            .await
-            .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        // for an incident already accepted on-chain. Skipped for a ticket-authenticated
+        // request: its single-use enforcement is the separate `TicketSpendCache`,
+        // wired into `check_share_access` below — not this JWT-specific one —
+        // same reasoning as the ACP skip above.
+        if ctx.zk_ticket_assertion.is_none() {
+            self.app_state
+                .jti_guard
+                .check_and_record(
+                    &token.jwt_id,
+                    token.expiration_time,
+                    "pre_reencrypt_request",
+                )
+                .await
+                .map_err(|e| PreError::Unauthorized(e.to_string()))?;
+        }
 
         // 1. Deserialize the secret
         let secret = deserialize_secret(&document_payload.document)?;
@@ -449,6 +548,8 @@ where
             &document_payload,
             &ctx,
             &actor_id,
+            &self.app_state.ticket_spend_cache,
+            secondary_actor_id.as_deref(),
         )
         .await?;
         let reply = dealer
