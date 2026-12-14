@@ -8,14 +8,20 @@
 //! keypair per redemption, independent of the ticket itself, per the spec's
 //! explicit instruction.
 //!
-//! Like the Sign scenario, there is no ACP grant/deny cycle to exercise
-//! here: ticket-authenticated requests skip ACP entirely (deliberate
-//! design choice) — no `register_object`/`grant` call is needed at all, unlike every
-//! JWT-authenticated PRE scenario in this file's siblings. The
-//! reader-key-possession check (`rdr_pk_signature`) stays exactly as every
-//! other PRE path and is exercised implicitly by every successful
-//! redemption below, including the rejection cases, which all fail at the
-//! ticket/proof layer, never at that independent check.
+//! Like the Sign scenario, there is no ACP grant/deny cycle to exercise at
+//! *redemption* time: a ticket-authenticated request skips ACP entirely
+//! (deliberate design choice) — no `grant` call is needed for that, unlike
+//! every JWT-authenticated PRE scenario in this file's siblings. A
+//! `register_object` call is still needed once, before `set_zk_ticket_auth`
+//! installs the object's ticket-auth config: that call's own authority
+//! check requires the target to already be a registered ACP object (the
+//! registered owner, or a policy-delegated `update_zk_ticket_auth` grant —
+//! see `docs/zk-ticket-authorization.md`), even though nothing about
+//! redemption itself ever touches ACP. The reader-key-possession check
+//! (`rdr_pk_signature`) stays exactly as every other PRE path and is
+//! exercised implicitly by every successful redemption below, including
+//! the rejection cases, which all fail at the ticket/proof layer, never at
+//! that independent check.
 //!
 //! Issuance below (`configure`/`issue_ticket`) runs through
 //! `crates/zk-ticket/wasm`'s own real, production `configure`/
@@ -200,12 +206,12 @@ async fn generate_real_proof(witness_input: &serde_json::Value) -> String {
 }
 
 /// Registers a prepared, encrypted document directly as this environment's
-/// own test identity, via `register_document` -- the same authority
-/// `register_key_derivation` writes under, and the one `set_zk_ticket_auth`
-/// checks the resulting object's owner against (see `register_document`'s
-/// own doc comment). Deliberately not the real `StoreSecret` gRPC/JWT path
-/// (`pre_scenario::store_with_retry`) -- see this function's call sites for
-/// why.
+/// own test identity, via `register_document` -- the same identity each
+/// call site below separately `register_object`s as the ACP owner of, so
+/// that `set_zk_ticket_auth`'s own authority check passes (see
+/// `register_document`'s own doc comment). Deliberately not the real
+/// `StoreSecret` gRPC/JWT path (`pre_scenario::store_with_retry`) -- see
+/// this function's call sites for why.
 async fn register_prepared_document(
     environment: &TestEnvironmentImpl,
     ring: &test_support::admin::RingId,
@@ -281,18 +287,19 @@ async fn test_zk_ticket_authorized_pre() {
 
     // A real encrypted document, registered the same way
     // `register_key_derivation` registers a key derivation: directly, as
-    // this environment's own test identity, under the exact authority
-    // `set_zk_ticket_auth` below checks against (see `register_document`'s
-    // own doc comment: "same authority `register_key_derivation`/
-    // `register_document` already write under"). Deliberately *not*
+    // this environment's own test identity -- the identity `register_object`
+    // (below, right before `set_zk_ticket_auth`) separately registers as
+    // this object's ACP owner. Deliberately *not*
     // `pre_scenario::store_with_retry` (the real `StoreSecret` gRPC/JWT
     // path every JWT-authenticated PRE scenario in this file's siblings
     // uses) -- that path's JWT signer becomes the document's on-chain
     // creator, an identity this test has no way to make match the fixed
-    // identity `set_zk_ticket_auth` signs as. No ACP registration/grant
-    // for a *reader* is needed at all either way: ticket-authenticated
-    // requests skip ACP entirely, so there is no reader relationship to
-    // grant in the first place.
+    // identity `set_zk_ticket_auth` signs as. No ACP grant for a *reader*
+    // is needed at all either way: ticket-authenticated requests skip ACP
+    // entirely at redemption time, so there is no reader relationship to
+    // grant in the first place -- only the registration above, which
+    // `set_zk_ticket_auth`'s own authority check needs regardless of
+    // require_acp.
     let prepared =
         pre_scenario::prepare(PLAINTEXT, &keys.main, &policy_id.0, None, None, None, None);
     let object_id = register_prepared_document(&environment, &ring_id, &prepared, &policy_id).await;
@@ -322,6 +329,32 @@ async fn test_zk_ticket_authorized_pre() {
     let (owner_secret_hex, owner_secret_commitment_hex) = configure(&object_id).await;
     let verifying_key_hex =
         hex::encode(std::fs::read(e2e_setup_dir().join("verification_key.json")).unwrap());
+
+    // `set_zk_ticket_auth`'s own authority check requires `object_id` to
+    // already be a registered ACP object (it checks the registered owner,
+    // or a policy-delegated `update_zk_ticket_auth` grant -- see
+    // `docs/zk-ticket-authorization.md`). Confirmed here, before
+    // `register_object` below ever runs: the exact same install attempted
+    // against an unregistered object must be rejected.
+    let rejection = environment
+        .set_zk_ticket_auth_expect_rejected(
+            &object_id,
+            &owner_secret_commitment_hex,
+            SUITE_ID,
+            CIRCUIT_VERSION,
+            &verifying_key_hex,
+            0,
+            false,
+        )
+        .await;
+    println!("install against an unregistered object correctly rejected: {rejection}");
+
+    // No `grant` call follows registration: ticket admission skips ACP
+    // entirely, so there is no reader relationship to grant here, unlike
+    // the `require_acp` variant further down this file.
+    environment
+        .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
+        .await;
     let revision = environment
         .set_zk_ticket_auth(
             &object_id,
@@ -690,6 +723,32 @@ async fn test_zk_ticket_require_acp_pre() {
     let (owner_secret_hex, owner_secret_commitment_hex) = configure(&object_id).await;
     let verifying_key_hex =
         hex::encode(std::fs::read(e2e_setup_dir().join("verification_key.json")).unwrap());
+
+    // Confirmed before registration: the same install attempted against an
+    // unregistered object is rejected. See the first test above for the
+    // same check.
+    let rejection = environment
+        .set_zk_ticket_auth_expect_rejected(
+            &object_id,
+            &owner_secret_commitment_hex,
+            SUITE_ID,
+            CIRCUIT_VERSION,
+            &verifying_key_hex,
+            0,
+            true,
+        )
+        .await;
+    println!("install against an unregistered object correctly rejected: {rejection}");
+
+    // Registered before `set_zk_ticket_auth` for the same reason as the
+    // first test above: that call's own authority check needs `object_id`
+    // to already be a registered ACP object. Here it also does double duty
+    // as the registration Bob's `reader` grant below needs
+    // (`grant_relationship`/`native_set_relationship` refuse a relation on
+    // an object that was never registered) -- one call, not two.
+    environment
+        .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
+        .await;
     let revision = environment
         .set_zk_ticket_auth(
             &object_id,
@@ -707,9 +766,6 @@ async fn test_zk_ticket_require_acp_pre() {
     // from the ticket's own anonymous key pair below. Granted the normal
     // `reader` relation the exact same way a non-ticket PRE caller would
     // be.
-    environment
-        .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
-        .await;
     let bob = authn::JwtSigner::new();
     environment
         .grant(

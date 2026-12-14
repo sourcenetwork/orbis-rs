@@ -58,17 +58,27 @@ resources:
       - name: signer
         types:
           - actor
+      - name: zk_ticket_auth_updater
+        types:
+          - actor
     permissions:
       - name: sign
         expr: signer
+      - name: update_zk_ticket_auth
+        expr: zk_ticket_auth_updater
   - name: document
     relations:
       - name: reader
         types:
           - actor
+      - name: zk_ticket_auth_updater
+        types:
+          - actor
     permissions:
       - name: read
         expr: reader
+      - name: update_zk_ticket_auth
+        expr: zk_ticket_auth_updater
 "#;
 
 #[derive(Parser)]

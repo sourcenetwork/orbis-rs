@@ -419,9 +419,13 @@ pub trait BulletinTestDriver {
     ) -> String;
 
     /// Installs or updates the `zk_ticket_auth` side-record for an existing
-    /// object (see `docs/zk-ticket-authorization.md`), authorized as that
-    /// object's own owner -- same authority `register_key_derivation`/
-    /// `register_document` already write under, not a policy grant. Plain
+    /// object (see `docs/zk-ticket-authorization.md`). Authorized as either
+    /// `object_id`'s registered ACP owner -- same identity
+    /// `register_key_derivation`/`register_document`/`register_object`
+    /// already write under -- or any actor the object's own policy_id
+    /// grants the `update_zk_ticket_auth` permission on, via ACP's own
+    /// relation graph; `object_id` must already be a registered ACP object
+    /// either way (see `register_object`), not a bare chain record. Plain
     /// scalars rather than a typed payload struct (matching
     /// `register_key_derivation`'s own shape) so this trait signature never
     /// has to name either backend's own `ZkTicketAuthPayload` type, which
@@ -442,6 +446,27 @@ pub trait BulletinTestDriver {
         expected_revision: u64,
         require_acp: bool,
     ) -> u64;
+
+    /// Like [`set_zk_ticket_auth`](Self::set_zk_ticket_auth), but for a
+    /// call expected to be rejected by its authority check (e.g. because
+    /// `object_id` was never registered as an ACP object, or the caller is
+    /// neither its owner nor a policy-delegated `update_zk_ticket_auth`
+    /// grantee) -- returns the rejection reason instead of panicking on
+    /// it, and still panics if the call unexpectedly succeeds. Exists so
+    /// e2e scenarios can assert the negative case this trait's own
+    /// ownership/delegation model depends on, not just exercise the happy
+    /// path.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_zk_ticket_auth_expect_rejected(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> String;
 
     /// Announce a committee/threshold change for `ring` and return once the
     /// chain has accepted the *request* — not once the reshare completes;

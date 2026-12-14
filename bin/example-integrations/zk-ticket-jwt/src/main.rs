@@ -540,6 +540,25 @@ async fn register_ticket_auth(
     native_admin::set_zk_ticket_auth(&client, &keys, &req.derivation_id, 0, payload)
         .await
         .map_err(ApiError::from_anyhow)?;
+    // Pre-sets a `zk_ticket_auth_updater` delegate for this derivation, so a
+    // future rotation doesn't need to re-authenticate as the object's ACP
+    // owner specifically — see `native_admin::set_zk_ticket_auth`'s own doc
+    // comment and `COMBINED_POLICY_YAML`'s `key` resource. Granted here to
+    // `keys.actor` itself (this demo's only admin identity, already the
+    // owner, so this has no actual effect in isolation) purely as the
+    // reference call shape: a real integrator with a separate
+    // rotation/operator identity would pass *that* DID instead.
+    native_admin::grant_relationship(
+        &client,
+        &keys,
+        &state.policy_id,
+        RESOURCE,
+        &req.derivation_id,
+        "zk_ticket_auth_updater",
+        &keys.actor,
+    )
+    .await
+    .map_err(ApiError::from_anyhow)?;
     Ok(Json(RegisterTicketAuthResponse {
         object_id: req.derivation_id,
         revision: 1,
@@ -715,6 +734,19 @@ async fn register_document_ticket_auth(
     native_admin::set_zk_ticket_auth(&client, &keys, &req.object_id, 0, payload)
         .await
         .map_err(ApiError::from_anyhow)?;
+    // See `register_ticket_auth`'s identical step, just under the
+    // `document` resource instead of `RESOURCE` ("key").
+    native_admin::grant_relationship(
+        &client,
+        &keys,
+        &state.policy_id,
+        "document",
+        &req.object_id,
+        "zk_ticket_auth_updater",
+        &keys.actor,
+    )
+    .await
+    .map_err(ApiError::from_anyhow)?;
     Ok(Json(RegisterTicketAuthResponse {
         object_id: req.object_id,
         revision: 1,

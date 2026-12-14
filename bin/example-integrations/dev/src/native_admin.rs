@@ -400,15 +400,15 @@ pub async fn register_key_derivation(
 }
 
 /// Stores an already-encrypted document directly on the native chain,
-/// submitted (and so recorded as the object's `creator`) by `keys.worker` —
-/// the same admin identity [`set_zk_ticket_auth`] below later signs with,
-/// unlike the real production `StoreSecret` gRPC flow, which always
-/// records the *serving node's own* chain identity as creator regardless
-/// of which caller's JWT authenticated the request. A caller that wants a
-/// document whose ticket-auth it can self-register must create it this
-/// way, not via `StoreSecret` — see `set_zk_ticket_auth`'s own doc comment.
-/// Mirrors [`register_key_derivation`] exactly; only the object kind
-/// differs.
+/// submitted by `keys.worker` — the same admin identity [`set_zk_ticket_auth`]
+/// below later signs with, unlike the real production `StoreSecret` gRPC
+/// flow, which always records the *serving node's own* chain identity as
+/// creator regardless of which caller's JWT authenticated the request.
+/// `set_zk_ticket_auth`'s own authority check no longer cares who created
+/// the object either way (see its doc comment) — registering it with ACP
+/// under `keys.actor` (via [`register_object`], called separately by this
+/// app) is what actually matters. Mirrors [`register_key_derivation`]
+/// exactly; only the object kind differs.
 pub async fn register_document(
     client: &VeraClient,
     keys: &AdminKeys,
@@ -442,12 +442,17 @@ pub async fn register_document(
 /// Registers (or rotates) ticket-based authorization for `object_id` — a
 /// `KeyDerivation`'s or `Document`'s own id, already `register_object`'d.
 /// Same submit-then-confirm shape as [`register_key_derivation`]; the
-/// native module's own authority check requires the caller to be that
-/// object's creator, so this must be signed by the same `keys` that
-/// created it. `expected_revision` is a compare-and-swap precondition (0
-/// to install fresh, else the revision the caller believes is current) —
-/// same convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth`
-/// uses, confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
+/// native module's own authority check requires the caller to be either
+/// that object's registered ACP owner (whoever's DID issued its
+/// `register_object` call, here always `keys.actor`) or an actor the
+/// object's policy separately grants `update_zk_ticket_auth` on (see
+/// [`grant_relationship`] and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater`
+/// relation) — not a bare creator-field comparison. This call always signs
+/// as `keys.worker`/`keys.actor`, the owner, so it works either way.
+/// `expected_revision` is a compare-and-swap precondition (0 to install
+/// fresh, else the revision the caller believes is current) — same
+/// convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth` uses,
+/// confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
 /// implementation directly.
 pub async fn set_zk_ticket_auth(
     client: &VeraClient,

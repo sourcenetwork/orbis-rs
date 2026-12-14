@@ -808,6 +808,40 @@ impl BulletinTestDriver for CosmosTestEnvironment {
             .expect("set zk ticket auth")
     }
 
+    async fn set_zk_ticket_auth_expect_rejected(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> String {
+        let result = self
+            .signed_bulletin()
+            .await
+            .set_zk_ticket_auth(
+                object_id.to_string(),
+                ZkTicketAuthPayload {
+                    owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                    suite_id: suite_id.to_string(),
+                    circuit_version,
+                    verifying_key: verifying_key_hex.to_string(),
+                    proving_artifacts_digest: None,
+                    require_acp,
+                },
+                expected_revision,
+            )
+            .await;
+        match result {
+            Ok(revision) => panic!(
+                "set_zk_ticket_auth unexpectedly succeeded, landed at revision {revision}"
+            ),
+            Err(error) => error.to_string(),
+        }
+    }
+
     async fn register_document(
         &self,
         ring: &RingId,

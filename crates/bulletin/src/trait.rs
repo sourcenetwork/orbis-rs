@@ -384,8 +384,7 @@ impl TryFrom<NodeInfo> for Vec<u8> {
     }
 }
 
-/// Owner-supplied configuration for `zk_ticket_auth`. See
-/// `docs/zk-ticket-authorization.md`.
+/// Owner-supplied configuration for `zk_ticket_auth`
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 pub struct ZkTicketAuthPayload {
     /// `C = H(protocol_domain, account_scope, K)`, hex-encoded. Public -- a

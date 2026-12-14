@@ -26,6 +26,38 @@ pub async fn submit(
     wait(client, id, trusted, phase, Some(wire_hash), Some(cluster)).await;
 }
 
+/// Like [`submit`], but for a call expected to be refused on-chain:
+/// returns the refusal reason instead of panicking on it, and still
+/// panics on an unexpected success or a timed-out receipt -- `submit`'s
+/// own proven wait loop, just with the success assertion inverted.
+pub async fn submit_expecting_refusal(
+    client: &VeraClient,
+    worker: &BlsSigner,
+    trusted: &ConsensusPublicKey,
+    call: Bytes,
+    phase: &str,
+) -> String {
+    let wire = worker
+        .sign_native_tx(vera_client::VERA_ADDRESS, call)
+        .unwrap();
+    let id = NativeTx::decode_wire(&wire).unwrap().tx_id().0;
+    assert_eq!(client.send_native_tx(&wire).await.unwrap(), id);
+    let refusal = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(proof) = client.read_receipt(id, trusted).await.unwrap() {
+                let receipt = proof.verify(id, trusted).unwrap();
+                return (!receipt.success()).then(|| format!("{:?}", receipt.refusal));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("native receipt timed out after 30s: phase={phase:?} submission={id}")
+    });
+    refusal.unwrap_or_else(|| panic!("phase={phase:?} unexpectedly succeeded on-chain"))
+}
+
 async fn wait(
     client: &VeraClient,
     id: B256,
