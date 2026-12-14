@@ -50,9 +50,9 @@ services:
       orbis-vera-integration-network:
         ipv4_address: ${ORBIS_VERA1_IP}
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8645 || exit 1"]
+      test: ["CMD-SHELL", "verad probe --url http://localhost:8645 --genesis /data/genesis.json --minimum-height 1 --max-age-seconds 30 --timeout-seconds 5"]
       interval: 5s
-      timeout: 5s
+      timeout: 8s
       retries: 30
       start_period: 30s
 
@@ -75,9 +75,9 @@ services:
       orbis-vera-integration-network:
         ipv4_address: ${ORBIS_VERA2_IP}
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8645 || exit 1"]
+      test: ["CMD-SHELL", "verad probe --url http://localhost:8645 --genesis /data/genesis.json --minimum-height 1 --max-age-seconds 30 --timeout-seconds 5"]
       interval: 5s
-      timeout: 5s
+      timeout: 8s
       retries: 30
       start_period: 30s
 
@@ -100,9 +100,9 @@ services:
       orbis-vera-integration-network:
         ipv4_address: ${ORBIS_VERA3_IP}
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8645 || exit 1"]
+      test: ["CMD-SHELL", "verad probe --url http://localhost:8645 --genesis /data/genesis.json --minimum-height 1 --max-age-seconds 30 --timeout-seconds 5"]
       interval: 5s
-      timeout: 5s
+      timeout: 8s
       retries: 30
       start_period: 30s
 
@@ -125,9 +125,9 @@ services:
       orbis-vera-integration-network:
         ipv4_address: ${ORBIS_VERA4_IP}
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8645 || exit 1"]
+      test: ["CMD-SHELL", "verad probe --url http://localhost:8645 --genesis /data/genesis.json --minimum-height 1 --max-age-seconds 30 --timeout-seconds 5"]
       interval: 5s
-      timeout: 5s
+      timeout: 8s
       retries: 30
       start_period: 30s
 
