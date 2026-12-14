@@ -834,7 +834,14 @@ pub async fn fetch_bulletin_payloads_for_version(
 /// `crate::helpers::auth::resolve_request_auth`'s `zk_ticket` parameter,
 /// unchanged, at all 3 call sites (`authenticate_sign_request`,
 /// `handle_nonce_request`, `authorize_policy_sign_request`).
+///
+/// `zk_ticket_enabled` (`AppState::zk_ticket_enabled`, from
+/// `--enable-experimental-zk`) is checked first, before any bulletin read
+/// or proof verification runs: `false` rejects every ticket-bearing
+/// request on this node outright, the same way the webauthn/email
+/// mechanisms reject their own evidence when unconfigured.
 pub async fn resolve_sign_zk_ticket(
+    zk_ticket_enabled: bool,
     bulletin: &(dyn Bulletin + Send + Sync),
     verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
     derivation_id: &str,
@@ -847,6 +854,9 @@ pub async fn resolve_sign_zk_ticket(
     orbis_zk_ticket_core::TicketAuthResolution<authn::endpoints::sign::SignClaims>,
     String,
 > {
+    if !zk_ticket_enabled {
+        return Err("zk ticket evidence is not enabled on this node".to_string());
+    }
     if let Some(message) = restriction_subject {
         orbis_zk_ticket_core::enforce_sign_ticket_restrictions(&assertion.restrictions, message)?;
     }

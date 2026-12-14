@@ -225,6 +225,7 @@ where
             .await?;
             Some(
                 resolve_sign_zk_ticket(
+                    self.state.zk_ticket_enabled,
                     &*self.state.bulletin,
                     &*self.state.zk_ticket_verifier,
                     &req.derivation_id,

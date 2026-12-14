@@ -204,6 +204,10 @@ async fn create_test_app_state_with_bulletin_inner(
         local_storage,
         authz,
         bulletin,
+        // `true`, unlike production's conservative default: this shared
+        // helper backs `sign::v0::tests`/`pre::v0::tests`'s own zk-ticket
+        // coverage, which needs it on to exercise anything.
+        true,
         None,
         None,
         None,

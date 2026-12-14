@@ -173,7 +173,7 @@ services:
     # it at the default; the Trust gateway fixture sets
     # it to `1` to match pre-migration behavior (`Node::start_configured`'s
     # old hardcoded `--reshare-interval-secs 1`).
-    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data"]
+    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data", "--enable-experimental-zk"]
     volumes:
       - ${ORBIS_VERA_NODE1_DIR:-/dev/null}:/data
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -235,7 +235,7 @@ services:
     # it at the default; the Trust gateway fixture sets
     # it to `1` to match pre-migration behavior (`Node::start_configured`'s
     # old hardcoded `--reshare-interval-secs 1`).
-    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data"]
+    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data", "--enable-experimental-zk"]
     volumes:
       - ${ORBIS_VERA_NODE2_DIR:-/dev/null}:/data
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -297,7 +297,7 @@ services:
     # it at the default; the Trust gateway fixture sets
     # it to `1` to match pre-migration behavior (`Node::start_configured`'s
     # old hardcoded `--reshare-interval-secs 1`).
-    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data"]
+    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data", "--enable-experimental-zk"]
     volumes:
       - ${ORBIS_VERA_NODE3_DIR:-/dev/null}:/data
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -360,7 +360,7 @@ services:
     # it at the default; the Trust gateway fixture sets
     # it to `1` to match pre-migration behavior (`Node::start_configured`'s
     # old hardcoded `--reshare-interval-secs 1`).
-    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data"]
+    command: ["--services-config", "/data/services.json", "--addr", "0.0.0.0:50051", "--node-controller-key", "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27", "--network-private-routes-only", "--network-bind-addr", "0.0.0.0:9001", "--reshare-interval-secs", "${ORBIS_VERA_RESHARE_INTERVAL:-5}", "--runtime-base-path", "/data", "--enable-experimental-zk"]
     volumes:
       - ${ORBIS_VERA_NODE4_DIR:-/dev/null}:/data
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro

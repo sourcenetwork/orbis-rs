@@ -189,6 +189,7 @@ where
         let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
             Some(
                 resolve_pre_zk_ticket(
+                    self.app_state.zk_ticket_enabled,
                     &*self.app_state.bulletin,
                     &*self.app_state.zk_ticket_verifier,
                     &ctx.object_id,
