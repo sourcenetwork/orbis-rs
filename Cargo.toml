@@ -60,16 +60,20 @@ orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 # Vera's published crates come from crates.io. The node and its test harness
-# are not published: they are taken from the v0.2.0 release commit, and the
+# are not published: they are taken from the v0.2.1 release commit, and the
 # patch below builds them on the same published crates instead of a second
-# copy from git.
-vera-client = "=0.2.0"
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-identity = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
+# copy from git. This exact version must match whatever `[patch.crates-io]`
+# below actually resolves to (i.e. the pinned rev's own workspace version) --
+# a patch cannot attach to a requirement its version doesn't satisfy, so a
+# stale pin here silently falls back to the real, unpatched crates.io release
+# instead of erroring.
+vera-client = "=0.2.1"
+vera-crypto = "=0.2.1"
+vera-domain = "=0.2.1"
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-identity = "=0.2.1"
+vera-modules = "=0.2.1"
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -136,10 +140,10 @@ tempfile = "3"
 # and restore the plain "=0.2.0"/old git-rev pins once vera.rs publishes a
 # release that includes these changes.
 [patch.crates-io]
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "9d9ad7128675738afd07eac1d7c2786e711f3736" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "27eb4a7444b5279db61595dfbf279c68490fd1d9" }
