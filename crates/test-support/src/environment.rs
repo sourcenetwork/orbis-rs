@@ -835,9 +835,9 @@ impl BulletinTestDriver for CosmosTestEnvironment {
             )
             .await;
         match result {
-            Ok(revision) => panic!(
-                "set_zk_ticket_auth unexpectedly succeeded, landed at revision {revision}"
-            ),
+            Ok(revision) => {
+                panic!("set_zk_ticket_auth unexpectedly succeeded, landed at revision {revision}")
+            }
             Err(error) => error.to_string(),
         }
     }

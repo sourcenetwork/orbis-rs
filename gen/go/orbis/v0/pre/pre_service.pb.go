@@ -779,8 +779,16 @@ type StartPreRequest struct {
 	// Email-authorized decryption: same mutual-exclusivity note as
 	// `webauthn_assertion` applies, also with respect to that field.
 	EmailAssertion *EmailAssertion `protobuf:"bytes,10,opt,name=email_assertion,json=emailAssertion,proto3,oneof" json:"email_assertion,omitempty"`
-	// Ticket-authorized decryption: same mutual-exclusivity note as
-	// `webauthn_assertion` applies, also with respect to that field.
+	// Ticket-authorized decryption. Usually mutually exclusive with the
+	// other three fields the same way they're mutually exclusive with each
+	// other (see `webauthn_assertion`'s note) -- except when the ticket's
+	// own registered `ZkTicketAuth.require_acp` is set, in which case a
+	// request must legitimately carry this *and* one of the other three at
+	// once: the ticket proves delegation, the other field proves the
+	// caller's own, separate, already-ACP-granted identity. Still not
+	// enforced by the message shape itself either way -- see
+	// `resolve_request_auth`'s own doc comment in orbis-node for exactly how
+	// this is dispatched.
 	ZkTicketAssertion *ZkTicketAssertion `protobuf:"bytes,11,opt,name=zk_ticket_assertion,json=zkTicketAssertion,proto3,oneof" json:"zk_ticket_assertion,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
