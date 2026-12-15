@@ -91,3 +91,19 @@ test-group = 'serial'
 [[profile.ci.overrides]]
 filter = 'test(=tests::e2e::upgrade::test_v0_services_rejected_after_ring_upgrade)'
 slow-timeout = { period = "120s", terminate-after = 9 }
+
+# Whichever defra-backed e2e test nextest happens to schedule first in a
+# shard pays a one-time, from-scratch `cargo build --release` of
+# defradb.rs's whole dependency tree inside `Dockerfile.defra-integration`
+# (observed: ~8.5-10 minutes total across that Dockerfile's stages) before
+# the container is even up -- the GHA remote cache this is meant to avoid
+# (`DEFRA_CACHE_FROM`/`DEFRA_CACHE_TO` in rust.yml) isn't landing a hit, so
+# every shard's first defra build eats the full cost; later defra-backed
+# tests in the same shard reuse the local Docker daemon's own layer cache
+# and are fast. Observed timing out at the default 720s ceiling with
+# nothing left over for the actual ring/DKG/PRE test body. Give it the same
+# generous headroom as the upgrade test above rather than fix the cache
+# here.
+[[profile.ci.overrides]]
+filter = 'test(=tests::e2e::defra_pre_scenario::test_defra_backed_pre_end_to_end)'
+slow-timeout = { period = "120s", terminate-after = 9 }
