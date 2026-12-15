@@ -100,7 +100,7 @@ services:
     # originally scoped this failure mode to. Don't reintroduce without
     # re-diagnosing why `clear_address_lookup()` drops an already-resolved
     # peer address before `connect()` uses it.
-    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -148,7 +148,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
-    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -196,7 +196,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
-    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -245,7 +245,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
-    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
       - ${ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE:-/dev/null}:/etc/orbis/email-dkim-keys.json:ro
@@ -278,6 +278,18 @@ services:
       # this file, e.g. to pin back temporarily after an upstream break.
       args:
         DEFRA_REF: ${DEFRA_REF:-main}
+      # Defaults to a local BuildKit cache dir — harmless anywhere (a
+      # missing `src` on cache-from is just a cache miss, not an error) and
+      # still speeds up repeat local builds. CI overrides both to
+      # `type=gha,scope=defra` (see `.github/workflows/rust.yml`'s
+      # `integration` job) so the native-backend path's unconditional
+      # `docker compose build defra` (`network/vera.rs`, deliberately never
+      # skipped — see its own comment) isn't a from-scratch rebuild on every
+      # fresh runner.
+      cache_from:
+        - ${DEFRA_CACHE_FROM:-type=local,src=/tmp/.buildx-cache-defra}
+      cache_to:
+        - ${DEFRA_CACHE_TO:-type=local,dest=/tmp/.buildx-cache-defra,mode=max}
     # `--workers 2 --worker-priority nice:10`: defra's own default
     # (`--workers auto`, one worker per detected core, at a `SCHED_RR 50`
     # real-time priority it tries to grab on startup) is sized for serving

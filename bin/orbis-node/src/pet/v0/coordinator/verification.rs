@@ -146,6 +146,7 @@ pub(crate) async fn verify_pet_audit_authorization(
     let token_string = (!ctx.token_string.is_empty()).then_some(ctx.token_string.as_str());
     let token: BearerToken<PreClaims> = crate::helpers::auth::resolve_request_auth::<PreEndpoint>(
         &fields,
+        None,
         token_string,
         ctx.webauthn_assertion.as_ref(),
         webauthn_rp_id,

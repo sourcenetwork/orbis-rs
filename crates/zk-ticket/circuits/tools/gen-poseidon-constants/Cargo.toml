@@ -1,0 +1,22 @@
+[package]
+name = "gen-poseidon-constants"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Opts this package out of the root Orbis Cargo workspace (see note below).
+[workspace]
+
+# Deliberately NOT a member of the root Orbis workspace: this is an offline
+# tool that regenerates one checked-in file
+# (../../bls12381_poseidon_constants.circom), not production code. Keeping it
+# out of the workspace keeps poseidon-paramgen's arkworks 0.4.x dependency
+# tree from ever being resolved alongside orbis-zk-groth16's arkworks 0.6.x
+# tree (see crates/zk-ticket/circuits/README.md).
+
+[dependencies]
+ark-bls12-381 = "0.4"
+ark-ff = "0.4"
+num-bigint = "0.4"
+poseidon-paramgen = "0.4"
+poseidon-parameters = "0.4"

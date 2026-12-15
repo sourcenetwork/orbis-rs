@@ -25,7 +25,9 @@ use vera_client::{
         encode_ring_command, ring_deployment_label, ReportingConfig, RingCommand, RingConfig,
         RingState,
     },
-    threshold_objects::{encode_threshold_object, KeyDerivation, ThresholdObject},
+    threshold_objects::{
+        encode_threshold_object, EncryptedDocument, KeyDerivation, ThresholdObject,
+    },
     BlsSigner, DelegationScope, VeraClient,
 };
 use vera_domain::ConsensusPublicKey;
@@ -395,6 +397,94 @@ pub async fn register_key_derivation(
     )
     .await?;
     Ok(derivation_id)
+}
+
+/// Stores an already-encrypted document directly on the native chain,
+/// submitted by `keys.worker` — the same admin identity [`set_zk_ticket_auth`]
+/// below later signs with, unlike the real production `StoreSecret` gRPC
+/// flow, which always records the *serving node's own* chain identity as
+/// creator regardless of which caller's JWT authenticated the request.
+/// `set_zk_ticket_auth`'s own authority check no longer cares who created
+/// the object either way (see its doc comment) — registering it with ACP
+/// under `keys.actor` (via [`register_object`], called separately by this
+/// app) is what actually matters. Mirrors [`register_key_derivation`]
+/// exactly; only the object kind differs.
+pub async fn register_document(
+    client: &VeraClient,
+    keys: &AdminKeys,
+    document: EncryptedDocument,
+) -> Result<String> {
+    let object = ThresholdObject::Document(document);
+    let object_id = object
+        .id()
+        .map_err(|e| anyhow!("derive document id: {e}"))?;
+    let now = unix_now();
+    let token = create_scoped_bearer_token(
+        &keys.controller,
+        keys.worker.did(),
+        DEPLOYMENT,
+        now,
+        now + 300,
+        DelegationScope::StoreThresholdObject,
+    )
+    .map_err(|e| anyhow!("create document delegation token: {e}"))?;
+    submit(
+        client,
+        &keys.worker,
+        &keys.trusted,
+        encode_threshold_object(&object, &token).map_err(|e| anyhow!("encode document: {e}"))?,
+        "store document",
+    )
+    .await?;
+    Ok(object_id)
+}
+
+/// Registers (or rotates) ticket-based authorization for `object_id` — a
+/// `KeyDerivation`'s or `Document`'s own id, already `register_object`'d.
+/// Same submit-then-confirm shape as [`register_key_derivation`]; the
+/// native module's own authority check requires the caller to be either
+/// that object's registered ACP owner (whoever's DID issued its
+/// `register_object` call, here always `keys.actor`) or an actor the
+/// object's policy separately grants `update_zk_ticket_auth` on (see
+/// [`grant_relationship`] and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater`
+/// relation) — not a bare creator-field comparison. This call always signs
+/// as `keys.worker`/`keys.actor`, the owner, so it works either way.
+/// `expected_revision` is a compare-and-swap precondition (0 to install
+/// fresh, else the revision the caller believes is current) — same
+/// convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth` uses,
+/// confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
+/// implementation directly.
+pub async fn set_zk_ticket_auth(
+    client: &VeraClient,
+    keys: &AdminKeys,
+    object_id: &str,
+    expected_revision: u64,
+    payload: vera_client::zk_ticket_auth::ZkTicketAuthPayload,
+) -> Result<()> {
+    let now = unix_now();
+    let token = create_scoped_bearer_token(
+        &keys.controller,
+        keys.worker.did(),
+        DEPLOYMENT,
+        now,
+        now + 300,
+        DelegationScope::SetZkTicketAuth,
+    )
+    .map_err(|e| anyhow!("create zk ticket auth delegation token: {e}"))?;
+    let request = vera_client::zk_ticket_auth::SetZkTicketAuthRequest {
+        object_id: object_id.to_string(),
+        expected_revision,
+        payload,
+    };
+    submit(
+        client,
+        &keys.worker,
+        &keys.trusted,
+        vera_client::zk_ticket_auth::encode_set_zk_ticket_auth(&request, &token)
+            .map_err(|e| anyhow!("encode zk ticket auth: {e}"))?,
+        "set zk ticket auth",
+    )
+    .await
 }
 
 /// Grants (or revokes) `relation` on `resource`/`object_id` under

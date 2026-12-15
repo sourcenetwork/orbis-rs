@@ -58,17 +58,27 @@ resources:
       - name: signer
         types:
           - actor
+      - name: zk_ticket_auth_updater
+        types:
+          - actor
     permissions:
       - name: sign
         expr: signer
+      - name: update_zk_ticket_auth
+        expr: zk_ticket_auth_updater
   - name: document
     relations:
       - name: reader
         types:
           - actor
+      - name: zk_ticket_auth_updater
+        types:
+          - actor
     permissions:
       - name: read
         expr: reader
+      - name: update_zk_ticket_auth
+        expr: zk_ticket_auth_updater
 "#;
 
 #[derive(Parser)]
@@ -465,6 +475,12 @@ fn print_summary(
         "  cargo run -p defra-orbis-jwt -- \\\n    \
          --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
          --ring-id {ring_id} --ring-pk {ring_pk}",
+        nodes[0].grpc_endpoint
+    );
+    println!(
+        "  cargo run -p zk-ticket-jwt -- \\\n    \
+         --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
+         --ring-id {ring_id} --ring-pk {ring_pk} --chain-id {chain_id}",
         nodes[0].grpc_endpoint
     );
     println!();

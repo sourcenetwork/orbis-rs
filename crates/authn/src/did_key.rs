@@ -68,6 +68,7 @@ pub(crate) fn encode_p256_did(compressed_pubkey: &[u8; 33]) -> String {
 }
 
 #[cfg(test)]
+#[cfg(feature = "native")]
 #[test]
 fn ed25519_fingerprint_matches_existing_implementation() {
     let cases = [

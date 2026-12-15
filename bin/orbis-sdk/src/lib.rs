@@ -13,12 +13,20 @@
 //! per request, not a caller-owned credential — see [`pre::PendingPre`]'s
 //! own doc comment.
 //!
-//! Authorization evidence comes in two shapes:
+//! Authorization evidence comes in three shapes:
 //! - A JWT, self-signed by a [`JwtIdentitySigner`] — `submit_*_with_jwt`.
 //! - Evidence from an external authentication mechanism (WebAuthn today,
-//!   via the `webauthn` feature; email/DKIM in the future), produced
-//!   against an exact challenge via `orbis_integration_core::ChallengeEvidence`
-//!   — `build_*_challenge` + `submit_*_with_evidence`.
+//!   via the `webauthn` feature; email/DKIM via the `email` feature),
+//!   produced against an exact challenge via
+//!   `orbis_integration_core::ChallengeEvidence` — `build_*_challenge` +
+//!   `submit_*_with_evidence`.
+//! - A ZK ticket redemption (via the `zk-ticket` feature), authenticating
+//!   one single-use grant rather than a persistent identity — no
+//!   node-issued challenge to build ahead of time, so this is one call,
+//!   `submit_sign_with_ticket`, not a build/submit pair. See
+//!   [`orbis_zk_ticket_core::ZkTicket`]'s own doc comment for what the
+//!   caller must already hold before calling it, and
+//!   `docs/zk-ticket-authorization.md` for the full design.
 //!
 //! Everything here talks to one orbis-node endpoint through an
 //! [`OrbisClient`].
@@ -38,10 +46,13 @@ mod query;
 mod sign;
 mod store_secret;
 
-pub use ::bulletin::r#trait::{BulletinKind, BulletinWriteKind};
+pub use ::bulletin::r#trait::{
+    BulletinKind, BulletinWriteKind, ZkTicketAuthPayload, ZkTicketAuthRecord,
+};
 pub use bulletin::{
     add_bulletin_collaborator, create_bulletin_post, list_bulletin_posts, post_key_derivation,
-    read_bulletin_post, register_bulletin_namespace,
+    read_bulletin_post, read_zk_ticket_auth, register_bulletin_namespace, retire_zk_ticket_auth,
+    set_zk_ticket_auth,
 };
 pub use client::OrbisClient;
 pub use common::blockchain::ChainConfig;
@@ -59,6 +70,10 @@ pub use identity::email_issuer_did;
 pub use identity::{
     derive_signer_did, reader_did_from_seed, secp256k1_pubkey_to_did, ChainIdentity,
     InMemoryChainIdentity, InMemoryEd25519Signer, JwtIdentitySigner,
+};
+#[cfg(feature = "zk-ticket")]
+pub use orbis_zk_ticket_core::{
+    ClaimConstraint, PreTicketRestrictions, SignTicketRestrictions, ZkTicket,
 };
 pub use pre::{build_pre_challenge, retrieve_pre, PendingPre, PendingPreRetrieval};
 pub use query::NodeInfoResult;

@@ -10,11 +10,11 @@ pub use commands::{
     do_retrieve_pre, do_sign, do_sign_with_passkey, do_store_secret, fund_with_signer,
     get_account_sequence, get_latest_ring, list_bulletin_posts, post_key_derivation,
     prepare_secret, query_node_info, query_pet_ring_state, query_ring_state,
-    read_bulletin_post_with_config, register_bulletin_namespace, register_object_to_chain,
-    remove_node_from_whitelist, schedule_ring_upgrade_by_acp, set_relationship_on_chain,
-    set_ring_pss_interval_by_acp, start_ring_reshare_by_acp, store_prepared_secret,
-    transfer_node_controller, trigger_ring_update, update_node_peer_id, PendingPreRetrieval,
-    PreparedSecret, SignResult,
+    read_bulletin_post_with_config, read_zk_ticket_auth, register_bulletin_namespace,
+    register_object_to_chain, remove_node_from_whitelist, retire_zk_ticket_auth,
+    schedule_ring_upgrade_by_acp, set_relationship_on_chain, set_ring_pss_interval_by_acp,
+    set_zk_ticket_auth, start_ring_reshare_by_acp, store_prepared_secret, transfer_node_controller,
+    trigger_ring_update, update_node_peer_id, PendingPreRetrieval, PreparedSecret, SignResult,
 };
 use commands::{reader_did_from_seed, secp256k1_pubkey_to_did};
 use common::blockchain::{orbis::WhitelistTarget, ChainConfig};
@@ -571,6 +571,52 @@ pub enum SubCommands {
         /// Permission required on the policy
         #[clap(long)]
         permission: String,
+    },
+    /// Install or update the ZK ticket-authorization side-record for an
+    /// existing KeyDerivation or Document (see docs/zk-ticket-authorization.md)
+    SetZkTicketAuth {
+        /// Id of the KeyDerivation or Document this record targets
+        #[clap(long)]
+        object_id: String,
+        /// Revision the caller believes is current (0 to install for the first time)
+        #[clap(long)]
+        expected_revision: u64,
+        /// C = H(protocol_domain, account_scope, K), hex-encoded
+        #[clap(long)]
+        owner_secret_commitment: String,
+        /// Approved ZK proof suite (e.g. "groth16-bls12-381-v1")
+        #[clap(long)]
+        suite_id: String,
+        /// Approved circuit construction within suite_id
+        #[clap(long)]
+        circuit_version: u32,
+        /// Verifying key, hex-encoded, in the backend's own canonical form
+        #[clap(long)]
+        verifying_key: String,
+        /// Content-addressed digest (hex) of this configuration's proving artifacts
+        #[clap(long)]
+        proving_artifacts_digest: Option<String>,
+        /// Require a redemption against this object to also carry and
+        /// independently verify a second, ACP-resolvable identity alongside
+        /// the ticket (see docs/zk-ticket-authorization.md)
+        #[clap(long)]
+        require_acp: bool,
+    },
+    /// Delete the ZK ticket-authorization side-record for an existing
+    /// KeyDerivation or Document
+    RetireZkTicketAuth {
+        /// Id of the KeyDerivation or Document this record targets
+        #[clap(long)]
+        object_id: String,
+        /// Revision the caller believes is current
+        #[clap(long)]
+        expected_revision: u64,
+    },
+    /// Read the ZK ticket-authorization side-record for an object id
+    ReadZkTicketAuth {
+        /// Id of the KeyDerivation or Document this record targets
+        #[clap(long)]
+        object_id: String,
     },
     /// Start a threshold Sign session (Policy pathway)
     Sign {
@@ -1141,6 +1187,47 @@ async fn main() -> Result<()> {
             .await?;
             println!("DERIVATION_ID={}", derivation_id);
             println!("DERIVED_PK={}", derived_pk_hex);
+        }
+        SubCommands::SetZkTicketAuth {
+            object_id,
+            expected_revision,
+            owner_secret_commitment,
+            suite_id,
+            circuit_version,
+            verifying_key,
+            proving_artifacts_digest,
+            require_acp,
+        } => {
+            let signing_key = network.require_signing_key()?;
+            set_zk_ticket_auth(
+                object_id,
+                expected_revision,
+                owner_secret_commitment,
+                suite_id,
+                circuit_version,
+                verifying_key,
+                proving_artifacts_digest,
+                require_acp,
+                network.chain_config(),
+                &signing_key,
+            )
+            .await?;
+        }
+        SubCommands::RetireZkTicketAuth {
+            object_id,
+            expected_revision,
+        } => {
+            let signing_key = network.require_signing_key()?;
+            retire_zk_ticket_auth(
+                object_id,
+                expected_revision,
+                network.chain_config(),
+                &signing_key,
+            )
+            .await?;
+        }
+        SubCommands::ReadZkTicketAuth { object_id } => {
+            read_zk_ticket_auth(object_id, network.chain_config()).await?;
         }
         SubCommands::Sign {
             message,

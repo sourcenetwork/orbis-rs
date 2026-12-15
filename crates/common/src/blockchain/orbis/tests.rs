@@ -4,9 +4,11 @@ use super::{
     decode_store_document_id, decode_store_key_derivation_id, generate_document_id,
     ring_reshare_sign_state_hash, DemeritConfig, MsgAddRingTrustedAuthRelayByAcp,
     MsgCancelPendingRing, MsgCreateRing, MsgFinalizeRing,
-    MsgFinalizeRingReshareByThresholdSignature, MsgStoreDocumentResponse,
-    MsgStoreKeyDerivationResponse, QueryNodeDemeritsRequest, QueryNodeDemeritsResponse,
-    ReportingConfig, Ring, RingReshareSignState, UpgradeInfo,
+    MsgFinalizeRingReshareByThresholdSignature, MsgRetireZkTicketAuth, MsgSetZkTicketAuth,
+    MsgSetZkTicketAuthResponse, MsgStoreDocumentResponse, MsgStoreKeyDerivationResponse,
+    QueryNodeDemeritsRequest, QueryNodeDemeritsResponse, QueryZkTicketAuthRequest,
+    QueryZkTicketAuthResponse, ReportingConfig, Ring, RingReshareSignState, UpgradeInfo,
+    ZkTicketAuth,
 };
 
 /// Cross-implementation vector: `generate_document_id` must agree byte-for-byte
@@ -344,6 +346,105 @@ fn finalize_ring_reshare_wire_fields_match_vera_proto() {
     assert_eq!(
         hex::encode(msg.encode_to_vec()),
         "0a01631201721a017322020102"
+    );
+}
+
+#[test]
+fn zk_ticket_auth_wire_fields_match_vera_proto() {
+    let msg = MsgSetZkTicketAuth {
+        creator: "c".to_string(),
+        object_id: "o".to_string(),
+        expected_revision: 5,
+        owner_secret_commitment: "aa".to_string(),
+        suite_id: "s".to_string(),
+        circuit_version: 1,
+        verifying_key: "k".to_string(),
+        proving_artifacts_digest: String::new(),
+        require_acp: false,
+    };
+    assert_eq!(
+        MsgSetZkTicketAuth::TYPE_URL,
+        "/vera.orbis.MsgSetZkTicketAuth"
+    );
+    assert_eq!(
+        hex::encode(msg.encode_to_vec()),
+        "0a016312016f1805220261612a017330013a016b"
+    );
+
+    let resp = MsgSetZkTicketAuthResponse { revision: 3 };
+    assert_eq!(hex::encode(resp.encode_to_vec()), "0803");
+
+    let msg = MsgRetireZkTicketAuth {
+        creator: "c".to_string(),
+        object_id: "o".to_string(),
+        expected_revision: 2,
+    };
+    assert_eq!(
+        MsgRetireZkTicketAuth::TYPE_URL,
+        "/vera.orbis.MsgRetireZkTicketAuth"
+    );
+    assert_eq!(hex::encode(msg.encode_to_vec()), "0a016312016f1802");
+
+    let req = QueryZkTicketAuthRequest {
+        object_id: "o".to_string(),
+    };
+    assert_eq!(hex::encode(req.encode_to_vec()), "0a016f");
+
+    let resp = QueryZkTicketAuthResponse {
+        zk_ticket_auth: Some(ZkTicketAuth {
+            object_id: "o".to_string(),
+            revision: 3,
+            owner_secret_commitment: "aa".to_string(),
+            suite_id: "s".to_string(),
+            circuit_version: 1,
+            verifying_key: "k".to_string(),
+            proving_artifacts_digest: String::new(),
+            require_acp: false,
+        }),
+    };
+    assert_eq!(
+        hex::encode(resp.encode_to_vec()),
+        "0a110a016f10031a026161220173280132016b"
+    );
+}
+
+#[test]
+fn zk_ticket_auth_require_acp_true_adds_tag_9_without_disturbing_other_fields() {
+    // proto3 omits a `false` bool from the wire entirely, so the `false`
+    // case above produces byte-identical output to before this field
+    // existed. This confirms the `true` case appends exactly one new
+    // field (tag 9, wire type 0/varint, value 1 -- byte `48 01`) and
+    // nothing else shifts, matching whatever tag the Go chain's own
+    // `tx.proto`/`zk_ticket_auth.proto` land on for `require_acp`.
+    let msg = MsgSetZkTicketAuth {
+        creator: "c".to_string(),
+        object_id: "o".to_string(),
+        expected_revision: 5,
+        owner_secret_commitment: "aa".to_string(),
+        suite_id: "s".to_string(),
+        circuit_version: 1,
+        verifying_key: "k".to_string(),
+        proving_artifacts_digest: String::new(),
+        require_acp: true,
+    };
+    assert_eq!(
+        hex::encode(msg.encode_to_vec()),
+        "0a016312016f1805220261612a017330013a016b4801"
+    );
+
+    let record = ZkTicketAuth {
+        object_id: "o".to_string(),
+        revision: 3,
+        owner_secret_commitment: "aa".to_string(),
+        suite_id: "s".to_string(),
+        circuit_version: 1,
+        verifying_key: "k".to_string(),
+        proving_artifacts_digest: String::new(),
+        require_acp: true,
+    };
+    assert_eq!(
+        hex::encode(record.encode_to_vec()),
+        "0a016f10031a026161220173280132016b4001"
     );
 }
 
