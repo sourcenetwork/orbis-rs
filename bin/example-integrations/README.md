@@ -1,20 +1,22 @@
 # Integration examples
 
 Small reference applications demonstrating user-facing Orbis integrations.
-All binaries are members of the root Cargo workspace.
+The application binaries and [`orbis-dev-cluster`](dev/README.md) are members
+of the root Cargo workspace.
 
 | Directory / package | Status | Intended experience |
 | --- | --- | --- |
-| [passkey-sign](passkey-sign/README.md) | Implemented | Register a passkey, approve a message, receive and verify an Orbis threshold signature — no JWT, no password |
+| [passkey-sign](passkey-sign/README.md) | Implemented | Register a passkey, then either approve a message or decrypt a PRE document — no JWT, no password |
 | [yubikey-sign](yubikey-sign/README.md) | Scaffold only | Use a FIDO2 YubiKey with the same WebAuthn integration |
-| [email-decrypt](email-decrypt/README.md) | Scaffold only | Share an encrypted document by email and decrypt locally after threshold PRE |
-| [defra-orbis-jwt](defra-orbis-jwt/README.md) | Implemented | Create a key derivation, sign a JWT with it, grant/revoke who may do that via a separate master key — then present it to a real, auto-provisioned defradb node (spawned as a child process) and watch it verify and enforce access itself, no Orbis round trip per request |
+| [email-decrypt](email-decrypt/README.md) | Implemented | Reply to a challenge email from your mailbox, then either sign or decrypt — no password, no passkey |
+| [defra-orbis-jwt](defra-orbis-jwt/README.md) | Implemented | Create a key derivation, sign a JWT with it, grant/revoke who may do that via a separate master key — then present it to a real, auto-provisioned defradb node and watch it verify and enforce access itself, no Orbis round trip per request |
 | [zk-ticket-jwt](zk-ticket-jwt/README.md) | Implemented (Sign + PRE) | The same defra-verified-JWT scenario as `defra-orbis-jwt`, but authorized by a single-use, anonymous ZK ticket instead of a plain Orbis-signed JWT — no ACP grant/revoke, no agent identity; issuance and redemption both run as real cryptography in your browser via `crates/zk-ticket/wasm` and snarkjs. Also demonstrates a second, self-contained PRE flow (encrypt a secret, issue a ticket, redeem for the decrypted plaintext — no defradb involved) |
+| [dev](dev/README.md) (`orbis-dev-cluster`) | Implemented | Local Docker native-Vera ring the examples share |
 
 Each example owns its Rust application in `src/`, browser assets in `web/`, and
-ACP setup in `policies/`. Shared local ring configuration belongs in
-[`dev/`](dev/README.md). These supporting directories currently contain planning
-notes only.
+ACP setup in `policies/`. YubiKey's `src/`, `web/`, and `policies/` are still
+placeholders. The other examples ship working apps and policy notes. Shared
+local ring configuration is [`orbis-dev-cluster`](dev/README.md).
 
 Reusable protocol code belongs in
 [`crates/integrations/`](../../crates/integrations/README.md).
@@ -24,14 +26,15 @@ Reusable protocol code belongs in
 Run these commands from the repository root:
 
 ```sh
-cargo check -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p zk-ticket-jwt --all-targets
-cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p zk-ticket-jwt -- --check
-cargo run -p passkey-sign
-cargo run -p yubikey-sign
-cargo run -p email-decrypt
-cargo run -p defra-orbis-jwt
-cargo run -p zk-ticket-jwt
+cargo check -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p orbis-dev-cluster --all-targets
+cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p orbis-dev-cluster -- --check
 ```
 
-The examples share the root workspace dependencies, lockfile, and Rust toolchain.
-Start with the passkey example, then the FIDO2 YubiKey variation and email flow.
+`cargo run -p orbis-dev-cluster -- up` stays in the foreground until Ctrl-C and tears the cluster down when it exits. Run the examples in another terminal, using the commands `up` prints once the cluster is ready. Those commands include that run's node endpoint and chain id, which are assigned at startup:
+
+```sh
+cargo run -p passkey-sign -- --orbis-endpoint <node0 endpoint printed by up> --chain-id <chain id printed by up>
+cargo run -p email-decrypt -- --orbis-endpoint <node0 endpoint printed by up> --chain-id <chain id printed by up>
+```
+
+`up` also prints the `defra-orbis-jwt` and `grant` commands. The YubiKey binary still only prints its scaffold status and exits. The examples share the root workspace dependencies, lockfile, and Rust toolchain.

@@ -6,13 +6,13 @@ The **`orbis-node`** binary is the **ring node**: it exposes **gRPC** APIs for o
 
 | Layer | What happens here |
 |-------|-------------------|
-| **gRPC (tonic)** | [`proto`](../../crates/proto) services: DKG, PRE, Sign, StoreSecret, Info — see [`src/runtime.rs`](src/runtime.rs). |
-| **P2P (network)** | **`NetworkImpl`** router with ALPN **`DKG`**, **`REENCRYPT`**, **`SIGN`**; per-stream handlers in [`helpers/create_routers.rs`](src/helpers/create_routers.rs). |
+| **gRPC (tonic)** | [`proto`](../../crates/proto) services: DKG, PRE, Sign, StoreSecret, Governance, Info — see [`src/runtime.rs`](src/runtime.rs). |
+| **P2P (network)** | **`NetworkImpl`** router. Version 0 ALPNs are `orbis/dkg-control/0`, `orbis/dkg-private/0`, `orbis/reencrypt/0`, `orbis/sign/0`, `orbis/reporting/health/0`, `orbis/pet-check/0`, and `orbis/ring-poly/0`, plus Iroh Gossip for public DKG. Handlers are installed in [`helpers/create_routers.rs`](src/helpers/create_routers.rs). |
 | **Coordinators** | [`dkg/v0/coordinator`](src/dkg/v0/coordinator), [`pre/v0/coordinator`](src/pre/v0/coordinator), [`sign/v0/coordinator`](src/sign/v0/coordinator) — protocol logic on top of **`crypto`**. |
 | **Shared state** | [`app_state.rs`](src/app_state.rs): **`PeerConnectionPool`**, **`SessionStateManager`**, PRE/Sign response managers, **bulletin** + **authz** + **local storage**. |
 | **PSS** | [`pss/mod.rs`](src/pss/mod.rs) — background scheduler for automatic **refresh** ceremonies (when `reshare_interval_secs` is non-zero and ring bulletin metadata allows it). |
 
-**Control plane vs data plane:** Clients talk **gRPC** to one node; nodes talk **QUIC** to each other for DKG/PRE/Sign messages. **`GenericProtocolHandler`** ([`helpers/protocol_handler.rs`](src/helpers/protocol_handler.rs)) implements the `network::ProtocolHandler` receive loop for all three MPC protocols.
+**Control plane vs data plane:** Clients talk **gRPC** to one node; nodes talk **QUIC** to each other for DKG, PRE, Sign, PET, and reporting messages. **`GenericProtocolHandler`** ([`helpers/protocol_handler.rs`](src/helpers/protocol_handler.rs)) implements the `network::ProtocolHandler` receive loop for those MPC protocols.
 
 Ingress limits are applied in two places:
 
@@ -21,7 +21,7 @@ Ingress limits are applied in two places:
 
 ## Workspace crates
 
-Depends on **`crypto`**, **`network`**, **`local-storage`**, **`proto`**, **`authn`**, **`authz`**, **`bulletin`**, **`common`**, and **`tonic`**.
+Depends on **`crypto`**, **`network`**, **`local-storage`**, **`proto`**, **`authn`**, **`authz`**, **`bulletin`**, **`common`**, **`orbis-reporting`**, **`pre-share`**, **`orbis-integration-core`**, **`orbis-webauthn`**, **`orbis-email`**, and **`tonic`**.
 
 ## Cargo features
 
@@ -42,6 +42,10 @@ Defined in [`Cargo.toml`](Cargo.toml):
 | `fixture-startup` | no | Deterministic test identity and devnet funding; does not expose diagnostic RPCs |
 | `unsafe-testing` | no | Dangerous diagnostic RPC service and fault hooks; only diagnostic test images opt in |
 | `fault-injection` | no | `network/fault-injection` for partition tests |
+| `vera` | no | Native authz and bulletin plus the `test-support` Vera Docker harness. The default build already selects native authz and bulletin, without that harness |
+| `cosmos` | no | Cosmos transport used by the Go-chain backends and the in-process harness |
+| `harness` | no | In-process nodes with a mock bulletin. Not the production binary |
+| `scale-testing` | no | In-process multi-node DKG scale test. Implies `harness` |
 
 ## CLI (quick reference)
 
@@ -192,7 +196,7 @@ Use matching **`crypto`** features with the rest of the workspace when you switc
 cargo test -p orbis-node
 ```
 
-Integration tests may require Docker (see **`common`** crate **`IntegrationTestNetwork`**). **`fault-injection`** tests exercise blocked peers.
+Integration tests may require Docker. The Compose lifecycle is **`test-support`** (`CosmosNetwork`, `VeraTestNetwork`), not `common`. **`fault-injection`** tests exercise blocked peers.
 
 ## Vera service
 

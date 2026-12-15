@@ -15,10 +15,10 @@ Verification logic lives in [`src/lib.rs`](src/lib.rs); signing and gRPC utiliti
 
 | Struct | Used for |
 |--------|----------|
-| `PreClaims` | PRE: reader pubkey, object/namespace, optional derivation and salt |
-| `SignClaims` | Threshold signing: namespace, derivation bulletin id, message bytes |
-| `DkgClaims` | DKG: threshold, peer ids, optional `pss_interval` (automatic PSS refresh cadence) |
-| `StoreSecretClaims` | Storing encrypted material: ciphertext, commitment, policy fields, encryption‑proof fields (Schnorr PoK: `challenge`, `response`), optional tier/timestamp |
+| `PreClaims` | PRE: `rdr_pk`, `object_id`, optional derivation and salt |
+| `SignClaims` | Threshold signing: bulletin `derivation_id` and `message_sha256` |
+| `DkgClaims` | DKG: `ring_id` of a pre-created ring. `start_dkg` does not authenticate the caller with these claims |
+| `StoreSecretClaims` | Storing encrypted material: document digest, `enc_cmt`, ring and policy fields, encryption-proof fields (Schnorr PoK: `challenge`, `response`), optional tier/timestamp |
 
 Use `BearerToken<()>` when you only need the base claims.
 

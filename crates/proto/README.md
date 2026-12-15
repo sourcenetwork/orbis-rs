@@ -8,24 +8,30 @@
 
 | Rust module | Proto package | Service(s) |
 |-------------|---------------|------------|
-| `v0::dkg` | `orbis.v0.dkg` | `DkgService` — start DKG |
-| `pre_service` | `pre_service` | `PreService` — start PRE |
-| `sign_service` | `sign_service` | `SignService` — start threshold signing |
-| `store_secret_service` | `store_secret_service` | `StoreSecretService` — store encrypted secret + proof |
-| `info_service` | `info_service` | `InfoService` — node info, ring state |
+| `v0::dkg` | `orbis.v0.dkg` | `DkgService` |
+| `v0::pre` | `orbis.v0.pre` | `PreService` |
+| `v0::sign` | `orbis.v0.sign` | `SignService` |
+| `v0::store_secret` | `orbis.v0.store_secret` | `StoreSecretService` |
+| `v0::governance` | `orbis.v0.governance` | `GovernanceService` |
+| `info_service` | `orbis.v0.info_service` | `InfoService` |
+| `unsafe_testing` | `orbis.unsafe_testing` | `UnsafeTestingService` (crate feature `unsafe-testing` only) |
 
-Use paths like `proto::v0::dkg::dkg_service_client::DkgServiceClient`, `proto::v0::dkg::dkg_service_server::DkgServiceServer`, and the generated request/response types. The corresponding gRPC method path is `/orbis.v0.dkg.DkgService/StartDkg`.
+Use paths like `proto::v0::dkg::dkg_service_client::DkgServiceClient` and `proto::v0::pre::pre_service_client::PreServiceClient`. The gRPC method path for starting DKG is `/orbis.v0.dkg.DkgService/StartDkg`. Info stays at `proto::info_service` even though its proto package is versioned.
 
 ## RPC overview
 
-- **`DkgService::StartDkg`** — Threshold, peer ids (iroh peer IDs), optional `pss_interval` for automatic PSS refresh cadence.
-- **`PreService::StartPre`** — Reader pubkey, object/namespace, optional derivation/salt, optional validity window.
-- **`SignService::StartSign`** — Message bytes, bulletin derivation (`namespace` + `derivation_id`), optional validity window.
-- **`StoreSecretService::StoreSecret`** — Encrypted document + encryption‑proof fields (Schnorr PoK of the encryption randomness) + policy metadata; optional storage proof signature.
-- **`InfoService::GetNodeInfo`** — Public address, peer id, `p2p_address` (`peer_id@host:port`), managed ring count.
-- **`InfoService::GetRingState`** — Current public polynomial hex and last PSS timestamp for a ring.
+- **`DkgService::StartDkg`** — Start a ceremony against a pre-created ring.
+- **`DkgService::GetDkgSessionStatus`** — Read the status of a DKG session.
+- **`PreService::StartPre`** — Re-encrypt a stored document for a reader public key.
+- **`SignService::StartSign`** — Threshold-sign a message bound to a bulletin derivation.
+- **`StoreSecretService::StoreSecret`** — Store an encrypted document and its encryption proof.
+- **`GovernanceService::StartRingUpdate`** — Start a ring update.
+- **`InfoService::GetNodeInfo`** — Public address, peer id, and related node metadata.
+- **`InfoService::GetRingState`** — Current public polynomial and last PSS timestamp for a ring.
+- **`InfoService::GetPetRingState`** — PET checking-key state for a ring.
+- **`InfoService::GetDashboard`** — Operator dashboard snapshot.
 
-Field-level documentation is in the **`.proto`** files.
+`UnsafeTestingService` is compiled only with the `unsafe-testing` feature. It is a diagnostic surface for test images, not a production API. Field-level documentation is in the **`.proto`** files.
 
 
 ## Build
