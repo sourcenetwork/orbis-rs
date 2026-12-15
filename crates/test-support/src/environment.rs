@@ -623,6 +623,23 @@ impl AuthorizationTestDriver for CosmosTestEnvironment {
         self.network.admin().create_policy(definition).await
     }
 
+    fn delegation_actor(&self) -> String {
+        // `TEST_ACCOUNT_HEX_KEY` signs every ACP tx this environment issues
+        // (`register_object`, `grant`, `set_zk_ticket_auth`'s underlying
+        // chain call, ...) — one account, so this is already
+        // `register_object`'s own owner; unlike native, no extra grant is
+        // ever needed here. Same multicodec (`0xe7 0x01` + bs58) derivation
+        // `orbis_sdk::secp256k1_pubkey_to_did` and `cli-tool`'s
+        // `secp256k1_pubkey_to_did` use, reimplemented locally since this
+        // crate avoids a dependency on either (see this module's own doc
+        // comment on keeping native/jubjub deps out of the Cosmos backend).
+        let pubkey = hex::decode(TEST_ACCOUNT_PUBKEY_HEX).expect("valid pubkey hex");
+        let mut prefixed = Vec::with_capacity(2 + pubkey.len());
+        prefixed.extend_from_slice(&[0xe7, 0x01]);
+        prefixed.extend_from_slice(&pubkey);
+        format!("did:key:z{}", bs58::encode(&prefixed).into_string())
+    }
+
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str) {
         let client = VeraGoClient::with_signer(
             self.network.chain_config(),

@@ -871,6 +871,10 @@ impl AuthorizationTestDriver for VeraTestEnvironment {
         .await
     }
 
+    fn delegation_actor(&self) -> String {
+        self.actor.clone()
+    }
+
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str) {
         let registered = self
             .client

@@ -322,6 +322,18 @@ pub trait AuthorizationTestDriver {
     /// ring's own governance object) register without ever granting.
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str);
 
+    /// The DID a `with_delegation`-gated native chain operation (e.g.
+    /// `set_zk_ticket_auth`) attributes to its caller, regardless of which
+    /// key actually signs the underlying transaction. Native splits "who
+    /// submits the tx" (a BLS worker key) from "who the delegation names
+    /// as actor" (an ECDSA-keyed controller) — so an object `register_object`
+    /// registers (owned by the worker) isn't automatically manageable by
+    /// that same controller-issued delegation; a caller that needs it to be
+    /// must separately `grant` this DID an appropriate relation. Cosmos has
+    /// no such split (one account signs everything), so its own DID here is
+    /// already `register_object`'s owner and this never needs a grant.
+    fn delegation_actor(&self) -> String;
+
     async fn grant(
         &self,
         policy: &PolicyId,

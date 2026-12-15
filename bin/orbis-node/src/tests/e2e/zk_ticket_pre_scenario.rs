@@ -349,11 +349,25 @@ async fn test_zk_ticket_authorized_pre() {
         .await;
     println!("install against an unregistered object correctly rejected: {rejection}");
 
-    // No `grant` call follows registration: ticket admission skips ACP
-    // entirely, so there is no reader relationship to grant here, unlike
-    // the `require_acp` variant further down this file.
+    // `register_object` alone isn't enough: on native, the object's
+    // registered *owner* is whoever's key submitted that tx (the
+    // environment's own internal relay identity), not necessarily the
+    // identity `set_zk_ticket_auth`'s own delegation attributes the call
+    // to (`delegation_actor()`) -- see that method's doc comment. Granting
+    // it `manager` (-> `update_zk_ticket_auth` in `POLICY_YAML`) closes
+    // that gap. No ticket-evidence PRE request ever needs this grant
+    // itself -- it only lets this *admin* call succeed.
     environment
         .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
+        .await;
+    environment
+        .grant(
+            &policy_id,
+            pre_scenario::RESOURCE,
+            &object_id,
+            "manager",
+            &environment.delegation_actor(),
+        )
         .await;
     let revision = environment
         .set_zk_ticket_auth(
@@ -745,9 +759,22 @@ async fn test_zk_ticket_require_acp_pre() {
     // to already be a registered ACP object. Here it also does double duty
     // as the registration Bob's `reader` grant below needs
     // (`grant_relationship`/`native_set_relationship` refuse a relation on
-    // an object that was never registered) -- one call, not two.
+    // an object that was never registered) -- one call, not two. The
+    // `manager` grant right after is the same authority-check
+    // prerequisite the first test's own comment explains (see
+    // `delegation_actor()`'s doc comment) -- unrelated to Bob's `reader`
+    // grant below, which is this *test's* own subject, not this call's.
     environment
         .register_object(&policy_id, pre_scenario::RESOURCE, &object_id)
+        .await;
+    environment
+        .grant(
+            &policy_id,
+            pre_scenario::RESOURCE,
+            &object_id,
+            "manager",
+            &environment.delegation_actor(),
+        )
         .await;
     let revision = environment
         .set_zk_ticket_auth(
