@@ -213,6 +213,8 @@ mod tests {
         use tokio_rustls::rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
         use tokio_rustls::TlsAcceptor;
 
+        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let certificate = cert.der().clone();
