@@ -278,6 +278,18 @@ services:
       # this file, e.g. to pin back temporarily after an upstream break.
       args:
         DEFRA_REF: ${DEFRA_REF:-main}
+      # Defaults to a local BuildKit cache dir — harmless anywhere (a
+      # missing `src` on cache-from is just a cache miss, not an error) and
+      # still speeds up repeat local builds. CI overrides both to
+      # `type=gha,scope=defra` (see `.github/workflows/rust.yml`'s
+      # `integration` job) so the native-backend path's unconditional
+      # `docker compose build defra` (`network/vera.rs`, deliberately never
+      # skipped — see its own comment) isn't a from-scratch rebuild on every
+      # fresh runner.
+      cache_from:
+        - ${DEFRA_CACHE_FROM:-type=local,src=/tmp/.buildx-cache-defra}
+      cache_to:
+        - ${DEFRA_CACHE_TO:-type=local,dest=/tmp/.buildx-cache-defra,mode=max}
     # `--workers 2 --worker-priority nice:10`: defra's own default
     # (`--workers auto`, one worker per detected core, at a `SCHED_RR 50`
     # real-time priority it tries to grab on startup) is sized for serving
