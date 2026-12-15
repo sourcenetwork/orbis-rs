@@ -2,7 +2,7 @@
 
 Async **authorization** behind a small trait: given opaque **`permission`** bytes and a **`subject`** (caller identity string), decide whether access is allowed.
 
-The default implementation talks to **Vera** over the shared **`common`** service client and evaluates **ACP** (access-control policy) membership. A **dummy** allow-all backend exists only for tests.
+The crate default is the Cosmos backend, **`VeraGoAuth`**, exported as **`AuthzImpl`**. The **`vera`** feature is the native Commonware backend, **`VeraAuth`**. **`orbis-node` selects that native backend by default** (`authz-vera` / `select-vera`); it does not use the library crate's `vera-go` default. **`test-helpers`** compiles **`DummyAuthZ`** and **`DenyingAuthZ`** for tests. Those types are not `AuthzImpl`.
 
 ## `Authz` trait
 
@@ -12,40 +12,27 @@ Defined in [`src/trait.rs`](src/trait.rs):
 #[async_trait]
 pub trait Authz: Send + Sync {
     async fn check(&self, permission: Vec<u8>, subject: &str) -> Result<bool>;
-    async fn check_at(&self, permission: Vec<u8>, subject: &str, anchor: &str) -> Result<bool>;
-    async fn current_anchor(&self) -> Result<String>;
-    async fn anchor_time(&self, anchor: &str) -> Result<u64>;
+    async fn capture_evidence(&self, permission: Vec<u8>, subject: &str) -> Result<Vec<u8>>;
+    async fn verify_evidence(
+        &self,
+        evidence: &[u8],
+        permission: Vec<u8>,
+        subject: &str,
+    ) -> Result<VerifiedEvidence>;
 }
 ```
 
-Callers serialize their intent into **`permission`**; the implementation defines the encoding. For Vera, that encoding is JSON for [`AccessCheckRequest`](src/request.rs).
+`check` is the live request path. `capture_evidence` records a backend-defined bundle of that decision so a later refutation can be checked without re-reading live chain state. `verify_evidence` re-derives the decision from that bundle. Callers serialize their intent into **`permission`**. Both Vera backends decode that as JSON [`AccessCheckRequest`](src/request.rs).
 
-## Native authorization
+## Native authorization (`feature = "vera"`)
 
-The `native` feature exposes `native::VeraAuth`. Connect it with a service
-endpoint, independently provisioned consensus key and deployment root, and an
-explicit maximum evidence age. Connection verifies the first revision against
-that root. Current checks verify bounded permission proofs locally, enforce the
-age limit (with at most 15 seconds of future clock drift), and reject revision
-regression.
+The `vera` feature exposes [`vera::VeraAuth`](src/vera/mod.rs). Connect it with a `vera_client::VeraClient`, an independently provisioned consensus key and deployment root, and an explicit maximum evidence age. Connection verifies the deployment root before serving. Current checks verify permission proofs locally, enforce the age limit (with at most 15 seconds of future clock drift), and reject revision regression.
 
-Anchors bind the deployment root, exact revision and certified digest.
-`check_at` verifies that revision and its permission evidence; it returns an error
-if the service cannot provide evidence for the selected historical state. It
-never substitutes current authorization. `anchor_time` verifies the same anchor
-before returning its timestamp. Historical-state retention remains a service
-qualification requirement.
+`capture_evidence` returns the certified permission response. `verify_evidence` checks that bundle offline. It does not substitute a fresh live query.
 
-Requests reject unknown and duplicate fields. Timestamp/window pairing and
-inclusion retain the existing consumer behavior; tier remains metadata and does
-not select a different policy evaluator. Native node startup selects this
-implementation at compile time (the `authz-vera` build feature); the
-node's `--services-config` `authz` section supplies its endpoint, deployment
-root and consensus key.
+Requests reject unknown and duplicate fields. Timestamp and validity window must be set together; a timestamp outside the window is a deny, not an error. Tier stays metadata and does not select a different policy evaluator. `orbis-node` selects this implementation at compile time (the `authz-vera` build feature, which turns on `select-vera`). The node's `--services-config` `authz` section supplies the endpoint, deployment root, and consensus key.
 
-Native failures are defined in [`native::error`](src/native/error.rs). The shared
-`AuthZError` wraps that concrete error only when `native` is enabled, preserving
-client, decoding, identity, clock and anchor-parsing sources.
+Native failures are defined in [`vera::error`](src/vera/error.rs). The shared `AuthZError` wraps that concrete error only when `vera` is enabled.
 
 The focused service fixture requires a built native node:
 
@@ -57,14 +44,20 @@ VERAD_BINARY=/path/to/verad cargo test -p authz --features vera --test vera_serv
 
 | Feature | Default | Purpose |
 |---------|---------|---------|
-| `vera` | **yes** | [`VeraGoAuth`](src/vera/mod.rs) and re-export **`AuthzImpl`** = `VeraGoAuth`. |
-| `native` | no | Certified current checks and exact revision anchors. |
-| `test-helpers` | no | [`dummy::DummyAuthZ`](src/dummy/mod.rs) — always returns **`true`**; **not for production**. |
+| `vera-go` | **yes** | [`VeraGoAuth`](src/vera_go/mod.rs). Re-exports **`AuthzImpl`** = `VeraGoAuth`. |
+| `vera` | no | [`VeraAuth`](src/vera/mod.rs), certified native checks. Does not set `AuthzImpl`. |
+| `test-helpers` | no | [`DummyAuthZ`](src/dummy/mod.rs) (always allows) and `DenyingAuthZ` (always denies). Not for production. |
+| `startup` | no | `AuthzFactory` / `PreparedAuthz` traits. |
+| `select-vera` / `select-vera-go` | no | Which **`AuthzFactoryImpl`** the node constructs. Mutually exclusive. Each implies `startup`. |
 
-Disable defaults only if you wire another `Authz` implementation at the application layer:
+`vera` and `vera-go` can be compiled together. `cli-tool` does that so its admin commands can call either backend directly. Only `select-vera` and `select-vera-go` are mutually exclusive, and only the binary that constructs a factory (`orbis-node`) turns one of them on.
 
 ```bash
-cargo build -p authz --no-default-features
+# Library default: Cosmos VeraGoAuth
+cargo build -p authz
+
+# Native VeraAuth, without the Cosmos backend
+cargo build -p authz --no-default-features --features vera
 ```
 
 ## Vera implementation (`feature = "vera-go"`)
@@ -81,11 +74,11 @@ Construction: **`VeraGoAuth::new(ChainConfigBuilder)`** — async, connects the 
 
 **Name string** (for logging / diagnostics): **`"authz/vera-go"`**.
 
-Integration tests in [`src/vera/tests.rs`](src/vera/tests.rs) use Docker (**Vera** test container); they are serial to avoid port conflicts.
+Integration tests in [`src/vera_go/tests.rs`](src/vera_go/tests.rs) use Docker (the Cosmos Vera test container from **`test-support`**); they are serial to avoid port conflicts.
 
 ## Dummy implementation (`feature = "test-helpers"`)
 
-**`DummyAuthZ`** implements **`check`** as **`Ok(true)`** regardless of input. Use only in unit tests. See [`src/dummy/README.md`](src/dummy/README.md).
+**`DummyAuthZ`** implements **`check`** as **`Ok(true)`** regardless of input. **`DenyingAuthZ`** always returns **`false`**, for tests that need the reject path. Neither replaces **`AuthzImpl`**. Use only in unit tests. See [`src/dummy/README.md`](src/dummy/README.md).
 
 ## Errors
 
@@ -106,14 +99,14 @@ cargo test -p authz
 # Default feature includes vera; Docker-backed tests run with `cargo test` if present
 ```
 
-Vera integration tests require a running **Docker** environment as used by **`VeraGoTestContainer`** in the `common` crate.
+Cosmos integration tests require Docker. The container helper is **`VeraGoTestContainer`** in **`test-support`**.
 
 ## Re-exports
 
-With **`vera`** enabled, the crate root re-exports:
+With **`vera-go`** enabled, the crate root re-exports:
 
 ```rust
 pub use vera_go::VeraGoAuth as AuthzImpl;
 ```
 
-Application code can depend on **`authz::AuthzImpl`** when building the node with default features.
+`AuthzFactoryImpl` is separate and only exists when `select-vera` or `select-vera-go` is on. The node build uses that factory. Code that constructs a backend directly can use `AuthzImpl` (Cosmos) or `vera::VeraAuth` (native).

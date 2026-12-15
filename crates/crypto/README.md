@@ -5,7 +5,7 @@ Cryptographic abstractions and implementations for Orbis: **distributed key gene
 ## What this crate provides
 
 - **Traits** (`crypto::trait`): serialization, polynomial commitments, DKG (including refresh and resharing), PRE (`ThresholdDealer`), and threshold signing (`ThresholdSigner`). Shared value types (`DistributedShare`, `PriShare`, `PubShare`, `Secret`, `ReencryptReply`, `EncryptionProof`, etc.) live here.
-- **BLS12-381** (default feature `bls12-381`): DKG on G1, PRE on G1, **threshold BLS** with G1 public keys and G2 signatures (“swapped” BLS so DKG output matches PRE).
+- **BLS12-381** (default feature `bls12-381`): DKG, PSS (refresh and resharing), PRE, and PET on G1, plus **threshold BLS** with G1 public keys and G2 signatures (“swapped” BLS so DKG output matches PRE).
 - **Jubjub** (feature `jubjub`): DKG, PSS (refresh and resharing), PRE, and PET on the prime-order Jubjub subgroup; **FROST** threshold Schnorr signing (two-round interactive), since BLS pairings are unavailable on this curve.
 
 The node / network layer in the wider repo orchestrates MPC sessions; this crate is the curve-specific math and protocol steps.
@@ -41,16 +41,18 @@ Full definitions: [`src/trait.rs`](src/trait.rs).
 
 ## Implementations
 
-| Module | DKG | PRE | Signing |
-|--------|-----|-----|-----------|
-| `bls12_381::dkg::DKGNode` | ✓ | | |
-| `bls12_381::pre::ThresholdDealerNode` | | ✓ | |
-| `bls12_381::sign::ThresholdBlsSigner` | | | Threshold BLS (G1 pk, G2 sig) |
-| `jubjub::dkg::DKGNode` | ✓ | | |
-| `jubjub::pre::ThresholdDealerNode` | | ✓ | |
-| `jubjub::sign::ThresholdJubjubSigner` | | | FROST Schnorr |
+| Module | DKG | PRE | PET | Signing |
+|--------|-----|-----|-----|-----------|
+| `bls12_381::dkg::DKGNode` | ✓ | | | |
+| `bls12_381::pre::ThresholdDealerNode` | | ✓ | | |
+| `bls12_381::pet::PetNode` | | | ✓ | |
+| `bls12_381::sign::ThresholdBlsSigner` | | | | Threshold BLS (G1 pk, G2 sig) |
+| `jubjub::dkg::DKGNode` | ✓ | | | |
+| `jubjub::pre::ThresholdDealerNode` | | ✓ | | |
+| `jubjub::pet::PetNode` | | | ✓ | |
+| `jubjub::sign::ThresholdJubjubSigner` | | | | FROST Schnorr |
 
-Re-exports from the crate root (when the matching feature is on) include `DkgImpl`, `PreImpl`, `SignImpl`, scalar/group types, and sizes such as `SCALAR_SIZE` / `GROUP_POINT_SIZE` for protocol framing.
+Re-exports from the crate root (when the matching feature is on) include `DkgImpl`, `PreImpl`, `PetImpl`, `SignImpl`, scalar/group types, and sizes such as `SCALAR_SIZE` / `GROUP_POINT_SIZE` for protocol framing.
 
 ## Usage (BLS12-381 DKG sketch)
 

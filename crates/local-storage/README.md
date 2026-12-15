@@ -16,29 +16,36 @@ Encrypted local key-value storage for persisting node secrets (ring shares, inde
 See [`src/trait.rs`](src/trait.rs) for the full definition. Summary:
 
 - **`name() -> String`** — Backend identifier (e.g. `"local-storage/redb"`).
-- **`new(password: Option<String>, db_path: String) -> Result<Self>`** — `db_path` is the database file path for **`redb`**; **`memory`** ignores it but the parameter is still required for a uniform API.
+- **`new(password: String, db_path: String) -> Result<Self>`** — `password` is required. `db_path` is the database file path for **`redb`**; **`memory`** ignores it but the parameter is still required for a uniform API.
 - **`get` / `set` / `delete` / `contains`** — Plain bytes at rest (no extra encryption layer from these helpers).
-- **`get_encrypted` / `set_encrypted`** — AES-256-GCM at rest using a key derived from **`password`** when provided; plaintext is handled as **`Zeroizing`** so sensitive buffers are cleared on drop.
+- **`get_encrypted` / `set_encrypted`** — AES-256-GCM at rest using a key derived from **`password`**. Plaintext is handled as **`Zeroizing`** so sensitive buffers are cleared on drop. Slot identity is bound into the AEAD additional data, so a ciphertext only decrypts in the slot it was written to.
 
 Return types match the code: **`get_encrypted`** returns **`Result<Option<Zeroizing<Vec<u8>>>>`**; **`set_encrypted`** takes **`Zeroizing<Vec<u8>>`**.
 
 ### Password behavior
 
-- **With `Some(password)`**: Argon2 key derivation from password + stored salt (**`redb`** persists salt and an encrypted password check; **`memory`** keeps salt only in RAM). Opening an existing **`redb`** DB verifies the password before returning.
-- **With `None`**: A random 32-byte AES key is generated per process (**not persisted**). `get_encrypted` / `set_encrypted` still encrypt stored blobs, but the key is lost on restart — suitable only for ephemeral use; do not rely on it for durable encrypted storage without a password.
+Argon2id derives the key from the password and a stored salt. **`redb`** persists the salt, the KDF parameters, and a key commitment; opening an existing database with the wrong password fails instead of re-keying. **`memory`** keeps the salt only in RAM, so encrypted values do not survive process restart.
 
 ## `LocalStorageKeys`
 
 ```rust
 pub enum LocalStorageKeys {
     /// Encrypted `RingShareBundle` for one ring, keyed by `aggregate_pk.to_string()`.
-    /// Threshold share, public polynomial, last PSS refresh time — not ring config
-    /// (peer_ids, threshold, etc. live on the bulletin).
     RingKey(String),
+    /// Encrypted PET checking-key bundle for one ring, keyed by `ring_id`.
+    PetRingKey(String),
     /// JSON `Vec<RingIndexEntry>`: local key + bulletin `post_id` for `RingPayload`.
     RingIndex,
     NodeSecretKey,
     NodeSigningKey,
+    /// Retired public polynomials for report verification. Not encrypted.
+    RingPolyHistory(String),
+    /// Encrypted reshare bundle staged until bulletin confirmation.
+    PendingReshareBundle(String),
+    /// Same, for the PET checking key, keyed by `ring_id`.
+    PendingResharePetBundle(String),
+    /// Caller-namespaced secret. The namespace is bound into the slot key and AEAD AAD.
+    NamespacedSecret(EncryptedStorageKey),
 }
 ```
 
@@ -52,7 +59,7 @@ use local_storage::r#trait::{LocalStorage, LocalStorageKeys};
 use zeroize::Zeroizing;
 
 let storage = LocalStorageImpl::new(
-    Some("my-secret-password".to_string()),
+    "my-secret-password".to_string(),
     "/path/to/orbis.db".to_string(),
 )?;
 
@@ -66,15 +73,15 @@ Unencrypted keys (e.g. index blobs) use **`get`** / **`set`** as plain **`Vec<u8
 
 ## Crypto details ([`src/common.rs`](src/common.rs))
 
-- **KDF**: **`argon2::Argon2::default()`** with **`hash_password_into`** into a 32-byte key (see the [`argon2`](https://docs.rs/argon2) crate for default time / memory / parallelism).
-- **AEAD**: **AES-256-GCM**; 12-byte random nonce prepended to the ciphertext returned by **`aes-gcm`** (ciphertext includes the authentication tag).
-- **Nonces**: **`OsRng`** / **`rand_core`** for nonce and ephemeral keys.
+- **KDF**: **Argon2id** (`hash_password_into` into a 32-byte key). A new database records its parameters. Production defaults are 256 MiB (`m_cost` 262144 KiB), 3 passes, 1 lane, version `0x13`. Unit tests use a weak default. `ORBIS_LOCAL_STORAGE_KDF_M_COST_KIB` and `ORBIS_LOCAL_STORAGE_KDF_T_COST` override the defaults for a *new* database only; reopening uses the stored parameters.
+- **AEAD**: **AES-256-GCM**. Layout is a 12-byte random nonce, then ciphertext and tag. The slot key is authenticated as additional data and is not stored with the ciphertext.
+- **Nonces**: **`OsRng`** / **`rand_core`** for nonce and salt.
 
 ## Security notes
 
 1. **Zeroizing**: Derived keys and decrypted plaintext use **`zeroize`** where applicable so sensitive bytes are cleared when dropped.
 2. **Authentication**: GCM provides confidentiality and integrity for **`get_encrypted`** / **`set_encrypted`** payloads.
-3. **No password**: Random-key mode does **not** survive restart; use a password for durable encrypted storage.
+3. **Password required**: There is no passwordless key mode. A **`memory`** backend still loses its salt, and therefore its encrypted values, when the process exits.
 
 ## Dependencies (high level)
 

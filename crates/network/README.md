@@ -55,6 +55,8 @@ Iroh Gossip handler rather than a catch-all DKG ALPN.
 | PRE | `orbis/reencrypt/0` |
 | SIGN | `orbis/sign/0` |
 | Reporting health | `orbis/reporting/health/0` |
+| PET check | `orbis/pet-check/0` |
+| Ring public-polynomial query | `orbis/ring-poly/0` |
 
 Route descriptors are versioned in [`src/protocol.rs`](src/protocol.rs). The
 router deliberately installs only the typed DKG control and private handlers;
@@ -101,9 +103,11 @@ relayed DKG contribution.
 
 | Feature | Default | Purpose |
 | --- | --- | --- |
-| `iroh` | yes | Iroh QUIC endpoint, direct connections, and router |
-| `gossip` | yes | Authenticated pub-sub and native Gossip router handler |
+| `iroh` | yes | Iroh QUIC endpoint, direct connections, authenticated Gossip, and router |
 | `fault-injection` | no | Deterministic direct/Gossip loss, reset, and neighbor-flap controls for tests |
+| `shaping` | no | Latency and bandwidth decorator for tests |
+
+Authenticated Gossip is part of the `iroh` implementation. There is no separate `gossip` feature.
 
 ## Ingress and resource behavior
 

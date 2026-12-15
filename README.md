@@ -34,17 +34,25 @@ Orbis enables secure, distributed encryption where:
 ```
 orbis-rs/
 ├── crates/
-│   ├── authn/          # JWT + did:key verification
-│   ├── authz/          # Policy checks (Vera ACP)
-│   ├── bulletin/       # Bulletin board (Vera)
-│   ├── common/       # Vera chain client + Docker test harnesses
-│   ├── crypto/       # DKG, PRE, threshold signing
-│   ├── local-storage/# Encrypted key-value storage
-│   ├── network/      # QUIC / iroh P2P abstraction
-│   └── proto/        # gRPC service definitions
+│   ├── authn/            # JWT + did:key verification
+│   ├── authz/            # Policy checks (native Vera and Cosmos ACP)
+│   ├── bulletin/         # Bulletin board (native Vera and Cosmos)
+│   ├── common/           # Shared wire types, Cosmos client, native Vera client
+│   ├── crypto/           # DKG, PSS, PRE, PET, threshold signing
+│   ├── integrations/     # WebAuthn and DKIM evidence libraries
+│   ├── jubjub-wasm/      # Jubjub FROST verify, compiled to WASM
+│   ├── local-storage/    # Encrypted key-value storage
+│   ├── network/          # QUIC / iroh P2P abstraction
+│   ├── pre-share/        # Defra-backed PRE share envelopes
+│   ├── proto/            # gRPC service definitions
+│   ├── reporting/        # Canonical fault-report encodings
+│   └── test-support/     # Docker Compose integration-test harness
 └── bin/
-    ├── cli-tool/     # CLI client
-    └── orbis-node/   # Ring node (gRPC + MPC) — see bin/orbis-node/README.md
+    ├── cli-tool/         # CLI client and vera-admin
+    ├── example-integrations/  # Reference apps (passkey, email, Defra JWT, …)
+    ├── orbis-bench/      # Ceremony benchmarks
+    ├── orbis-node/       # Ring node (gRPC + MPC) — see bin/orbis-node/README.md
+    └── orbis-sdk/        # Client SDK for Sign, PRE, and StoreSecret
 ```
 
 Crate-level documentation: each of the directories above has or can have a **`README.md`** (e.g. [`crates/crypto/README.md`](crates/crypto/README.md), [`bin/orbis-node/README.md`](bin/orbis-node/README.md)).
@@ -75,7 +83,7 @@ flowchart TB
     acp[(Policies / ACP)]
   end
 
-  CLI -->|"gRPC: DKG, PRE, Sign, store, info"| n1
+  CLI -->|"gRPC: DKG, PRE, Sign, store, governance, info"| n1
   n1 --> bb
   n2 --> bb
   n3 --> bb
@@ -85,7 +93,7 @@ flowchart TB
 ```
 
 - **gRPC** — control plane: start ceremonies, submit ciphertext, fetch node info.  
-- **QUIC (iroh)** — data plane between ring nodes: MPC messages for DKG, PRE, and signing.  
+- **QUIC (iroh)** — data plane between ring nodes: direct streams for DKG control and shares, PRE, signing, PET, and reporting health, plus Iroh Gossip for public DKG contributions.
 - **Chain** — shared bulletin records (rings, stored secrets metadata) and access-control policy evaluation.
 
 ### Codebase (repository)
@@ -95,6 +103,7 @@ flowchart TB
   subgraph bin[Binaries]
     on[orbis-node]
     ct[cli-tool]
+    sdk[orbis-sdk]
   end
 
   subgraph crates[Libraries]
@@ -106,6 +115,8 @@ flowchart TB
     authz[authz]
     bull[bulletin]
     com[common]
+    rep[reporting]
+    ps[pre-share]
   end
 
   on --> proto
@@ -115,12 +126,15 @@ flowchart TB
   on --> authn
   on --> authz
   on --> bull
+  on --> rep
+  on --> ps
   authz --> com
   bull --> com
   ct --> proto
+  sdk --> proto
 ```
 
-**`common`** is the Vera / Cosmos client shared by **`authz`** and **`bulletin`**. **`crypto`** is swappable (e.g. BLS12-381 vs jubjub) via Cargo features; **`network`** provides QUIC; **`local-storage`** holds encrypted key material on disk.
+**`common`** holds shared wire types plus the Cosmos client and the native Vera client used by **`authz`** and **`bulletin`**. **`crypto`** is swappable (BLS12-381 vs Jubjub) via Cargo features; both curves implement DKG, PSS, PRE, PET, and threshold signing. **`network`** provides QUIC and authenticated Gossip. **`local-storage`** holds encrypted key material on disk. **`reporting`** is the canonical fault-report encoding. **`pre-share`** is the Defra delivery envelope for PRE shares. Docker stacks live in **`test-support`**.
 
 ## Crates
 
@@ -162,7 +176,7 @@ Encrypted local key-value storage for persisting node secrets.
 
 ### [`common`](crates/common/)
 
-Vera blockchain client (**`VeraGoClient`**, **`ChainConfig`**, **`TxSigner`**), ACP/bulletin helpers, and Docker-based test containers. See [`crates/common/README.md`](crates/common/README.md).
+Shared Orbis wire types and node-message signatures. The default **`cosmos`** feature adds the Cosmos / CometBFT client (**`VeraGoClient`**, **`ChainConfig`**, **`TxSigner`**). The **`vera`** feature adds native Vera deployment trust and **`VeraClient`**. Docker test stacks live in [`crates/test-support`](crates/test-support/src/lib.rs), not here. See [`crates/common/README.md`](crates/common/README.md).
 
 ### [`proto`](crates/proto/)
 
@@ -196,19 +210,31 @@ cargo build
 cargo build --no-default-features --features=<alternative>
 ```
 
-### Available Implementations
+### Available implementations
 
-| Crate | Feature | Implementation | Description | Default |
-|-------|---------|----------------|-------------|---------|
-| `local-storage` | `redb` | `RedbStorage` | Persistent embedded DB (redb) | Yes |
-| `local-storage` | `memory` | `MemoryStorage` | In-memory HashMap (testing only) | No |
-| `network` | `iroh` | `IrohNetwork` | QUIC-based P2P (iroh) | Yes |
-| `crypto` | `bls12-381` | `DKG, PRE, SIGN` | BLS12-381 curve | Yes |
-| `crypto` | `jubjub` | `DKG, PSS, PRE, SIGN, PET` | zkcrypto Jubjub subgroup | No |
-| `authz` | `vera` | `VeraGoAuth` | Vera authorization | Yes |
-| `authz` | `dummy` | `DummyAuthZ` | Permissive (testing only) | No |
-| `bulletin` | `vera` | `VeraGoBulletin` | Bulletin board backends | Yes |
-| `bulletin` | `dummy` | `DummyBulletin` | Permissive (testing only) | No |
+Library crates and `orbis-node` do not share one feature set. A workspace `cargo build` builds each package with its own defaults. **`orbis-node` defaults to the native Vera backend** (`authz-vera` and `bulletin-vera`), BLS12-381, redb, and iroh. The **`authz` and `bulletin` library defaults are the Cosmos backends** (`vera-go`), so `cargo build -p authz` is not the selection the node uses.
+
+| Package | Feature | Implementation | Default |
+|---------|---------|----------------|---------|
+| `local-storage` | `redb` | `RedbStorage` | yes |
+| `local-storage` | `memory` | `MemoryStorage` (tests / ephemeral) | no |
+| `network` | `iroh` | `IrohNetwork` (QUIC, direct streams, authenticated Gossip) | yes |
+| `network` | `fault-injection` | Deterministic loss and churn decorator | no |
+| `network` | `shaping` | Latency and bandwidth decorator | no |
+| `crypto` | `bls12-381` | DKG, PSS, PRE, PET, threshold BLS | yes |
+| `crypto` | `jubjub` | DKG, PSS, PRE, PET, FROST Schnorr | no |
+| `authz` | `vera-go` | `VeraGoAuth` (Cosmos ACP). Exports `AuthzImpl`. | yes |
+| `authz` | `vera` | `VeraAuth` (native Vera). Does not replace `AuthzImpl`. | no |
+| `authz` | `test-helpers` | `DummyAuthZ` / `DenyingAuthZ` (tests only) | no |
+| `authz` | `select-vera` / `select-vera-go` | Which factory `orbis-node` constructs. Mutually exclusive. | neither |
+| `bulletin` | `vera-go` | `VeraGoBulletin` (Cosmos). Exports `BulletinImpl`. | yes |
+| `bulletin` | `vera` | `VeraBulletin` (native Vera) | no |
+| `bulletin` | `dummy-type` | Compiles `DummyBulletin` without selecting it | no |
+| `bulletin` | `select-vera` / `select-vera-go` | Which factory `orbis-node` constructs. Mutually exclusive. | neither |
+| `orbis-node` | `authz-vera`, `bulletin-vera` | Native Vera services | yes |
+| `orbis-node` | `authz-vera-go`, `bulletin-vera-go` | Cosmos services. Not combinable with the native selectors. | no |
+
+`bls12-381` and `jubjub` are mutually exclusive, as are `redb` and `memory`. `iroh` and Gossip are one implementation: there is no separate `gossip` feature.
 
 
 ### Example: Switching Storage Backend
@@ -336,20 +362,22 @@ The **Verify** step may be done by the **Client** (local check) or anyone holdin
 ### Running a Node
 
 ```bash
-# Build the project
+# Build the project (orbis-node defaults to native Vera + BLS12-381)
 cargo build --release
 
-# Run a node (default address [::1]:50051)
-./target/release/orbis-node
-
-# Run with custom address and debug logging
-./target/release/orbis-node --addr 127.0.0.1:8080 --log-level debug
+# The default binary will not start without a services config and controller key.
+# See bin/orbis-node/README.md for the JSON shape and flag list.
+./target/release/orbis-node \
+  --services-config /path/to/services.json \
+  --node-controller-key <compressed-secp256k1-public-key> \
+  --addr 127.0.0.1:8080 \
+  --log-level debug
 ```
 
 ### Configuration
 
 **Password for encrypted storage** (checked in order):
-1. File: `~/.orbis_password`
+1. File: `~/.orbis_password`, or the path in `ORBIS_PASSWORD_FILE`
 2. Environment: `ORBIS_PASSWORD` (development and CI only)
 3. Interactive prompt
 
@@ -367,16 +395,22 @@ explicitly opt into the previous open policy with `--cors-permissive`; see
 
 ### gRPC Services
 
-- **DKG Service** - Initiate and participate in distributed key generation
-- **PRE Service** - Request proxy re-encryption for designated readers
+- **DKG Service** — start a ceremony and read its status
+- **PRE Service** — request proxy re-encryption for a designated reader
+- **Sign Service** — threshold-sign a message
+- **StoreSecret Service** — store an encrypted document and its encryption proof
+- **Governance Service** — start a ring update
+- **Info Service** — node info, ring state, PET ring state, and the dashboard
 
 ## Integration examples
 
 Reusable libraries under [`crates/integrations`](crates/integrations/README.md)
 support the reference apps under
-[`bin/example-integrations`](bin/example-integrations/README.md): passkey signing,
-FIDO2 YubiKey signing, and email-based PRE decryption. These are currently
-compilable scaffolds; the end-to-end flows are not implemented yet.
+[`bin/example-integrations`](bin/example-integrations/README.md). Passkey
+signing and decryption, DKIM email signing and decryption, and the
+Defra-verified JWT example are implemented. The FIDO2 YubiKey app is still a
+scaffold. [`orbis-dev-cluster`](bin/example-integrations/dev/README.md) starts
+a local native Vera ring those apps can share.
 
 ## Development
 
@@ -494,11 +528,13 @@ report a vulnerability. In brief:
 - Only public keys and metadata appear in trace output
 - Local storage uses AES-256-GCM with Argon2 key derivation
 - All share transmissions include nonces and session IDs to prevent replay attacks
-- Nodes **fully trust their configured Vera endpoints** (no light-client
-  verification of chain reads) — production nodes must run their own Vera
-  full node; plaintext `http://` to a non-local host is refused at startup
-  unless explicitly overridden. See
-  [Chain endpoint trust](bin/orbis-node/README.md#chain-endpoint-trust-hard-requirement)
+- The default node build verifies native Vera evidence against a configured
+  deployment root and consensus key. See
+  [Vera service](bin/orbis-node/README.md#vera-service).
+- In Cosmos mode the node **fully trusts** its configured endpoints (bulletin
+  reads are plain RPC, with no light-client check). Plaintext `http://` to a
+  non-local host is refused at startup unless explicitly overridden. See
+  [Cosmos endpoint trust](bin/orbis-node/README.md#cosmos-endpoint-trust).
 
 ## License
 

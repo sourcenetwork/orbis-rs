@@ -1,8 +1,8 @@
 # Bulletin crate
 
-A small async abstraction over typed Orbis bulletin objects: **read** rings by authoritative id, and **post** fresh ring finalizations, node info, encrypted document handles, and key-derivation records.
+A small async abstraction over typed Orbis bulletin objects: **read** rings by authoritative id, and **post** fresh ring finalizations, cancellations, node info, encrypted document handles, and key-derivation records.
 
-The default backend is Vera `x/orbis`; an in-memory **dummy** implementation ships for tests and local development.
+The crate default (`vera-go`) is the Cosmos `x/orbis` backend, exported as `BulletinImpl`. The `vera` feature is the native Commonware backend (`VeraBulletin`). **`orbis-node` selects that native backend by default** via `bulletin-vera`. The in-memory `DummyBulletin` is compiled under `cfg(test)` or the `dummy-type` feature. That feature does not replace `BulletinImpl`.
 
 ## Node startup
 
@@ -16,7 +16,7 @@ neither service decodes signing material or selects a bulletin backend.
 Authorization is constructed separately through `Authz`. The prepared bulletin
 then connects through the `Bulletin` trait before node registration and readiness.
 
-`native::startup::PreparedVeraBulletin` owns native worker initialization and the
+`vera::startup::PreparedVeraBulletin` owns native worker initialization and the
 deployment-scoped journal. `vera_go::startup::PreparedVeraGoBulletin` owns the legacy
 signer, fee-granter and minimum-balance setup. Connection phases preserve the
 bootstrap funding status; integration account funding remains in node composition.
@@ -25,7 +25,8 @@ bulletin implementation or requiring Redb.
 
 ## Native service client
 
-The `native` feature exposes `native::VeraClient` for signed
+The `vera` feature exposes `vera::VeraClient` (re-exported from
+`common::blockchain::vera`) for signed
 node registration/controller commands, fresh-ring creation, confirmation and
 cancellation, and certified reads. Open it with an independently provisioned
 deployment root and consensus key, a worker journal
@@ -109,15 +110,15 @@ Defined in [`src/trait.rs`](src/trait.rs):
 
 | Method | Role |
 |--------|------|
-| `post(kind, payload)` | Store a typed write object and return its authoritative id. Write kinds are `Finalize`, `Document`, `KeyDerivation`, and `NodeInfo`. |
+| `post(kind, payload)` | Store a typed write object and return its authoritative id. Write kinds are `Finalize`, `CancelPendingRing`, `Document`, `KeyDerivation`, and `NodeInfo`. |
 | `read(id, kind)` | Load a `BulletinPost` (`id`, `payload`). |
 
 Shared **value types** (JSON serde):
 
 - **`BulletinPost`** — `id`, raw **`payload`** bytes.
-- **`DocumentPayload`** — Encrypted document + encryption‑proof fields (Schnorr PoK of the encryption randomness) + policy binding (`ring_id`, `policy_id`, `resource`, `permission`, optional tier/timestamp).
-- **`RingPayload`** — Ring metadata: `ring_pk`, `peer_node_keys`, `threshold`, optional `pss_interval`, optional **`new_peer_node_keys`** / **`new_threshold`** for reshare coordination, and **`block_number_nonce`** used as anti-replay input to the reshare finalization sign doc.
-- **`RingFinalizationPayload`** — Fresh DKG finalization confirmation: `ring_id` and aggregate `ring_pk`.
+- **`DocumentPayload`** — Encrypted document + encryption-proof fields (Schnorr PoK of the encryption randomness) + policy binding (`ring_id`, `policy_id`, `resource`, `permission`, optional tier/timestamp, optional `pet_tag` / `pet_tag_proof`).
+- **`RingPayload`** — Ring metadata: `ring_pk`, `peer_node_keys`, `threshold`, `pss_interval`, optional **`new_peer_node_keys`** / **`new_threshold`** for reshare coordination, **`block_number_nonce`**, **`upgrade_info`**, **`reporting`**, immutable **`requires_pet`** plus optional **`pet_pk`**, optional **`trusted_auth_relay_dids`**, and **`pre_share_endpoints`** for Defra-backed PRE delivery.
+- **`RingFinalizationPayload`** — Fresh DKG finalization confirmation: `ring_id`, aggregate `ring_pk`, and `pet_pk` when the ring requires PET.
 - **`KeyDerivation`** — Bulletin entry for signing/PRE derivation: `ring_id`, `derivation`, policy fields.
 - **`NodeInfo`** — Node registration: `peer_id`, `controller_key`, `whitelisted_policy_ids`, and `whitelisted_ring_ids`.
 
@@ -125,24 +126,31 @@ Shared **value types** (JSON serde):
 
 ## Feature flags
 
-| Feature | Default | `BulletinImpl` |
-|---------|---------|----------------|
-| `vera` | **yes** | [`VeraGoBulletin`](src/vera/mod.rs) |
-| `dummy` | no | [`DummyBulletin`](src/dummy/mod.rs) |
+| Feature | Default | What it compiles |
+|---------|---------|------------------|
+| `vera-go` | **yes** | [`VeraGoBulletin`](src/vera_go/mod.rs). Re-exports **`BulletinImpl`**. |
+| `vera` | no | Native [`VeraBulletin`](src/vera/backend.rs) and `VeraClient`. Does not set `BulletinImpl`. |
+| `dummy-type` | no | [`DummyBulletin`](src/dummy/mod.rs) for in-process tests. Also compiled under `cfg(test)`. Does not set `BulletinImpl`. |
+| `cosmos-identity` | no (pulled in by `vera-go`) | Identity helpers without selecting a bulletin implementation. |
+| `startup` | no | `BulletinFactory` / `PreparedBulletin` and the services composer. |
+| `select-vera` / `select-vera-go` | no | Which **`BulletinFactoryImpl`** the node constructs. Mutually exclusive. Each implies `startup`. |
+| `fixture-startup` | no | Deterministic identity and devnet-funding startup for the selected production backend. |
 
-**`vera` and `dummy` are mutually exclusive** (only one can be enabled). Default builds use Vera.
-
-The **`dummy`** module is **always compiled** (in-memory store, useful in unit tests). The **`dummy`** *feature* only switches **`BulletinImpl`** to `DummyBulletin` and must not be combined with `vera`:
+`vera` and `vera-go` can be compiled together. Only `select-vera` and `select-vera-go` are mutually exclusive. `orbis-node`'s default `bulletin-vera` feature turns on `select-vera`.
 
 ```bash
-cargo build -p bulletin --no-default-features --features dummy
+# Library default: Cosmos VeraGoBulletin
+cargo build -p bulletin
+
+# Native VeraBulletin, without the Cosmos backend
+cargo build -p bulletin --no-default-features --features vera
 ```
 
 ## Vera implementation
 
 **`VeraGoBulletin`** wraps [`VeraGoClient`](../common) from the workspace `common` crate.
 
-- **`post`** — routes to fresh `FinalizeRing`, `StoreDocument`, `StoreKeyDerivation`, or `CreateNodeInfo`, returning the chain id for the written object.
+- **`post`** — routes to fresh finalization, pending-ring cancellation, document storage, key derivation, or node info, returning the chain id for the written object.
 - **`read`** — routes to typed `x/orbis` queries by object id.
 - Ring creation is intentionally outside this abstraction; callers receive a `ring_id` from Vera `CreateRing` and pass that id through DKG.
 
@@ -153,7 +161,7 @@ Construction:
 
 Diagnostics name: **`"bulletin/vera-go"`**.
 
-Integration tests in [`src/vera/tests.rs`](src/vera/tests.rs) may require **Docker** (Vera stack), similar to other `common`-based tests.
+Integration tests in [`src/vera_go/`](src/vera_go/mod.rs) may require **Docker** (the Cosmos Vera stack from **`test-support`**), similar to other chain-backed tests.
 
 ## Dummy implementation
 
@@ -165,7 +173,7 @@ Diagnostics name: **`"bulletin/dummy"`**.
 
 ## Errors
 
-[`BulletinError`](src/error.rs): **`ChainError`**, **`ParseError`**, **`NotFound { id }`**.
+[`BulletinError`](src/error.rs): **`NativeError`**, **`ChainError`**, **`ParseError`**, **`NotFound { id }`**.
 
 ## Dependencies (high level)
 
@@ -173,10 +181,6 @@ Diagnostics name: **`"bulletin/dummy"`**.
 - **`sha2`**, **`hex`** — canonical ring hash helpers
 - **`backoff`** — balance retries in `with_signer`
 - **`common`** — Vera chain client
-
-## Spec notes
-
-The repo includes a short intent doc [`bulletin_spec.md`](bulletin_spec.md): first implementation is Vera; other bulletin backends can be added if they honor the same typed-object contract expectations and deterministic ids where applicable. Filling out the spec is a TODO.
 
 ## Tests
 
