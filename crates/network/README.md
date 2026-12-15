@@ -105,7 +105,7 @@ relayed DKG contribution.
 | --- | --- | --- |
 | `iroh` | yes | Iroh QUIC endpoint, direct connections, authenticated Gossip, and router |
 | `fault-injection` | no | Deterministic direct/Gossip loss, reset, and neighbor-flap controls for tests |
-| `shaping` | no | Latency and bandwidth decorator for tests |
+| `shaping` | no | Delay, jitter, and loss decorator (`NetworkShapingProfile`) for tests |
 
 Authenticated Gossip is part of the `iroh` implementation. There is no separate `gossip` feature.
 

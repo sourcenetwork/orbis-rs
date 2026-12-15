@@ -22,7 +22,9 @@ pub trait Authz: Send + Sync {
 }
 ```
 
-`check` is the live request path. `capture_evidence` records a backend-defined bundle of that decision so a later refutation can be checked without re-reading live chain state. `verify_evidence` re-derives the decision from that bundle. Callers serialize their intent into **`permission`**. Both Vera backends decode that as JSON [`AccessCheckRequest`](src/request.rs).
+`check` is the live request path. Callers serialize their intent into **`permission`**. Both Vera backends decode that as JSON [`AccessCheckRequest`](src/request.rs).
+
+Evidence is not the same shape on both backends. Native `capture_evidence` stores the certified permission response, and `verify_evidence` checks that bundle offline. `VeraGoAuth::capture_evidence` stores only the decimal block height. `verify_evidence` then reads that block's time and runs the ACP check against historical state at that height. If the chain no longer has the block or that historical state, verification returns `ChainError`. Operators using the Cosmos backend must retain access to this history for as long as captured evidence may be checked. It is not an offline proof.
 
 ## Native authorization (`feature = "vera"`)
 
@@ -30,7 +32,7 @@ The `vera` feature exposes [`vera::VeraAuth`](src/vera/mod.rs). Connect it with 
 
 `capture_evidence` returns the certified permission response. `verify_evidence` checks that bundle offline. It does not substitute a fresh live query.
 
-Requests reject unknown and duplicate fields. Timestamp and validity window must be set together; a timestamp outside the window is a deny, not an error. Tier stays metadata and does not select a different policy evaluator. `orbis-node` selects this implementation at compile time (the `authz-vera` build feature, which turns on `select-vera`). The node's `--services-config` `authz` section supplies the endpoint, deployment root, and consensus key.
+Requests reject unknown and duplicate fields. Timestamp and validity window must be set together. On the native backend, a timestamp outside the window makes `check` return `false`, while `capture_evidence` returns `RequestOutsideWindow`. Callers must handle that capture error. Tier stays metadata and does not select a different policy evaluator. `orbis-node` selects this implementation at compile time (the `authz-vera` build feature, which turns on `select-vera`). The node's `--services-config` `authz` section supplies the endpoint, deployment root, and consensus key.
 
 Native failures are defined in [`vera::error`](src/vera/error.rs). The shared `AuthZError` wraps that concrete error only when `vera` is enabled.
 
@@ -50,7 +52,9 @@ VERAD_BINARY=/path/to/verad cargo test -p authz --features vera --test vera_serv
 | `startup` | no | `AuthzFactory` / `PreparedAuthz` traits. |
 | `select-vera` / `select-vera-go` | no | Which **`AuthzFactoryImpl`** the node constructs. Mutually exclusive. Each implies `startup`. |
 
-`vera` and `vera-go` can be compiled together. `cli-tool` does that so its admin commands can call either backend directly. Only `select-vera` and `select-vera-go` are mutually exclusive, and only the binary that constructs a factory (`orbis-node`) turns one of them on.
+`vera` and `vera-go` can be compiled together. Only `select-vera` and `select-vera-go` are mutually exclusive, and only the binary that constructs a factory (`orbis-node`) turns one of them on.
+
+`cli-tool`'s `vera` feature enables `bulletin/vera` and `common/vera`. It does not enable `authz/vera`, so that build has `authz::vera` unavailable. Enable `authz`'s `vera` feature in the same build to compile it next to those two:
 
 ```bash
 # Library default: Cosmos VeraGoAuth
@@ -58,6 +62,9 @@ cargo build -p authz
 
 # Native VeraAuth, without the Cosmos backend
 cargo build -p authz --no-default-features --features vera
+
+# cli-tool/vera plus authz/vera (bulletin/vera and common/vera come from cli-tool)
+cargo build -p cli-tool -p authz --features vera
 ```
 
 ## Vera implementation (`feature = "vera-go"`)

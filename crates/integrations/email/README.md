@@ -31,8 +31,15 @@ the challenge-text binding, and the identity/claims resolution every
 protocol needs identically (`verify_and_build_token`, `EmailEndpoint`,
 `verify_endpoint_auth` — all mirroring their `orbis-webauthn` namesakes).
 
-Key resolution defaults to live DNS (`mail_auth::MessageAuthenticator`'s own
-resolver) with zero extra code. For fully offline tests —
+`verify_email_message` resolves keys through `MessageAuthenticator`'s own
+resolver. That resolver does not validate DNSSEC. The node does not use that
+function for live lookups. With `--email-evidence-enabled` and no
+`--email-dkim-keys-file`, startup installs `LiveDnssecCache` and verifies
+through `verify_email_message_auto`. `LiveDnssecCache` resolves the DKIM TXT
+record on its own validating resolver and rejects the answer unless every
+record's proof is `Proof::Secure`, including unsigned (`Insecure`) zones.
+`--email-dkim-keys-file` selects `PinnedDnsCache` instead, which never
+queries DNS. For fully offline tests —
 [`test_support`] — and for production deployments that would rather pin a
 fixed, operator-curated set of keys than depend on live DNS at request time
 — [`PinnedDnsCache`], loaded once at node startup from a JSON file via
@@ -62,19 +69,11 @@ The SMTP challenge/capture service that actually sends a challenge email and
 receives the reply (an example app's job, not this crate's), and the
 `email-decrypt` example app itself.
 
-**TODO(DNSSEC):** key lookups trust plain DNS with no chain-of-trust
-validation — confirmed from `mail_auth::dns::DnssecStatus`'s own doc
-comment: its built-in resolver backends never validate DNSSEC and always
-report `Indeterminate`. A spoofed/poisoned answer for the signing domain's
-`_domainkey` TXT record would be trusted as-is. Mitigated today only if a
-deployment's own OS resolver happens to validate DNSSEC itself (common for
-enterprise/cloud DNS) — an operational assumption, not anything this crate
-verifies. Closing this needs two things, not one: a validating
-`mail_auth::DnsCache` wired in (the seam already exists —
-`verify_email_message_with_cache`), *and* `check_verified_results` actually
-reading `RecordSet::dnssec_status` and rejecting anything but `Secure` —
-today it doesn't inspect that field at all, so the first half alone
-wouldn't be enough.
+`verify_email_message` still trusts `MessageAuthenticator`'s resolver, whose
+built-in backends do not validate DNSSEC. The node path does not use that
+resolver for the DKIM key: `LiveDnssecCache` checks `Record.proof` itself,
+because `mail-auth`'s TXT cache has no DNSSEC status to read. Callers of
+`verify_email_message` do not get that check.
 
 The identity this crate authenticates as is always
 `did:emailhash:sha256(address)` — its own dedicated DID method, not a real

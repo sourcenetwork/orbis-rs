@@ -19,9 +19,12 @@ operations. These crates belong to the root Orbis Cargo workspace.
 - Passkeys and FIDO2 YubiKeys share the WebAuthn integration. PIV, OpenPGP, and
   OTP uses of a YubiKey are separate possible integrations.
 - Email delivery and reply capture stay in the example app. DKIM verification
-  itself is in `orbis-email`. Key lookup is live DNS by default, or a pinned
-  JSON file (`--email-dkim-keys-file` on the node). DNSSEC validation is not
-  done inside this crate; see [`email/README.md`](email/README.md).
+  itself is in `orbis-email`. With email evidence enabled and no
+  `--email-dkim-keys-file`, the node resolves keys through `LiveDnssecCache`,
+  which validates DNSSEC and rejects a DKIM record that is not `Proof::Secure`.
+  A pinned key file skips that live lookup. `verify_email_message` is a
+  separate API: it uses `MessageAuthenticator`'s own resolver and does not
+  validate DNSSEC. See [`email/README.md`](email/README.md).
 - Nodes verify the original evidence themselves. An application dependency
   alone does not turn those checks on: the node must be started with the
   matching WebAuthn or email flags.

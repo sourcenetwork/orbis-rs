@@ -17,7 +17,9 @@ Disable default features to use the shared encodings without a chain transport.
 | [`startup`](src/startup.rs) | `startup` | `StartupProgress` / `PrepareContext` shared by the authz and bulletin factories |
 | [`peer_id`](src/peer_id.rs) | always | Peer-id helpers |
 
-`cosmos` re-exports its client types from the crate's `blockchain` module. `vera` does the same when that feature is on. `authz::vera` and `bulletin::vera` share the native client defined here; bulletin adds its own typed conversions on top.
+`cosmos` re-exports its client types from the crate's `blockchain` module. `vera` does the same when that feature is on.
+
+`common::blockchain::vera::VeraClient` is the journal-and-worker wrapper around `vera_client::VeraClient`. `bulletin::vera` re-exports that wrapper. `VeraAuth::connect` takes `vera_client::VeraClient` directly and does not accept the wrapper. Both call the same trust bootstrap, `verify_deployment_root`, which is defined on the SDK client.
 
 ## Features
 

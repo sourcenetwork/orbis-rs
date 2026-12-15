@@ -18,7 +18,7 @@ See [`src/trait.rs`](src/trait.rs) for the full definition. Summary:
 - **`name() -> String`** — Backend identifier (e.g. `"local-storage/redb"`).
 - **`new(password: String, db_path: String) -> Result<Self>`** — `password` is required. `db_path` is the database file path for **`redb`**; **`memory`** ignores it but the parameter is still required for a uniform API.
 - **`get` / `set` / `delete` / `contains`** — Plain bytes at rest (no extra encryption layer from these helpers).
-- **`get_encrypted` / `set_encrypted`** — AES-256-GCM at rest using a key derived from **`password`**. Plaintext is handled as **`Zeroizing`** so sensitive buffers are cleared on drop. Slot identity is bound into the AEAD additional data, so a ciphertext only decrypts in the slot it was written to.
+- **`get_encrypted` / `set_encrypted`** — Both backends encrypt with AES-256-GCM under a key derived from **`password`**, and decrypted plaintext is returned in **`Zeroizing`**. On **`redb`**, the slot key is bound into the AEAD additional data, so a ciphertext only decrypts in the slot it was written to. **`memory`** encrypts with empty additional data and does not bind a ciphertext to its slot.
 
 Return types match the code: **`get_encrypted`** returns **`Result<Option<Zeroizing<Vec<u8>>>>`**; **`set_encrypted`** takes **`Zeroizing<Vec<u8>>`**.
 
@@ -74,7 +74,7 @@ Unencrypted keys (e.g. index blobs) use **`get`** / **`set`** as plain **`Vec<u8
 ## Crypto details ([`src/common.rs`](src/common.rs))
 
 - **KDF**: **Argon2id** (`hash_password_into` into a 32-byte key). A new database records its parameters. Production defaults are 256 MiB (`m_cost` 262144 KiB), 3 passes, 1 lane, version `0x13`. Unit tests use a weak default. `ORBIS_LOCAL_STORAGE_KDF_M_COST_KIB` and `ORBIS_LOCAL_STORAGE_KDF_T_COST` override the defaults for a *new* database only; reopening uses the stored parameters.
-- **AEAD**: **AES-256-GCM**. Layout is a 12-byte random nonce, then ciphertext and tag. The slot key is authenticated as additional data and is not stored with the ciphertext.
+- **AEAD**: **AES-256-GCM**. Layout is a 12-byte random nonce, then ciphertext and tag. **`redb`** authenticates the slot key as additional data and does not store that key with the ciphertext. **`memory`** passes empty additional data.
 - **Nonces**: **`OsRng`** / **`rand_core`** for nonce and salt.
 
 ## Security notes

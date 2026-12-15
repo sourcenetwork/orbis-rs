@@ -27,13 +27,13 @@ Run these commands from the repository root:
 ```sh
 cargo check -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p orbis-dev-cluster --all-targets
 cargo fmt -p passkey-sign -p yubikey-sign -p email-decrypt -p defra-orbis-jwt -p orbis-dev-cluster -- --check
-cargo run -p orbis-dev-cluster -- up
-cargo run -p passkey-sign
-cargo run -p yubikey-sign
-cargo run -p email-decrypt
-cargo run -p defra-orbis-jwt
 ```
 
-The examples share the root workspace dependencies, lockfile, and Rust toolchain.
-Start the dev cluster, then the passkey example, then the email flow. The
-YubiKey binary still only prints its scaffold status and exits.
+`cargo run -p orbis-dev-cluster -- up` stays in the foreground until Ctrl-C and tears the cluster down when it exits. Run the examples in another terminal, using the commands `up` prints once the cluster is ready. Those commands include that run's node endpoint and chain id, which are assigned at startup:
+
+```sh
+cargo run -p passkey-sign -- --orbis-endpoint <node0 endpoint printed by up> --chain-id <chain id printed by up>
+cargo run -p email-decrypt -- --orbis-endpoint <node0 endpoint printed by up> --chain-id <chain id printed by up>
+```
+
+`up` also prints the `defra-orbis-jwt` and `grant` commands. The YubiKey binary still only prints its scaffold status and exits. The examples share the root workspace dependencies, lockfile, and Rust toolchain.

@@ -212,7 +212,7 @@ cargo build --no-default-features --features=<alternative>
 
 ### Available implementations
 
-Library crates and `orbis-node` do not share one feature set. A workspace `cargo build` builds each package with its own defaults. **`orbis-node` defaults to the native Vera backend** (`authz-vera` and `bulletin-vera`), BLS12-381, redb, and iroh. The **`authz` and `bulletin` library defaults are the Cosmos backends** (`vera-go`), so `cargo build -p authz` is not the selection the node uses.
+Library crates and `orbis-node` do not share one feature set. **`orbis-node` defaults to the native Vera backend** (`authz-vera` and `bulletin-vera`), BLS12-381, redb, and iroh. The **`authz` and `bulletin` library defaults are the Cosmos backends** (`vera-go`). A root `cargo build` unifies features across the workspace, so `authz` is compiled with both `vera-go` (its default) and `vera` (selected by `orbis-node`). That build does not check an isolated backend: `select-vera` and `select-vera-go` are still mutually exclusive, and only an isolated `cargo build -p authz` shows the library default alone.
 
 | Package | Feature | Implementation | Default |
 |---------|---------|----------------|---------|
@@ -220,7 +220,7 @@ Library crates and `orbis-node` do not share one feature set. A workspace `cargo
 | `local-storage` | `memory` | `MemoryStorage` (tests / ephemeral) | no |
 | `network` | `iroh` | `IrohNetwork` (QUIC, direct streams, authenticated Gossip) | yes |
 | `network` | `fault-injection` | Deterministic loss and churn decorator | no |
-| `network` | `shaping` | Latency and bandwidth decorator | no |
+| `network` | `shaping` | Delay, jitter, and loss (`NetworkShapingProfile`) | no |
 | `crypto` | `bls12-381` | DKG, PSS, PRE, PET, threshold BLS | yes |
 | `crypto` | `jubjub` | DKG, PSS, PRE, PET, FROST Schnorr | no |
 | `authz` | `vera-go` | `VeraGoAuth` (Cosmos ACP). Exports `AuthzImpl`. | yes |
@@ -532,8 +532,11 @@ report a vulnerability. In brief:
   deployment root and consensus key. See
   [Vera service](bin/orbis-node/README.md#vera-service).
 - In Cosmos mode the node **fully trusts** its configured endpoints (bulletin
-  reads are plain RPC, with no light-client check). Plaintext `http://` to a
-  non-local host is refused at startup unless explicitly overridden. See
+  reads are plain RPC, with no light-client check). Plaintext `http://` is
+  refused at startup unless the host is loopback, RFC-1918, unique-local,
+  link-local, or CGNAT, a single-label container or service name, or a
+  `*.internal` / `*.local` / `*.lan` / `*.home.arpa` name. Any other plaintext
+  host needs `allow_insecure_rpc`. See
   [Cosmos endpoint trust](bin/orbis-node/README.md#cosmos-endpoint-trust).
 
 ## License
