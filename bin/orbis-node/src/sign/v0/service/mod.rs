@@ -89,7 +89,11 @@ where
 
         // 2. Bulletin reads.
         let bulletin_state = self
-            .resolve_sign_bulletin_state(&authenticated.derivation_id, &authenticated.token)
+            .resolve_sign_bulletin_state(
+                &authenticated.derivation_id,
+                &authenticated.token,
+                authenticated.secondary_token.as_ref(),
+            )
             .await?;
 
         // 3. Policy checks (ACP, then single-use JWT enforcement — see

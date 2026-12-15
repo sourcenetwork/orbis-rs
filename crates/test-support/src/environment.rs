@@ -18,7 +18,7 @@ use crate::fixture::{
 use crate::network::{select_publish_port, CosmosNetwork, NodeInfo};
 use crate::node_readiness::wait_for_nodes_ready;
 use bulletin::r#trait::{
-    Bulletin, BulletinKind, BulletinWriteKind, DocumentPayload, KeyDerivation,
+    Bulletin, BulletinKind, BulletinWriteKind, DocumentPayload, KeyDerivation, ZkTicketAuthPayload,
 };
 use bulletin::vera_go::VeraGoBulletin;
 use common::blockchain::{
@@ -623,6 +623,23 @@ impl AuthorizationTestDriver for CosmosTestEnvironment {
         self.network.admin().create_policy(definition).await
     }
 
+    fn delegation_actor(&self) -> String {
+        // `TEST_ACCOUNT_HEX_KEY` signs every ACP tx this environment issues
+        // (`register_object`, `grant`, `set_zk_ticket_auth`'s underlying
+        // chain call, ...) — one account, so this is already
+        // `register_object`'s own owner; unlike native, no extra grant is
+        // ever needed here. Same multicodec (`0xe7 0x01` + bs58) derivation
+        // `orbis_sdk::secp256k1_pubkey_to_did` and `cli-tool`'s
+        // `secp256k1_pubkey_to_did` use, reimplemented locally since this
+        // crate avoids a dependency on either (see this module's own doc
+        // comment on keeping native/jubjub deps out of the Cosmos backend).
+        let pubkey = hex::decode(TEST_ACCOUNT_PUBKEY_HEX).expect("valid pubkey hex");
+        let mut prefixed = Vec::with_capacity(2 + pubkey.len());
+        prefixed.extend_from_slice(&[0xe7, 0x01]);
+        prefixed.extend_from_slice(&pubkey);
+        format!("did:key:z{}", bs58::encode(&prefixed).into_string())
+    }
+
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str) {
         let client = VeraGoClient::with_signer(
             self.network.chain_config(),
@@ -778,6 +795,68 @@ impl BulletinTestDriver for CosmosTestEnvironment {
             .post(BulletinWriteKind::KeyDerivation, payload)
             .await
             .expect("post shared Sign key derivation")
+    }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> u64 {
+        self.signed_bulletin()
+            .await
+            .set_zk_ticket_auth(
+                object_id.to_string(),
+                ZkTicketAuthPayload {
+                    owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                    suite_id: suite_id.to_string(),
+                    circuit_version,
+                    verifying_key: verifying_key_hex.to_string(),
+                    proving_artifacts_digest: None,
+                    require_acp,
+                },
+                expected_revision,
+            )
+            .await
+            .expect("set zk ticket auth")
+    }
+
+    async fn set_zk_ticket_auth_expect_rejected(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> String {
+        let result = self
+            .signed_bulletin()
+            .await
+            .set_zk_ticket_auth(
+                object_id.to_string(),
+                ZkTicketAuthPayload {
+                    owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                    suite_id: suite_id.to_string(),
+                    circuit_version,
+                    verifying_key: verifying_key_hex.to_string(),
+                    proving_artifacts_digest: None,
+                    require_acp,
+                },
+                expected_revision,
+            )
+            .await;
+        match result {
+            Ok(revision) => {
+                panic!("set_zk_ticket_auth unexpectedly succeeded, landed at revision {revision}")
+            }
+            Err(error) => error.to_string(),
+        }
     }
 
     async fn register_document(

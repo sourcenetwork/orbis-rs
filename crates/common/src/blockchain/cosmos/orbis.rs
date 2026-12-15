@@ -229,6 +229,89 @@ impl VeraGoClient {
         Ok((result, key_derivation_id))
     }
 
+    /// Installs or updates the ZK ticket-authorization side-record for an
+    /// existing document or key derivation. `expected_revision` is a
+    /// compare-and-swap precondition: 0 to install for the first time, or
+    /// the revision the caller believes is current to update it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn orbis_set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        expected_revision: u64,
+        owner_secret_commitment: &str,
+        suite_id: &str,
+        circuit_version: u64,
+        verifying_key: &str,
+        proving_artifacts_digest: &str,
+        require_acp: bool,
+    ) -> Result<BroadcastResult> {
+        let signer = self.require_signer()?;
+        let msg = MsgSetZkTicketAuth {
+            creator: signer.address(),
+            object_id: object_id.to_string(),
+            expected_revision,
+            owner_secret_commitment: owner_secret_commitment.to_string(),
+            suite_id: suite_id.to_string(),
+            circuit_version,
+            verifying_key: verifying_key.to_string(),
+            proving_artifacts_digest: proving_artifacts_digest.to_string(),
+            require_acp,
+        };
+        self.broadcast_proto_msg_with_gas(
+            MsgSetZkTicketAuth::TYPE_URL,
+            &msg,
+            self.config().gas_multiplier,
+        )
+        .await
+    }
+
+    /// Deletes the ZK ticket-authorization side-record for an existing
+    /// document or key derivation, authorized the same way as
+    /// `orbis_set_zk_ticket_auth`.
+    pub async fn orbis_retire_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        expected_revision: u64,
+    ) -> Result<BroadcastResult> {
+        let signer = self.require_signer()?;
+        let msg = MsgRetireZkTicketAuth {
+            creator: signer.address(),
+            object_id: object_id.to_string(),
+            expected_revision,
+        };
+        self.broadcast_proto_msg_with_gas(
+            MsgRetireZkTicketAuth::TYPE_URL,
+            &msg,
+            self.config().gas_multiplier,
+        )
+        .await
+    }
+
+    /// Reads the ZK ticket-authorization side-record for an object, or
+    /// `None` if none has been installed -- absence is the default,
+    /// expected state for most objects, not an error.
+    pub async fn orbis_read_zk_ticket_auth(&self, object_id: &str) -> Result<Option<ZkTicketAuth>> {
+        let request = QueryZkTicketAuthRequest {
+            object_id: object_id.to_string(),
+        };
+        let response_bytes = self
+            .abci_query(
+                "/vera.orbis.Query/ZkTicketAuth",
+                request.encode_to_vec(),
+                None,
+                false,
+            )
+            .await?;
+        let response =
+            QueryZkTicketAuthResponse::decode(response_bytes.as_slice()).map_err(|e| {
+                BlockchainError::Serialization(format!(
+                    "Failed to decode zk ticket auth response: {}",
+                    e
+                ))
+            })?;
+        Ok(response.zk_ticket_auth)
+    }
+
     pub async fn orbis_create_node_info(
         &self,
         peer_id: &str,

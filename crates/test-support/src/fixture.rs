@@ -322,6 +322,18 @@ pub trait AuthorizationTestDriver {
     /// ring's own governance object) register without ever granting.
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str);
 
+    /// The DID a `with_delegation`-gated native chain operation (e.g.
+    /// `set_zk_ticket_auth`) attributes to its caller, regardless of which
+    /// key actually signs the underlying transaction. Native splits "who
+    /// submits the tx" (a BLS worker key) from "who the delegation names
+    /// as actor" (an ECDSA-keyed controller) — so an object `register_object`
+    /// registers (owned by the worker) isn't automatically manageable by
+    /// that same controller-issued delegation; a caller that needs it to be
+    /// must separately `grant` this DID an appropriate relation. Cosmos has
+    /// no such split (one account signs everything), so its own DID here is
+    /// already `register_object`'s owner and this never needs a grant.
+    fn delegation_actor(&self) -> String;
+
     async fn grant(
         &self,
         policy: &PolicyId,
@@ -416,6 +428,56 @@ pub trait BulletinTestDriver {
         policy: &PolicyId,
         resource: &str,
         permission: &str,
+    ) -> String;
+
+    /// Installs or updates the `zk_ticket_auth` side-record for an existing
+    /// object (see `docs/zk-ticket-authorization.md`). Authorized as either
+    /// `object_id`'s registered ACP owner -- same identity
+    /// `register_key_derivation`/`register_document`/`register_object`
+    /// already write under -- or any actor the object's own policy_id
+    /// grants the `update_zk_ticket_auth` permission on, via ACP's own
+    /// relation graph; `object_id` must already be a registered ACP object
+    /// either way (see `register_object`), not a bare chain record. Plain
+    /// scalars rather than a typed payload struct (matching
+    /// `register_key_derivation`'s own shape) so this trait signature never
+    /// has to name either backend's own `ZkTicketAuthPayload` type, which
+    /// differ in crate and in one field's integer width. Returns the new
+    /// revision. `expected_revision` is a compare-and-swap precondition: 0
+    /// to install for the first time. `require_acp` installs the opt-in
+    /// mode where a redemption against `object_id` must also carry and
+    /// independently verify a second, ACP-resolvable identity alongside
+    /// the ticket — see `orbis_zk_ticket_core::ZkTicketAuth::require_acp`.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> u64;
+
+    /// Like [`set_zk_ticket_auth`](Self::set_zk_ticket_auth), but for a
+    /// call expected to be rejected by its authority check (e.g. because
+    /// `object_id` was never registered as an ACP object, or the caller is
+    /// neither its owner nor a policy-delegated `update_zk_ticket_auth`
+    /// grantee) -- returns the rejection reason instead of panicking on
+    /// it, and still panics if the call unexpectedly succeeds. Exists so
+    /// e2e scenarios can assert the negative case this trait's own
+    /// ownership/delegation model depends on, not just exercise the happy
+    /// path.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_zk_ticket_auth_expect_rejected(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
     ) -> String;
 
     /// Announce a committee/threshold change for `ring` and return once the

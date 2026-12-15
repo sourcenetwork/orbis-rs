@@ -9,7 +9,7 @@ use crate::{
         Bulletin, BulletinKind, BulletinPost, BulletinReportSubmission, BulletinWriteKind,
         DemeritConfig, DocumentPayload, KeyDerivation, NodeInfo, ReportingConfig,
         RingCancellationPayload, RingFinalizationPayload, RingFinalizationStatus, RingPayload,
-        UpgradeInfo,
+        UpgradeInfo, ZkTicketAuthPayload, ZkTicketAuthRecord,
     },
 };
 use async_trait::async_trait;
@@ -167,6 +167,67 @@ impl Bulletin for VeraGoBulletin {
             block_number_nonce,
         )
         .map_err(|e| BulletinError::ParseError(e.to_string()))
+    }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: String,
+        payload: ZkTicketAuthPayload,
+        expected_revision: u64,
+    ) -> Result<u64> {
+        let result = self
+            .chain_client
+            .orbis_set_zk_ticket_auth(
+                &object_id,
+                expected_revision,
+                &payload.owner_secret_commitment,
+                &payload.suite_id,
+                payload.circuit_version as u64,
+                &payload.verifying_key,
+                payload.proving_artifacts_digest.as_deref().unwrap_or(""),
+                payload.require_acp,
+            )
+            .await
+            .map_err(|e| BulletinError::ChainError(e.to_string()))?;
+        check_result(result.clone(), "set zk ticket auth")?;
+        orbis::decode_set_zk_ticket_auth_revision(result.data.as_ref()).ok_or_else(|| {
+            BulletinError::ParseError(format!(
+                "Failed to decode revision from set zk ticket auth response for tx {}",
+                result.tx_hash
+            ))
+        })
+    }
+
+    async fn retire_zk_ticket_auth(&self, object_id: String, expected_revision: u64) -> Result<()> {
+        let result = self
+            .chain_client
+            .orbis_retire_zk_ticket_auth(&object_id, expected_revision)
+            .await
+            .map_err(|e| BulletinError::ChainError(e.to_string()))?;
+        check_result(result, "retire zk ticket auth")
+    }
+
+    async fn zk_ticket_auth(&self, object_id: String) -> Result<Option<ZkTicketAuthRecord>> {
+        let record = self
+            .chain_client
+            .orbis_read_zk_ticket_auth(&object_id)
+            .await
+            .map_err(|e| BulletinError::ChainError(e.to_string()))?;
+        Ok(record.map(|record| ZkTicketAuthRecord {
+            revision: record.revision,
+            payload: ZkTicketAuthPayload {
+                owner_secret_commitment: record.owner_secret_commitment,
+                suite_id: record.suite_id,
+                circuit_version: record.circuit_version as u32,
+                verifying_key: record.verifying_key,
+                proving_artifacts_digest: if record.proving_artifacts_digest.is_empty() {
+                    None
+                } else {
+                    Some(record.proving_artifacts_digest)
+                },
+                require_acp: record.require_acp,
+            },
+        }))
     }
 }
 

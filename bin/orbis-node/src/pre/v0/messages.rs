@@ -49,6 +49,24 @@ pub struct PreRequestContext {
     /// `webauthn_assertion` apply, also with respect to that field. See
     /// `pre::v0::email_auth`.
     pub email_assertion: Option<orbis_email::EmailEvidence>,
+    /// ZK-ticket-authorized decryption evidence, in place of `token_string`
+    /// — same mutual-exclusivity and re-verification notes as
+    /// `webauthn_assertion` apply, with one exception: `token_string`/
+    /// `webauthn_assertion`/`email_assertion` are *not* necessarily `None`
+    /// here. Normally this field's presence means ACP was never run for
+    /// this request at all (see
+    /// `crate::helpers::auth::resolve_request_auth`'s own doc comment) —
+    /// but when the ticket's own registered `ZkTicketAuth.require_acp` is
+    /// set, one of those three fields is also required, carries a second,
+    /// real identity, and ACP *does* run, against that identity — a peer
+    /// resolves it the normal (non-ticket) way, from whichever of those
+    /// three fields the caller sent alongside this one, exactly like
+    /// `coordinator::handlers`' own `require_acp` branch does.
+    /// `rdr_pk_signature`'s own independent check is unaffected either
+    /// way — a ticket (or a secondary identity) proves who authorized the
+    /// decryption, not reader-key possession. See
+    /// `orbis_zk_ticket_core::pre_wire`.
+    pub zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
     /// Optional key derivation bytes
     pub derivation: Option<Vec<u8>>,
     /// Optional salt for policy metadata binding

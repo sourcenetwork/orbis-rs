@@ -849,6 +849,7 @@ async fn forward_unauthorized_pre(
             document: inline_document,
             audit_target_object_id: None,
             pet_evidence: None,
+            zk_ticket_assertion: None,
             // This harness exercises the ACP-denial path, which short-circuits before the
             // pinned-generation check ever runs — no real pin is needed here.
             pinned_public_polynomial: String::new(),
@@ -922,6 +923,7 @@ async fn forward_unauthorized_sign(
             key_derivation,
             relay_statement: Some(statement),
             relay_signature,
+            zk_ticket_assertion: None,
         })),
     });
     let coordinator = SignCoordinator::<DkgImpl, SignImpl>::with_routes(app_state, &network::V0);

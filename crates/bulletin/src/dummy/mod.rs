@@ -3,7 +3,8 @@ use crate::{
     r#trait::{
         Bulletin, BulletinGovernanceUpdateSubmission, BulletinKind, BulletinPost,
         BulletinReportSubmission, BulletinWriteKind, DocumentPayload, KeyDerivation, NodeInfo,
-        RingCancellationPayload, RingFinalizationPayload, RingPayload,
+        RingCancellationPayload, RingFinalizationPayload, RingPayload, ZkTicketAuthPayload,
+        ZkTicketAuthRecord,
     },
 };
 use async_trait::async_trait;
@@ -35,6 +36,8 @@ pub struct DummyBulletin {
     /// reporter. origin_protocol isn't tracked here (session_id collisions
     /// across protocols aren't a realistic test concern).
     accepted_report_sessions: Mutex<HashSet<(String, String, String, String)>>,
+    /// `zk_ticket_auth` side-records by target object_id.
+    zk_ticket_auth_records: Mutex<HashMap<String, ZkTicketAuthRecord>>,
 }
 
 #[async_trait]
@@ -209,6 +212,59 @@ impl Bulletin for DummyBulletin {
         )
         .map_err(|e| BulletinError::ParseError(e.to_string()))
     }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: String,
+        payload: ZkTicketAuthPayload,
+        expected_revision: u64,
+    ) -> Result<u64> {
+        if !self.posts.lock().unwrap().contains_key(&object_id) {
+            return Err(BulletinError::NotFound { id: object_id });
+        }
+        let mut records = self.zk_ticket_auth_records.lock().unwrap();
+        let current_revision = records.get(&object_id).map_or(0, |r| r.revision);
+        if expected_revision != current_revision {
+            return Err(BulletinError::ChainError(format!(
+                "zk ticket auth for {object_id}: expected_revision {expected_revision} does not match current revision {current_revision}"
+            )));
+        }
+        let new_revision = current_revision + 1;
+        records.insert(
+            object_id,
+            ZkTicketAuthRecord {
+                revision: new_revision,
+                payload,
+            },
+        );
+        Ok(new_revision)
+    }
+
+    async fn retire_zk_ticket_auth(&self, object_id: String, expected_revision: u64) -> Result<()> {
+        let mut records = self.zk_ticket_auth_records.lock().unwrap();
+        let current_revision = records
+            .get(&object_id)
+            .ok_or_else(|| BulletinError::NotFound {
+                id: object_id.clone(),
+            })?
+            .revision;
+        if expected_revision != current_revision {
+            return Err(BulletinError::ChainError(format!(
+                "zk ticket auth for {object_id}: expected_revision {expected_revision} does not match current revision {current_revision}"
+            )));
+        }
+        records.remove(&object_id);
+        Ok(())
+    }
+
+    async fn zk_ticket_auth(&self, object_id: String) -> Result<Option<ZkTicketAuthRecord>> {
+        Ok(self
+            .zk_ticket_auth_records
+            .lock()
+            .unwrap()
+            .get(&object_id)
+            .cloned())
+    }
 }
 
 impl DummyBulletin {
@@ -329,6 +385,7 @@ impl Default for DummyBulletin {
             submitted_reports: Mutex::new(Vec::new()),
             node_demerits: Mutex::new(HashMap::new()),
             accepted_report_sessions: Mutex::new(HashSet::new()),
+            zk_ticket_auth_records: Mutex::new(HashMap::new()),
         }
     }
 }

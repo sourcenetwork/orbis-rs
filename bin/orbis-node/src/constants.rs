@@ -57,6 +57,36 @@ pub const MAX_JTI_ENTRIES: usize = 1_000_000;
 pub const JTI_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 // ============================================================================
+// ZK Ticket Constants
+// ============================================================================
+//
+// `orbis_zk_ticket_core::TicketSpendCache` (see that crate's own doc
+// comment for what it's for) takes these as constructor parameters rather
+// than reading them itself, so every lever that affects its behavior stays
+// visible and tunable from here, alongside every other node-level
+// constant -- not buried inside the library crate.
+
+/// Maximum number of ticket-spend reservations retained at once by
+/// [`orbis_zk_ticket_core::TicketSpendCache`].
+///
+/// Mirrors [`MAX_JTI_ENTRIES`]'s reasoning: each entry is small, and a
+/// reservation is retained only until the ticket's own `expires_at`
+/// (clamped to [`MAX_TICKET_SPEND_LIFETIME_SECS`]), then swept. Past this
+/// cap the oldest entry is evicted to make room.
+pub const MAX_TICKET_SPEND_ENTRIES: usize = 1_000_000;
+
+/// Interval between sweeps of expired ticket-spend reservations.
+pub const TICKET_SPEND_EXPIRATION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Upper bound on how long a single ticket-spend reservation is retained,
+/// regardless of how far in the future the ticket's own `expires_at` claims
+/// to be -- caps the cost of a maliciously distant deadline.
+///
+/// Independent of, and not a substitute for, the ticket's own deadline
+/// validation elsewhere in the request pipeline.
+pub const MAX_TICKET_SPEND_LIFETIME_SECS: u64 = 24 * 60 * 60;
+
+// ============================================================================
 // Email / DNSSEC Constants
 // ============================================================================
 

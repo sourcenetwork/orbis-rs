@@ -18,10 +18,15 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::constants::MAX_CACHED_PEER_CONNECTIONS;
+use crate::constants::{
+    MAX_TICKET_SPEND_ENTRIES, MAX_TICKET_SPEND_LIFETIME_SECS,
+    TICKET_SPEND_EXPIRATION_CHECK_INTERVAL,
+};
 
 /// Global per-peer, per-protocol connection pool.
 ///
@@ -356,6 +361,27 @@ where
     /// own signing key), used when a ring's `pre_share_endpoints` selects Defra-backed
     /// PRE share storage.
     pub defra: Arc<DefraNodeConfig>,
+    /// Node-local double-spend tracking for ZK ticket redemptions, shared
+    /// between the Sign and PRE coordinators -- not chain state, not
+    /// consensus-backed; see [`orbis_zk_ticket_core::TicketSpendCache`]'s
+    /// own doc comment for why.
+    pub ticket_spend_cache: Arc<orbis_zk_ticket_core::TicketSpendCache>,
+    /// The ZK ticket proof suite this node verifies redemptions against --
+    /// today always `groth16-bls12-381-v1`. Stateless, so one shared
+    /// instance (not per-request) is fine; see
+    /// `orbis_zk_ticket_core::ZkGrantVerifier`'s own doc comment for why
+    /// suite dispatch is explicit and closed rather than keyed off a
+    /// caller-supplied `suite_id`.
+    pub zk_ticket_verifier: Arc<dyn orbis_zk_ticket_core::ZkGrantVerifier>,
+    /// Accept ZK ticket evidence in Sign/PRE requests (see
+    /// `--enable-experimental-zk`). `false` — the safe default for a new,
+    /// opt-in mechanism — rejects every request carrying
+    /// `zk_ticket_assertion` on this node, checked in
+    /// `resolve_sign_zk_ticket`/`resolve_pre_zk_ticket` before either ever
+    /// touches the bulletin or a proof. Never gates `set_zk_ticket_auth`/
+    /// `retire_zk_ticket_auth` themselves — those are chain-level admin
+    /// txs this node never mediates.
+    pub zk_ticket_enabled: bool,
     /// Relying-party ID this node expects in a passkey-authorized Sign
     /// request's WebAuthn assertion (see `sign::v0::webauthn_auth`). `None`
     /// rejects every such request on this node — the safe default for a
@@ -395,6 +421,7 @@ where
         local_storage: LocalStorageImpl,
         authz: Arc<dyn Authz + Send + Sync>,
         bulletin: Arc<dyn Bulletin + Send + Sync>,
+        zk_ticket_enabled: bool,
         webauthn_rp_id: Option<String>,
         webauthn_origin: Option<String>,
         email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
@@ -417,6 +444,13 @@ where
             reporting_state: Arc::new(ReportingState::new()),
             jti_guard: Arc::new(JtiReplayGuard::new()),
             defra: Arc::new(DefraNodeConfig::new()),
+            ticket_spend_cache: Arc::new(orbis_zk_ticket_core::TicketSpendCache::new(
+                MAX_TICKET_SPEND_ENTRIES,
+                TICKET_SPEND_EXPIRATION_CHECK_INTERVAL,
+                Duration::from_secs(MAX_TICKET_SPEND_LIFETIME_SECS),
+            )),
+            zk_ticket_verifier: Arc::new(orbis_zk_groth16::Groth16Bls12381Verifier::new()),
+            zk_ticket_enabled,
             webauthn_rp_id,
             webauthn_origin,
             email_authenticator,
@@ -441,6 +475,8 @@ where
             .field("sign_response_state", &"<SignResponseManager>")
             .field("reporting_state", &"<ReportingState>")
             .field("defra", &"<DefraNodeConfig>")
+            .field("ticket_spend_cache", &"<TicketSpendCache>")
+            .field("zk_ticket_verifier", &"<dyn ZkGrantVerifier>")
             .field("webauthn_rp_id", &self.webauthn_rp_id)
             .field("webauthn_origin", &self.webauthn_origin)
             .field("email_authenticator", &self.email_authenticator.is_some())

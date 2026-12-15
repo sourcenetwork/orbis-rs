@@ -301,6 +301,15 @@ pub struct Args {
     /// key live instead.
     #[arg(long, env = "ORBIS_EMAIL_DKIM_KEYS_FILE")]
     pub email_dkim_keys_file: Option<String>,
+    /// Accept ZK ticket evidence (`zk_ticket_assertion`) in Sign/PRE
+    /// requests. Off by default — the zk-ticket-auth mechanism is new, and
+    /// a node that hasn't opted in rejects every such request, the same
+    /// way `--webauthn-rp-id`/`--email-evidence-enabled` unset reject
+    /// their own evidence kind. Doesn't affect `set_zk_ticket_auth`/
+    /// `retire_zk_ticket_auth` admin txs at all — those are chain-level
+    /// operations this node never mediates, on or off.
+    #[arg(long, default_value_t = false)]
+    pub enable_experimental_zk: bool,
 }
 
 /// Operator-tunable P2P (QUIC/Iroh) inbound ingress admission budgets, grouped

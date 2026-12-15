@@ -9,7 +9,7 @@
 //! documents, key derivations, upgrades, and arbitrary demerit scores remain
 //! explicit capability gaps instead of being faked in this adapter.
 
-use super::vera_confirmation::{confirmed, submit};
+use super::vera_confirmation::{confirmed, submit, submit_expecting_refusal};
 use alloy_primitives::B256;
 use commonware_codec::Encode;
 use crypto::r#trait::CryptoDeserialize;
@@ -41,6 +41,7 @@ use vera_client::{
     threshold_objects::{
         encode_threshold_object, EncryptedDocument, KeyDerivation, ObjectKind, ThresholdObject,
     },
+    zk_ticket_auth::{encode_set_zk_ticket_auth, SetZkTicketAuthRequest, ZkTicketAuthPayload},
     BlsSigner, DelegationScope, PolicyNonce, VeraClient,
 };
 use vera_domain::ConsensusPublicKey;
@@ -870,6 +871,10 @@ impl AuthorizationTestDriver for VeraTestEnvironment {
         .await
     }
 
+    fn delegation_actor(&self) -> String {
+        self.actor.clone()
+    }
+
     async fn register_object(&self, policy: &PolicyId, resource: &str, object_id: &str) {
         let registered = self
             .client
@@ -1152,6 +1157,92 @@ impl BulletinTestDriver for VeraTestEnvironment {
         )
         .await;
         derivation_id
+    }
+
+    async fn set_zk_ticket_auth(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> u64 {
+        let request = SetZkTicketAuthRequest {
+            object_id: object_id.to_string(),
+            expected_revision,
+            payload: ZkTicketAuthPayload {
+                owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                suite_id: suite_id.to_string(),
+                circuit_version: circuit_version.into(),
+                verifying_key: verifying_key_hex.to_string(),
+                proving_artifacts_digest: None,
+                require_acp,
+            },
+        };
+        let now = unix_now();
+        let token = create_scoped_bearer_token(
+            &self.controller,
+            self.worker.did(),
+            DEPLOYMENT,
+            now,
+            now + 300,
+            DelegationScope::SetZkTicketAuth,
+        )
+        .expect("create native zk ticket auth delegation");
+        submit(
+            &self.client,
+            &self.worker,
+            &self.trusted,
+            encode_set_zk_ticket_auth(&request, &token).expect("encode native zk ticket auth"),
+            "set native zk ticket auth",
+            self.network.cluster(),
+        )
+        .await;
+        expected_revision + 1
+    }
+
+    async fn set_zk_ticket_auth_expect_rejected(
+        &self,
+        object_id: &str,
+        owner_secret_commitment_hex: &str,
+        suite_id: &str,
+        circuit_version: u32,
+        verifying_key_hex: &str,
+        expected_revision: u64,
+        require_acp: bool,
+    ) -> String {
+        let request = SetZkTicketAuthRequest {
+            object_id: object_id.to_string(),
+            expected_revision,
+            payload: ZkTicketAuthPayload {
+                owner_secret_commitment: owner_secret_commitment_hex.to_string(),
+                suite_id: suite_id.to_string(),
+                circuit_version: circuit_version.into(),
+                verifying_key: verifying_key_hex.to_string(),
+                proving_artifacts_digest: None,
+                require_acp,
+            },
+        };
+        let now = unix_now();
+        let token = create_scoped_bearer_token(
+            &self.controller,
+            self.worker.did(),
+            DEPLOYMENT,
+            now,
+            now + 300,
+            DelegationScope::SetZkTicketAuth,
+        )
+        .expect("create native zk ticket auth delegation");
+        submit_expecting_refusal(
+            &self.client,
+            &self.worker,
+            &self.trusted,
+            encode_set_zk_ticket_auth(&request, &token).expect("encode native zk ticket auth"),
+            "set native zk ticket auth expecting rejection",
+        )
+        .await
     }
 
     async fn register_document(

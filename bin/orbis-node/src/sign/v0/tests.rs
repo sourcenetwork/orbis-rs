@@ -1274,6 +1274,7 @@ async fn test_delegated_dkg_then_sign_policy_end_to_end() {
                 token_string: Some(sign_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 // Round 1 (FROST/jubjub) checks this against the JWT's claimed
                 // digest before generating a nonce — it must be the real
                 // message hash, not a placeholder, or every remote peer
@@ -1435,6 +1436,7 @@ async fn test_relay_node_not_in_ring_can_start_sign() {
         valid_window: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     };
     let tonic_request = create_authenticated_request(request, &sign_token).unwrap();
 
@@ -1553,6 +1555,7 @@ async fn test_sign_policy_fails_invalid_jwt() {
                 token_string: Some("this.is.not.a.valid.jwt".to_string()),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 message_sha256: Vec::new(),
                 derivation_id: POLICY_TEST_DERIVATION_ID.to_string(),
                 valid_window: None,
@@ -1724,6 +1727,7 @@ async fn test_sign_policy_fails_forged_webauthn_assertion() {
                 token_string: None,
                 webauthn_assertion: Some(forged_evidence),
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 message_sha256: Sha256::digest(&message).to_vec(),
                 derivation_id: POLICY_TEST_DERIVATION_ID.to_string(),
                 valid_window: None,
@@ -1839,6 +1843,7 @@ async fn test_sign_policy_fails_wrong_derivation_id() {
                 token_string: Some(sign_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 message_sha256: Vec::new(),
                 derivation_id: POLICY_TEST_DERIVATION_ID.to_string(),
                 valid_window: None,
@@ -2061,6 +2066,7 @@ async fn test_sign_service_rejects_oversized_message() {
         valid_window: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     });
 
     let result = service.start_sign(request).await;
@@ -2225,6 +2231,7 @@ async fn test_sign_policy_fails_wrong_message_digest() {
                 token_string: Some(sign_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 message_sha256: Vec::new(),
                 derivation_id: POLICY_TEST_DERIVATION_ID.to_string(),
                 valid_window: None,

@@ -151,6 +151,7 @@ fn sign_pre_request(
         dummy_bulletin.chain_id(),
         &ring_payload.ring_pk,
         &decoded_token,
+        false,
         &resolved_actor,
         object_id,
         &reader_pk_bytes,
@@ -405,6 +406,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
                 token_string: Some(pre_token.clone()),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -419,6 +421,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context.clone(),
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -548,6 +551,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
                 token_string: Some(second_pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -562,6 +566,7 @@ async fn test_delegated_dkg_then_pre_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             second_reader_auth_context,
+            None,
         )
         .await;
 
@@ -1202,6 +1207,7 @@ async fn test_pre_with_large_secret() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -1216,6 +1222,7 @@ async fn test_pre_with_large_secret() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -1370,6 +1377,7 @@ async fn test_pre_fails_with_wrong_key() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -1384,6 +1392,7 @@ async fn test_pre_fails_with_wrong_key() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE should succeed");
@@ -1522,6 +1531,7 @@ async fn test_pre_fails_with_invalid_jwt_token() {
                 token_string: Some(invalid_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -1536,6 +1546,7 @@ async fn test_pre_fails_with_invalid_jwt_token() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -1744,6 +1755,7 @@ async fn test_pre_fails_with_forged_webauthn_assertion() {
                 token_string: None,
                 webauthn_assertion: Some(forged_evidence),
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -1758,6 +1770,7 @@ async fn test_pre_fails_with_forged_webauthn_assertion() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -1919,6 +1932,7 @@ async fn test_pre_fails_with_mismatched_jwt_claims() {
                 token_string: Some(mismatched_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -1933,6 +1947,7 @@ async fn test_pre_fails_with_mismatched_jwt_claims() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -1996,6 +2011,7 @@ async fn test_start_pre_fails_missing_auth_header() {
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     };
 
     // Create request WITHOUT authentication header
@@ -2042,6 +2058,7 @@ async fn test_start_pre_fails_malformed_jwt() {
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     };
 
     // Create request with malformed JWT (not a valid JWT structure)
@@ -2104,6 +2121,7 @@ async fn test_start_pre_fails_wrong_signature() {
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     };
 
     let tonic_request = create_authenticated_request(request, &tampered_token).unwrap();
@@ -2157,6 +2175,7 @@ async fn test_start_pre_does_not_record_jti_before_authorization() {
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: None,
+        zk_ticket_assertion: None,
     };
 
     // First call: JWT and claims are valid, but the flow fails before
@@ -2313,6 +2332,7 @@ async fn test_pre_fails_with_wrong_derivation() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: Some(correct_derivation.clone()),
                 salt: None,
                 valid_window: None,
@@ -2327,6 +2347,7 @@ async fn test_pre_fails_with_wrong_derivation() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("PRE with correct derivation should succeed");
@@ -2521,6 +2542,7 @@ async fn test_pre_fails_with_bad_proof() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -2535,6 +2557,7 @@ async fn test_pre_fails_with_bad_proof() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -2687,6 +2710,7 @@ async fn test_pre_rejects_peers_with_mismatched_pinned_generation() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -2701,6 +2725,7 @@ async fn test_pre_rejects_peers_with_mismatched_pinned_generation() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 
@@ -2866,6 +2891,7 @@ async fn test_pre_with_defra_stored_delivery_end_to_end() {
                 token_string: Some(pre_token),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -2879,6 +2905,7 @@ async fn test_pre_with_defra_stored_delivery_end_to_end() {
             },
             test_report_binding(dummy_bulletin, &ring_payload, None, None),
             reader_auth_context,
+            None,
         )
         .await
         .expect("Defra-backed PRE should succeed");
@@ -3118,6 +3145,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
                 token_string: Some("unused".to_string()),
                 webauthn_assertion: None,
                 email_assertion: None,
+                zk_ticket_assertion: None,
                 derivation: None,
                 salt: None,
                 valid_window: None,
@@ -3132,6 +3160,7 @@ async fn test_local_pre_share_verification_failure_is_not_counted() {
             },
             test_report_binding(&bulletin, &ring, None, None),
             reader_auth_context,
+            None,
         )
         .await;
 

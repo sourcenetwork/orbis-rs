@@ -377,6 +377,7 @@ async fn reject_message_swapped_evidence(
         valid_window: None,
         webauthn_assertion: None,
         email_assertion: Some(email_assertion),
+        zk_ticket_assertion: None,
     };
     let result = client.start_sign(tonic::Request::new(request)).await;
     assert!(

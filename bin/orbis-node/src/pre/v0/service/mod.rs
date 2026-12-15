@@ -158,6 +158,7 @@ where
                 &authenticated.object_id,
                 inline_document,
                 &authenticated.token,
+                authenticated.secondary_token.as_ref(),
             )
             .await?;
 

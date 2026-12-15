@@ -9,6 +9,10 @@ operations. These crates belong to the root Orbis Cargo workspace.
 | `webauthn/` | `orbis-webauthn` | Implemented | WebAuthn assertion verification for passkeys and FIDO2 security keys |
 | `email/` | `orbis-email` | Scaffold only | Request-bound email challenges and DKIM evidence verification |
 
+ZK ticket authorization's crates (`orbis-zk-ticket-core`, `orbis-zk-groth16`,
+`orbis-zk-ticket-poseidon`, `orbis-zk-ticket-wasm`) live at `crates/zk-ticket/`,
+not under this directory — see `docs/zk-ticket-authorization.md`.
+
 ## Integration boundaries
 
 - Applications obtain authentication evidence bound to an exact Orbis operation.

@@ -35,17 +35,27 @@ resources:
       - name: signer
         types:
           - actor
+      - name: manager
+        types:
+          - actor
     permissions:
       - name: sign
         expr: signer
+      - name: update_zk_ticket_auth
+        expr: manager
   - name: document
     relations:
       - name: reader
         types:
           - actor
+      - name: manager
+        types:
+          - actor
     permissions:
       - name: read
         expr: reader
+      - name: update_zk_ticket_auth
+        expr: manager
 "#;
 
 #[tokio::test]

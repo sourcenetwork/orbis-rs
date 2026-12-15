@@ -1,7 +1,8 @@
 //! Decoding typed x/orbis responses out of Cosmos SDK ABCI broadcast results.
 
 use super::types::{
-    MsgCreateRingResponse, MsgStoreDocumentResponse, MsgStoreKeyDerivationResponse,
+    MsgCreateRingResponse, MsgSetZkTicketAuthResponse, MsgStoreDocumentResponse,
+    MsgStoreKeyDerivationResponse,
 };
 use prost::Message;
 
@@ -41,6 +42,32 @@ pub fn decode_store_document_id(data: Option<&Vec<u8>>) -> Option<String> {
 /// Extract `MsgStoreKeyDerivationResponse.key_derivation_id` from a broadcast result.
 pub fn decode_store_key_derivation_id(data: Option<&Vec<u8>>) -> Option<String> {
     decode_tx_response_id::<MsgStoreKeyDerivationResponse, _>(data, |resp| &resp.key_derivation_id)
+}
+
+/// Extract `MsgSetZkTicketAuthResponse.revision` from a broadcast result.
+/// Revision 0 is never a legitimate response (a successful install/update
+/// always returns `current_revision + 1 >= 1`), so it doubles as "not found"
+/// the same way an empty id string does for the other `decode_*_id` helpers.
+pub fn decode_set_zk_ticket_auth_revision(data: Option<&Vec<u8>>) -> Option<u64> {
+    let bytes = data?;
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Ok(tx_data) = TxMsgData::decode(bytes.as_slice()) {
+        for any in &tx_data.msg_responses {
+            if let Ok(resp) = MsgSetZkTicketAuthResponse::decode(any.value.as_slice()) {
+                if resp.revision != 0 {
+                    return Some(resp.revision);
+                }
+            }
+        }
+    }
+    if let Ok(resp) = MsgSetZkTicketAuthResponse::decode(bytes.as_slice()) {
+        if resp.revision != 0 {
+            return Some(resp.revision);
+        }
+    }
+    None
 }
 
 fn decode_tx_response_id<T, F>(data: Option<&Vec<u8>>, extract_id: F) -> Option<String>

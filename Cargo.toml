@@ -20,11 +20,15 @@ members = [
     "crates/integrations/core",
     "crates/integrations/webauthn",
     "crates/integrations/email",
+    "crates/zk-ticket/core",
+    "crates/zk-ticket/poseidon",
+    "crates/zk-ticket/groth16",
     "bin/example-integrations/passkey-sign",
     "bin/example-integrations/yubikey-sign",
     "bin/example-integrations/email-decrypt",
     "bin/example-integrations/dev",
     "bin/example-integrations/defra-orbis-jwt",
+    "bin/example-integrations/zk-ticket-jwt",
 ]
 
 [workspace.lints.clippy]
@@ -49,20 +53,24 @@ license = "MIT OR Apache-2.0"
 orbis-integration-core = { path = "crates/integrations/core" }
 orbis-webauthn = { path = "crates/integrations/webauthn" }
 orbis-email = { path = "crates/integrations/email" }
+orbis-zk-ticket-core = { path = "crates/zk-ticket/core" }
+orbis-zk-ticket-poseidon = { path = "crates/zk-ticket/poseidon" }
+orbis-zk-groth16 = { path = "crates/zk-ticket/groth16" }
 orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
-# Vera's published crates come from crates.io. The node and its test harness
-# are not published: they are taken from the v0.2.0 release commit, and the
-# patch below builds them on the same published crates instead of a second
-# copy from git.
-vera-client = "=0.2.0"
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
-vera-identity = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "966394b4ff600722df6c001427aa9af7d9d196c3" }
+# Vera's node and test harness aren't published to crates.io, so every
+# vera.rs crate here is taken directly from the same git commit, on the
+# in-progress `add-zk-ticket-auth` branch. Bump this rev once that branch
+# moves; every crate below must stay on the same one.
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -111,12 +119,3 @@ http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tempfile = "3"
-
-[patch."https://github.com/sourcenetwork/vera.rs"]
-vera-client = "=0.2.0"
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-identity = "=0.2.0"
-vera-light-client = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-permission = "=0.2.0"

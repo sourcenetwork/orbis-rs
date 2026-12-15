@@ -98,6 +98,30 @@ impl Bulletin for ReadbackBulletin {
         unreachable!()
     }
 
+    async fn set_zk_ticket_auth(
+        &self,
+        _object_id: String,
+        _payload: bulletin::r#trait::ZkTicketAuthPayload,
+        _expected_revision: u64,
+    ) -> bulletin::error::Result<u64> {
+        unreachable!()
+    }
+
+    async fn retire_zk_ticket_auth(
+        &self,
+        _object_id: String,
+        _expected_revision: u64,
+    ) -> bulletin::error::Result<()> {
+        unreachable!()
+    }
+
+    async fn zk_ticket_auth(
+        &self,
+        _object_id: String,
+    ) -> bulletin::error::Result<Option<bulletin::r#trait::ZkTicketAuthRecord>> {
+        unreachable!()
+    }
+
     async fn accepted_report_session(
         &self,
         _ring_id: &str,

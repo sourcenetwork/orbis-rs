@@ -388,6 +388,13 @@ jobs:
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      # Overrides `docker-compose-integration-test.yml`'s `defra` service's
+      # local-cache default so its build (triggered from inside the test
+      # binary via `docker compose build/up`, not `docker/build-push-action`
+      # — see that service's own comment) persists across CI runs instead of
+      # cold-building defradb.rs's large dependency tree every time.
+      DEFRA_CACHE_FROM: type=gha,scope=defra
+      DEFRA_CACHE_TO: type=gha,scope=defra,mode=max
     strategy:
       fail-fast: false
       matrix:
@@ -417,6 +424,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
+    - uses: ./.github/actions/docker-builder
     - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
     - name: Cache cargo + target
       uses: Swatinem/rust-cache@v2
