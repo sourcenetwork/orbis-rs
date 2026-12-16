@@ -41,6 +41,7 @@ pub enum BlockchainError {
     #[error("Chain not available: {0}")]
     ChainNotAvailable(String),
 
+    #[cfg(feature = "cosmos")]
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -51,18 +52,6 @@ pub enum BlockchainError {
 impl From<serde_json::Error> for BlockchainError {
     fn from(err: serde_json::Error) -> Self {
         BlockchainError::Serialization(err.to_string())
-    }
-}
-
-impl From<tendermint_rpc::Error> for BlockchainError {
-    fn from(err: tendermint_rpc::Error) -> Self {
-        BlockchainError::Rpc(err.to_string())
-    }
-}
-
-impl From<cosmrs::ErrorReport> for BlockchainError {
-    fn from(err: cosmrs::ErrorReport) -> Self {
-        BlockchainError::Signing(err.to_string())
     }
 }
 

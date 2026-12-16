@@ -1,6 +1,12 @@
-#[cfg(feature = "integration-test")]
-mod concurrent;
-#[cfg(all(feature = "fault-injection", feature = "integration-test"))]
-mod fault_injection;
-mod integration;
+//! Library tests.
+//!
+//! Unit tests such as `node` stay outside the integration-test gate. The
+//! Docker scenarios live in `e2e` and are compiled only with that feature.
+
 mod node;
+
+#[cfg(feature = "scale-testing")]
+mod scale_testing;
+
+#[cfg(feature = "integration-test")]
+mod e2e;

@@ -4,23 +4,31 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-rust-version.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 aes-gcm = "0.10"
-rand = "0.9.2"
 rand_core = "0.6"
 argon2 = "0.5.3"
+sha2 = { workspace = true }
 zeroize = { version = "1.8", features = ["derive"] }
 redb = "3.1.0"
 bincode = { workspace = true }
 
 [dev-dependencies]
 project-root = { workspace = true }
+criterion = { version = "0.5", features = ["html_reports"] }
+serde_json = { workspace = true }
 
 [features]
 default = ["redb"]
 redb = []
 memory = []
+
+[[bench]]
+name = "local_storage"
+harness = false
+
+[lints]
+workspace = true

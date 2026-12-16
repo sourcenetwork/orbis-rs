@@ -4,16 +4,24 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-rust-version.workspace = true
 
 
 [dependencies]
+hex = { workspace = true, optional = true }
 thiserror = { workspace = true }
-anyhow = { workspace = true }
 zeroize = { workspace = true }
 ark-bls12-381 = { version = "0.4", optional = true }
-decaf377 = { version = "0.10", optional = true }
-poseidon377 = { version = "1", optional = true }
+# Constant-time scalar multiplication for the handful of BLS12-381 group
+# operations that multiply a secret scalar by a point (arkworks' own
+# short-Weierstrass point addition branches on the operands, so it cannot be
+# used to build a constant-time ladder — see bls12_381/ct.rs).
+blstrs = { version = "0.7", optional = true }
+group = { version = "0.13", optional = true }
+# zkcrypto/jubjub: constant-time Jubjub arithmetic and checked subgroup points.
+jubjub = { version = "0.11.1", features = ["zeroize"], optional = true }
+ff = { version = "0.14", optional = true }
+group-jubjub = { package = "group", version = "0.14", optional = true }
+blake2 = { version = "0.10", optional = true }
 ark-ec = "0.4"
 ark-ff = "0.4"
 ark-std = "0.4"
@@ -29,12 +37,13 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1.6.0"
 
 [features]
 default = ["bls12-381"]
 test-helpers = []
-bls12-381 = ["dep:ark-bls12-381"]
-decaf377 = ["dep:decaf377", "dep:poseidon377"]
+bls12-381 = ["dep:ark-bls12-381", "dep:blstrs", "dep:group"]
+jubjub = ["dep:jubjub", "dep:ff", "dep:group-jubjub", "dep:blake2", "dep:hex"]
 
 [[bench]]
 name = "pre_benchmarks"
@@ -50,3 +59,6 @@ required-features = ["test-helpers"]
 name = "sign_benchmarks"
 harness = false
 required-features = ["test-helpers"]
+
+[lints]
+workspace = true

@@ -1,23 +1,26 @@
 # Docker Compose for integration tests
-# Spins up sourcehub chain + 3 orbis nodes with proper dependencies and healthchecks
+# Spins up vera chain + 3 orbis nodes with proper dependencies and healthchecks
+# Fixed ORBIS_PASSWORD and ORBIS_SECRET_KEY values in this file are local-test
+# fixtures only. Production deployments should inject secrets from a secret
+# manager or read-only mounted files; see bin/orbis-node/README.md.
 services:
-  sourcehub:
-    image: ghcr.io/sourcenetwork/sourcehub:dev
-    platform: linux/amd64
-    container_name: sourcehub-integration-test
+  vera-go:
+    build:
+      context: https://github.com/sourcenetwork/vera.git#jesse/update-orbis
     entrypoint: ["/bin/sh", "-c"]
+    container_name: vera-go-integration-test
     command:
       - |
-        rm -rf /home/node/.sourcehub/*
-        sourcehubd init local-node --chain-id sourcehub-localnet --home /home/node/.sourcehub
-        sourcehubd keys add validator --keyring-backend test --home /home/node/.sourcehub
+        rm -rf /home/node/.vera/*
+        verad init local-node --chain-id vera-localnet --home /home/node/.vera
+        verad keys add validator --keyring-backend test --home /home/node/.vera
         # Add a test account with known mnemonic for integration testing
-        echo "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" | sourcehubd keys add test --recover --keyring-backend test --home /home/node/.sourcehub
-        sourcehubd genesis add-genesis-account validator 100000000000uopen --keyring-backend test --home /home/node/.sourcehub
-        sourcehubd genesis add-genesis-account test 100000000000uopen --keyring-backend test --home /home/node/.sourcehub
-        sourcehubd genesis gentx validator 10000000000uopen --keyring-backend test --chain-id sourcehub-localnet --home /home/node/.sourcehub
-        sourcehubd genesis collect-gentxs --home /home/node/.sourcehub
-        exec sourcehubd start --home /home/node/.sourcehub --rpc.laddr tcp://0.0.0.0:26657 --api.enable --api.address tcp://0.0.0.0:1317
+        echo "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about" | verad keys add test --recover --keyring-backend test --home /home/node/.vera
+        verad genesis add-genesis-account validator 100000000000uopen --keyring-backend test --home /home/node/.vera
+        verad genesis add-genesis-account test 100000000000uopen --keyring-backend test --home /home/node/.vera
+        verad genesis gentx validator 10000000000uopen --keyring-backend test --chain-id vera-localnet --home /home/node/.vera
+        verad genesis collect-gentxs --home /home/node/.vera
+        exec verad start --home /home/node/.vera --rpc.laddr tcp://0.0.0.0:26657 --api.enable --api.address tcp://0.0.0.0:1317
     ports:
       - "26657:26657" # RPC
       - "26656:26656" # P2P
@@ -26,7 +29,7 @@ services:
     networks:
       - orbis-integration-network
     healthcheck:
-      test: ["CMD", "sourcehubd", "status", "--home", "/home/node/.sourcehub"]
+      test: ["CMD", "verad", "status", "--home", "/home/node/.vera"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -43,14 +46,19 @@ services:
       - ORBIS_PASSWORD=testpassword123
       - ORBIS_SECRET_KEY=testsecret1testsecret1
       - RUST_LOG=info
-    command: ["--addr", "0.0.0.0:50051", "--log-level", "info", "--authz-grpc", "http://sourcehub:9090", "--bulletin-grpc", "http://sourcehub:9090", "--chain-rpc", "http://sourcehub:26657", "--chain-rest", "http://sourcehub:1317", --metrics-addr, "0.0.0.0:9090"]
+      # Trivial Argon2id KDF cost (local-test fixture) so node startup skips a ~256 MiB derivation.
+      - ORBIS_LOCAL_STORAGE_KDF_M_COST_KIB=8
+      - ORBIS_LOCAL_STORAGE_KDF_T_COST=1
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "info", "--metrics-addr", "0.0.0.0:9090", "--loki-url", "http://loki:3100", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    volumes:
+      - ./services-config-vera-go.json:/etc/orbis/services.json:ro
     ports:
       - "50051:50051"
       - "9091:9090"
     networks:
       - orbis-integration-network
     depends_on:
-      sourcehub:
+      vera-go:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 50051 || exit 1"]
@@ -70,14 +78,19 @@ services:
       - ORBIS_PASSWORD=testpassword123
       - ORBIS_SECRET_KEY=testsecret2testsecret2
       - RUST_LOG=info
-    command: ["--addr", "0.0.0.0:50051", "--log-level", "info", "--authz-grpc", "http://sourcehub:9090", "--bulletin-grpc", "http://sourcehub:9090", "--chain-rpc", "http://sourcehub:26657", "--chain-rest", "http://sourcehub:1317", --metrics-addr, "0.0.0.0:9090"]
+      # Trivial Argon2id KDF cost (local-test fixture) so node startup skips a ~256 MiB derivation.
+      - ORBIS_LOCAL_STORAGE_KDF_M_COST_KIB=8
+      - ORBIS_LOCAL_STORAGE_KDF_T_COST=1
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "info", "--metrics-addr", "0.0.0.0:9090", "--loki-url", "http://loki:3100", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    volumes:
+      - ./services-config-vera-go.json:/etc/orbis/services.json:ro
     ports:
       - "50052:50051"
       - "9092:9090"
     networks:
       - orbis-integration-network
     depends_on:
-      sourcehub:
+      vera-go:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 50051 || exit 1"]
@@ -97,14 +110,19 @@ services:
       - ORBIS_PASSWORD=testpassword123
       - ORBIS_SECRET_KEY=testsecret3testsecret3
       - RUST_LOG=info
-    command: ["--addr", "0.0.0.0:50051", "--log-level", "info", "--authz-grpc", "http://sourcehub:9090", "--bulletin-grpc", "http://sourcehub:9090", "--chain-rpc", "http://sourcehub:26657", "--chain-rest", "http://sourcehub:1317", --metrics-addr,  "0.0.0.0:9090"]
+      # Trivial Argon2id KDF cost (local-test fixture) so node startup skips a ~256 MiB derivation.
+      - ORBIS_LOCAL_STORAGE_KDF_M_COST_KIB=8
+      - ORBIS_LOCAL_STORAGE_KDF_T_COST=1
+    command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "info", "--metrics-addr", "0.0.0.0:9090", "--loki-url", "http://loki:3100", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62"]
+    volumes:
+      - ./services-config-vera-go.json:/etc/orbis/services.json:ro
     ports:
       - "50053:50051"
       - "9093:9090"
     networks:
       - orbis-integration-network
     depends_on:
-      sourcehub:
+      vera-go:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 50051 || exit 1"]
@@ -112,6 +130,17 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./loki-config.yml:/etc/loki/loki-config.yml
+    networks:
+      - orbis-integration-network
 
   prometheus:
     image: prom/prometheus:latest
@@ -140,4 +169,3 @@ services:
 networks:
   orbis-integration-network:
     driver: bridge
-

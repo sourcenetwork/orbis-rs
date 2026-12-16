@@ -4,26 +4,39 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-rust-version.workspace = true
 
 [dependencies]
+orbis-reporting = { path = "../../crates/reporting" }
 network = { path = "../../crates/network" }
 crypto = { path = "../../crates/crypto", default-features = false }
 local-storage = { path = "../../crates/local-storage", default-features = false }
 proto = { path = "../../crates/proto" }
 authn = { path = "../../crates/authn" }
-authz = { path = "../../crates/authz" }
-bulletin = { path = "../../crates/bulletin" }
-tonic = "0.14.2"
+orbis-integration-core.workspace = true
+orbis-webauthn.workspace = true
+orbis-email.workspace = true
+orbis-zk-ticket-core.workspace = true
+orbis-zk-groth16.workspace = true
+mail-auth.workspace = true
+p256.workspace = true
+authz = { path = "../../crates/authz", default-features = false }
+bulletin = { path = "../../crates/bulletin", default-features = false }
+pre-share = { path = "../../crates/pre-share", default-features = false }
+tonic = { workspace = true }
+tonic-web = "0.14.2"
+tower-http = { version = "0.6", features = ["cors"] }
 iroh = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 thiserror = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rmp-serde = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
 rand = "0.9.2"
 getrandom = "0.2"
 base64 = "0.22.1"
@@ -35,17 +48,59 @@ tracing-loki = "0.2"
 url = "2.5"
 sha2 = { workspace = true }
 zeroize = { workspace = true }
-common = { path = "../../crates/common" }
+common = { path = "../../crates/common", default-features = false, features = ["startup"] }
 project-root = { workspace = true }
 cli-tool = { path = "../cli-tool", optional = true, default-features = false }
 prometheus = { workspace = true }
 lazy_static = { workspace = true }
 hyper = { workspace = true }
 http-body-util = { workspace = true }
-hyper-util = { workspace = true }                                                                                                                                                                                                                                                                                                                                                                                
+hyper-util = { workspace = true }
 
 [dev-dependencies]
-authz = { path = "../../crates/authz", features = ["test-helpers"] }
+wiremock = "0.6"
+# `zk-ticket`: needed by `tests::e2e::zk_ticket_sign_scenario`/
+# `zk_ticket_pre_scenario`, the only test-side callers of
+# `OrbisClient::submit_sign_with_ticket`/`submit_pre_with_ticket`. Ticket
+# *issuance* in those tests no longer computes its own Poseidon math
+# natively -- it shells out to `crates/zk-ticket/wasm`'s own real,
+# production `configure`/`issue_*_ticket_request`/`finish_*_ticket`
+# functions (a subprocess, not a dependency here at all -- see those
+# tests' own `zk_ticket_wasm_cli` helper for why), so this crate needs no
+# `jubjub`/`ff`/`num-bigint`/`orbis-zk-ticket-poseidon`/`ed25519-dalek` of
+# its own anymore.
+orbis-sdk = { workspace = true, features = ["zk-ticket"] }
+defra-edge = { package = "edge", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+vera-light-client = { workspace = true }
+defra-node = { git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["p2p"] }
+defra-p2p = { package = "p2p", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["iroh-transport"] }
+defra-blockstore = { package = "blockstore", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-db = { package = "db", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606", default-features = false, features = ["native"] }
+defra-storage = { package = "storage", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-query = { package = "query", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-schema = { package = "schema", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-document = { package = "document", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-orbis = { package = "orbis", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-identity = { package = "identity", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-crypto = { package = "crypto", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+defra-core = { package = "defra-core", git = "https://github.com/sourcenetwork/defradb.rs", rev = "2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606" }
+alloy-primitives = "1"
+vera-client = { workspace = true }
+vera-domain = { workspace = true }
+commonware-codec = { version = "=2026.10.0" }
+k256 = { workspace = true }
+vera-crypto = { workspace = true }
+vera-harness = { workspace = true }
+acp = { workspace = true }
+vera-modules = { workspace = true }
+alloy-sol-types = "1"
+authz = { path = "../../crates/authz", default-features = false, features = ["test-helpers"] }
+bulletin = { path = "../../crates/bulletin", default-features = false, features = ["dummy-type"] }
+bs58 = "0.5"
+# `defra_jwt_scenario.rs`'s own bearer-authed HTTP calls to a real Defra
+# container — `pre_share::DefraClient` is narrowly scoped to the PreShare
+# collection pattern and has no generic POST/GET/DELETE.
+reqwest = { workspace = true }
 serial_test = "3.2.0"
 ark-bls12-381 = "0.4"
 ark-ec = "0.4"
@@ -53,16 +108,46 @@ ark-std = "0.4"
 rand_core = "0.6"
 crypto = { path = "../../crates/crypto", default-features = false, features = ["test-helpers"] }
 tokio-stream = "0.1"
+tonic-prost = { workspace = true }
 cli-tool = { path = "../cli-tool", default-features = false }
+tempfile = { workspace = true }
+# Docker Compose integration-test harness (Vera + orbis-node containers).
+test-support = { path = "../../crates/test-support", default-features = false }
 
 [features]
-default = ["local-storage/redb", "bls12-381", "authz-sourcehub", "bulletin-sourcehub", "network/iroh"]
-bls12-381 = ["crypto/bls12-381", "cli-tool?/bls12-381", "common/bls12-381"]
-decaf377 = ["crypto/decaf377", "cli-tool?/decaf377", "common/decaf377"]
+# Commonware authorization and bulletin, plus the Docker test harness.
+# The default build uses `authz-vera` and `bulletin-vera` without that harness.
+vera = ["authz-vera", "bulletin-vera", "test-support/vera"]
+authz-vera = ["authz/vera", "authz/select-vera", "local-storage/redb"]
+bulletin-vera = ["bulletin/vera", "bulletin/select-vera", "local-storage/redb"]
+default = ["local-storage/redb", "bls12-381", "authz-vera", "bulletin-vera", "network/iroh"]
+bls12-381 = ["crypto/bls12-381", "cli-tool?/bls12-381", "pre-share/bls12-381"]
+jubjub = ["crypto/jubjub", "cli-tool?/jubjub", "pre-share/jubjub"]
 redb = ["local-storage/redb"]
 memory = ["local-storage/memory"]
-authz-sourcehub = ["authz/sourcehub"]
-bulletin-sourcehub = ["bulletin/sourcehub"]
+cosmos = ["common/cosmos", "bulletin/cosmos-identity", "test-support/cosmos"]
+authz-vera-go = ["authz/vera-go", "authz/select-vera-go", "cosmos"]
+bulletin-vera-go = ["bulletin/vera-go", "bulletin/select-vera-go", "cosmos"]
 iroh = ["network/iroh"]
-integration-test = ["cli-tool"]
+# Shared E2E scenario machinery and deterministic fixture startup. The backend
+# is selected with the same production features (`authz-*` and `bulletin-*`)
+# used by the node; there are no test-only backend aliases. Generated
+# diagnostic RPC client types are needed by scenarios which talk to a separate
+# diagnostic image, but this does not compile the service into this node.
+integration-test = ["cli-tool", "fixture-startup", "proto/unsafe-testing"]
+# Internal build capability used by Docker integration fixtures. It changes
+# identity/funding startup only; it does not expose diagnostic RPCs.
+fixture-startup = ["bulletin/fixture-startup"]
+# Dangerous diagnostic service and fault hooks. Diagnostic images opt in
+# explicitly; ordinary integration-test builds do not.
+unsafe-testing = ["proto/unsafe-testing"]
+# In-process, no-Docker, no-chain test/benchmark harness: real orbis-node
+# instances as tokio tasks, backed by a caller-injected mock bulletin instead
+# of Vera. Not used by the production binary.
+harness = ["authz/test-helpers", "network/shaping", "bulletin/dummy-type", "cosmos"]
 fault-injection = ["network/fault-injection"]
+# Native in-process scale test (tests::scale_testing): many real orbis-node
+# instances running a full DKG ceremony in one process. Implies `harness`.
+scale-testing = ["harness"]
+[lints]
+workspace = true

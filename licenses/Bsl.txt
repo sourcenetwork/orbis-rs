@@ -7,7 +7,7 @@ Parameters
 Licensor:                   Democratized Data (D2) Foundation
 
 
-Licensed Work:              Orbis-rs v0.0.1
+Licensed Work:              Orbis-rs v0.0.2
                             The Licensed Work is (c) 2026 D2 Foundation.
 
 

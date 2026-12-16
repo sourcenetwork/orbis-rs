@@ -7,9 +7,9 @@ use crypto::r#trait::{DistributedShare, Dkg, DkgMode};
 #[path = "bls12_381/dkg.rs"]
 mod bls12_381_dkg;
 
-#[cfg(feature = "decaf377")]
-#[path = "decaf377/dkg.rs"]
-mod decaf377_dkg;
+#[cfg(feature = "jubjub")]
+#[path = "jubjub/dkg.rs"]
+mod jubjub_dkg;
 
 // ---------------------------------------------------------------------------
 // Generic benchmark infrastructure
@@ -42,16 +42,16 @@ pub trait DkgBenchSetup {
         id: u32,
         threshold: usize,
         total_nodes: usize,
-        session_id: u64,
+        session_id: u128,
     ) -> Box<Self::Node>;
 
     /// Build a full fixture: run Phase 1, exchange commitments, generate shares.
     fn create_fixture(threshold: usize, total_nodes: usize) -> DkgBenchFixture<Self::Node> {
         use rand_core::{OsRng, RngCore};
         let mut rng = OsRng;
-        let mut session_id_bytes = [0u8; 8];
+        let mut session_id_bytes = [0u8; 16];
         rng.fill_bytes(&mut session_id_bytes);
-        let session_id = u64::from_le_bytes(session_id_bytes);
+        let session_id = u128::from_le_bytes(session_id_bytes);
 
         let mut nodes: Vec<Box<Self::Node>> = (1..=total_nodes as u32)
             .map(|id| Self::create_node(id, threshold, total_nodes, session_id))
@@ -103,7 +103,7 @@ fn run_dkg_benchmarks<S: DkgBenchSetup>(c: &mut Criterion, prefix: &str) {
         for &(t, n) in &[(2, 3), (3, 5), (5, 9)] {
             group.bench_function(BenchmarkId::new("t_of_n", format!("{t}_of_{n}")), |b| {
                 b.iter(|| {
-                    let mut node = S::create_node(1, black_box(t), black_box(n));
+                    let mut node = S::create_node(1, black_box(t), black_box(n), 0);
                     node.generate_polynomial(DkgMode::Fresh).unwrap();
                 })
             });
@@ -299,8 +299,8 @@ fn run_dkg_benchmarks<S: DkgBenchSetup>(c: &mut Criterion, prefix: &str) {
 fn run_all_dkg_benchmarks(c: &mut Criterion) {
     #[cfg(feature = "bls12-381")]
     run_dkg_benchmarks::<bls12_381_dkg::Bls12381DkgBench>(c, "bls12_381");
-    #[cfg(feature = "decaf377")]
-    run_dkg_benchmarks::<decaf377_dkg::Decaf377DkgBench>(c, "decaf377");
+    #[cfg(feature = "jubjub")]
+    run_dkg_benchmarks::<jubjub_dkg::JubjubDkgBench>(c, "jubjub");
 }
 
 criterion_group!(benches, run_all_dkg_benchmarks);

@@ -1,0 +1,109 @@
+# cargo-nextest configuration.  https://nexte.st/docs/configuration/
+#
+# Run: cargo nextest run                 (local, `default` profile)
+#      cargo nextest run --profile ci    (CI: retries + slow-test kill + junit)
+
+[profile.default]
+# Non-serial tests parallelise across the machine; the `serial` test-group
+# (below) is what keeps the `#[serial]`-marked tests one-at-a-time, since
+# serial_test's runtime lock does nothing under nextest's process-per-test model.
+fail-fast = false
+
+[profile.ci]
+fail-fast = false
+# Retry a failed test once — masks the known transient P2P races (iroh magicsock
+# discovery, chain-nonce timing) without hiding a real regression, which fails
+# both attempts.
+retries = { count = 1, backoff = "fixed", delay = "10s" }
+# Safety net for a wedged test. Observed max for a real test on CI is ~275s
+# (a `reporting::*` Docker scenario); the scale test is ~50s. Warn at 2 min,
+# kill at 12 min (~2.5x headroom). With T5's pre-built image the Docker tests
+# no longer recompile the node, so the old 30 min ceiling was far too loose.
+slow-timeout = { period = "120s", terminate-after = 6 }
+failure-output = "immediate-final"
+final-status-level = "flaky"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.vera-soak]
+fail-fast = false
+retries = 0
+slow-timeout = { period = "120s", terminate-after = 18 }
+failure-output = "immediate-final"
+
+[profile.vera-soak.junit]
+path = "junit.xml"
+
+# ---------------------------------------------------------------------------
+# Serial groups
+# ---------------------------------------------------------------------------
+# `max-threads = 1` ⇒ at most one test from the group runs at a time (tests
+# outside the group still run at full concurrency alongside it — same as
+# `cargo test` today). Covers everything the suite marks `#[serial]`:
+# fixed gRPC ports, a shared iroh magicsock, a shared Docker compose project,
+# and live-chain nonce sequences.  TODO(T16): audit `#[serial]` usage and shrink.
+
+[test-groups]
+serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(orbis-node) & test(/^(dkg::v0::tests|pre::v0::tests|sign::v0::tests|reporting::v0::tests|dkg::v0::network::stability_tests::reshare_routes|tests::(e2e|node|scale_testing)|unsafe_testing::tests)::/)'
+test-group = 'serial'
+
+[[profile.default.overrides]]
+filter = 'package(network) & test(/^iroh::tests::/)'
+test-group = 'serial'
+
+[[profile.default.overrides]]
+filter = '(package(authz) | package(bulletin)) & test(/^vera_go::tests::/)'
+test-group = 'serial'
+
+[[profile.default.overrides]]
+filter = 'package(test-support)'
+test-group = 'serial'
+
+# The `ci` profile inherits `default`'s overrides, but test-group overrides are
+# not merged across profiles — repeat them so `--profile ci` serialises too.
+[[profile.ci.overrides]]
+filter = 'package(orbis-node) & test(/^(dkg::v0::tests|pre::v0::tests|sign::v0::tests|reporting::v0::tests|dkg::v0::network::stability_tests::reshare_routes|tests::(e2e|node|scale_testing)|unsafe_testing::tests)::/)'
+test-group = 'serial'
+
+[[profile.ci.overrides]]
+filter = 'package(network) & test(/^iroh::tests::/)'
+test-group = 'serial'
+
+[[profile.ci.overrides]]
+filter = '(package(authz) | package(bulletin)) & test(/^vera_go::tests::/)'
+test-group = 'serial'
+
+[[profile.ci.overrides]]
+filter = 'package(test-support)'
+test-group = 'serial'
+
+# `upgrade::test_v0_services_rejected_after_ring_upgrade` schedules its
+# ring upgrade live rather than genesis-seeding it, so it's bound by both
+# backends' real, unavoidable 600s minimum schedule-upgrade lead (Cosmos's
+# `ScheduleRingUpgradeByAcp`/Vera's `RingUpdate::ScheduleUpgrade`, not a
+# test-harness choice) plus DKG/setup/verification overhead — comfortably
+# over the suite's normal 720s kill threshold. Give it its own, longer one
+# rather than loosening the ceiling for every other test.
+[[profile.ci.overrides]]
+filter = 'test(=tests::e2e::upgrade::test_v0_services_rejected_after_ring_upgrade)'
+slow-timeout = { period = "120s", terminate-after = 9 }
+
+# Whichever defra-backed e2e test nextest happens to schedule first in a
+# shard pays a one-time, from-scratch `cargo build --release` of
+# defradb.rs's whole dependency tree inside `Dockerfile.defra-integration`
+# (observed: ~8.5-10 minutes total across that Dockerfile's stages) before
+# the container is even up -- the GHA remote cache this is meant to avoid
+# (`DEFRA_CACHE_FROM`/`DEFRA_CACHE_TO` in rust.yml) isn't landing a hit, so
+# every shard's first defra build eats the full cost; later defra-backed
+# tests in the same shard reuse the local Docker daemon's own layer cache
+# and are fast. Observed timing out at the default 720s ceiling with
+# nothing left over for the actual ring/DKG/PRE test body. Give it the same
+# generous headroom as the upgrade test above rather than fix the cache
+# here.
+[[profile.ci.overrides]]
+filter = 'test(=tests::e2e::defra_pre_scenario::test_defra_backed_pre_end_to_end)'
+slow-timeout = { period = "120s", terminate-after = 9 }

@@ -28,22 +28,72 @@ allow = [
     "BSL-1.0",   # Boost Software License (permissive) — used by ryu via serde_json
     "MPL-2.0",   # file-level copyleft only; we don't modify these files.
                  # affects: attohttpc (via iroh→igd-next), option-ext (via dirs)
+    "0BSD",      # BSD Zero Clause (OSI-approved, public-domain-equivalent) — used by quoted_printable via lettre
 ]
 
 # Confidence threshold for license text scanning (when SPDX field is absent)
 confidence-threshold = 0.8
+exceptions = [
+    { name = "sourcenetwork-acp", version = "=0.0.1", allow = ["BUSL-1.1"] },
+    { name = "orbis-reporting", version = "=0.0.3", allow = ["BUSL-1.1"] },
+    { name = "sourcenetwork-zanzi", version = "=0.0.1", allow = ["BUSL-1.1"] },
+]
 
 # ---------------------------------------------------------------------------
-# Security advisories — disabled until prod-ready
+# Security advisories
 # ---------------------------------------------------------------------------
 [advisories]
 unmaintained = "none"
 yanked = "allow"
+ignore = [
+    # Timing side-channel in crypto-bigint's constant-time arithmetic
+    # (subtraction, Montgomery multiplication, etc). Reached via cosmrs
+    # 0.22.0 (the latest published version — confirmed no 0.23+ exists) ->
+    # ecdsa 0.16.9 -> elliptic-curve 0.13.8 -> crypto-bigint 0.5.5, on the
+    # real Cosmos tx-signing path, not just test code. No fix is possible
+    # without cosmrs/cosmos-rust itself bumping its elliptic-curve
+    # dependency (`cargo update -p crypto-bigint` refuses: nothing in our
+    # own dependency graph allows crossing the 0.5->0.7 major bump).
+    # Exploitability requires an attacker able to observe timing/
+    # microarchitectural side channels on the signing operation itself —
+    # narrow, but not nothing. Revisit when cosmrs publishes a version
+    # pulling crypto-bigint >=0.7.6.
+    "RUSTSEC-2026-0387",
+    # Marvin Attack: timing side-channel that can leak an RSA *private* key
+    # during signing/decryption. Reached via mail-auth 0.16.0 (DKIM) ->
+    # rsa 0.9.10, and directly by orbis-email's own `rsa` dependency (test
+    # key generation). Not exploitable here: `orbis-node`/`orbis-email`
+    # only ever *verify* DKIM signatures in production (mail-auth's
+    # `RsaPublicKey::verify_digest`, a public-key operation — confirmed by
+    # reading `mail-auth`'s `rust_crypto.rs`); nothing in this codebase
+    # signs with RSA outside `orbis_email::test_support`, which only ever
+    # operates on freshly-generated, throwaway test keys with no secrecy
+    # value to leak. No fix needed unless mail-auth itself starts signing
+    # with a real key in a path we call, or bumps to `rsa` 0.10+ (which
+    # would make this moot anyway).
+    "RUSTSEC-2023-0071",
+    # Incorrect scalar-multiplication output on curve25519-dalek's AVX-512
+    # backend only (an attacker-chosen Edwards/Ristretto point can trigger
+    # it on that backend specifically; `serial`/`fiat`/`simd` (AVX2) are
+    # unaffected per the advisory itself). Reached via x25519-dalek 3.0.0 ->
+    # commonware-cryptography, and via defradb.rs's own `crypto` crate (two
+    # pinned revs) -> kms. Not exploitable here: nothing in this workspace
+    # sets `--cfg curve25519_dalek_backend="avx512"`, requests the
+    # `target_feature`s that backend needs, or passes `-C target-cpu=native`
+    # (confirmed by grepping every Cargo.toml/CI workflow/Dockerfile; CI's
+    # own `RUSTFLAGS` only sets the linker). Revisit if this workspace, or
+    # a dependency's own build script, ever opts into that backend.
+    "RUSTSEC-2026-0620",
+]
 
 # ---------------------------------------------------------------------------
 # Banned crates
 # ---------------------------------------------------------------------------
 [bans]
+# Reject TLS versions older than the patched release.
+deny = [
+    { name = "rustls", version = "<0.23.46" },
+]
 # Warn on duplicate versions of the same crate (common with large dep trees)
 multiple-versions = "warn"
 wildcards = "allow"
@@ -52,7 +102,19 @@ wildcards = "allow"
 # Source origins
 # ---------------------------------------------------------------------------
 [sources]
-# Only allow crates from crates.io and local path dependencies
+# Only allow crates.io and the explicitly pinned integration sources
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+allow-git = [
+    # Root Cargo.toml's `[patch.crates-io]` section pins all `commonware-*`
+    # crates straight to upstream at a specific rev (not a fork) — this
+    # entry replaces a stale `iverc/commonware-upstream` fork URL that no
+    # longer matches what's actually patched.
+    "https://github.com/commonwarexyz/monorepo",
+    "https://github.com/sourcenetwork/defradb.rs",
+    "https://github.com/sourcenetwork/orbis-rs",
+    "https://github.com/sourcenetwork/regolith.git",
+    "https://github.com/sourcenetwork/vera.rs",
+]

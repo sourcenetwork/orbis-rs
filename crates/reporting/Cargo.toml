@@ -1,0 +1,17 @@
+[package]
+name = "orbis-reporting"
+version = "0.0.3"
+edition.workspace = true
+license-file = "../../licenses/Bsl.txt"
+repository = "https://github.com/sourcenetwork/orbis-rs"
+description = "Canonical Orbis report and fault-evidence formats"
+readme = "README.md"
+
+[dependencies]
+serde.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

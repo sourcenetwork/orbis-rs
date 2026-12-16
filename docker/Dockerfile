@@ -1,63 +1,104 @@
 # syntax=docker/dockerfile:1
 
-# Build stage
-FROM rust:latest AS builder
-
-# Install build dependencies
-# - protobuf-compiler: required for tonic-build
-# - cmake, golang, build-essential, libclang-dev: required for boring-sys (BoringSSL bindings)
+# ---------------------------------------------------------------------------
+# Base builder image + cargo-chef
+# ---------------------------------------------------------------------------
+# cargo-chef splits the build so the *dependency* compile becomes a Docker layer
+# keyed only on Cargo.toml/Cargo.lock. A source-only change then rebuilds just
+# the ~dozen workspace crates instead of the ~500-crate dependency tree.
+ARG RUST_IMAGE=rust:latest
+FROM ${RUST_IMAGE} AS chef
+# - protobuf-compiler: tonic-build
+# - cmake, golang, build-essential, libclang-dev: boring-sys (BoringSSL bindings)
 RUN apt-get update && apt-get install -y \
-    protobuf-compiler \
-    cmake \
-    golang \
-    build-essential \
-    libclang-dev \
+    protobuf-compiler cmake golang build-essential libclang-dev \
     && rm -rf /var/lib/apt/lists/*
-
+RUN cargo install cargo-chef --locked --version ^0.1
 WORKDIR /app
 
-# Copy all workspace source in one layer so that any change — whether in
-# crates/ or bin/ — invalidates this layer atomically. Splitting into
-# separate COPY layers risks pairing a cached (stale) crates layer with a
-# fresh bin layer, which confuses cargo's incremental compilation. See
-# .dockerignore for what is excluded (target/, .git/, etc.).
+# ---------------------------------------------------------------------------
+# Plan: capture the dependency graph
+# ---------------------------------------------------------------------------
+FROM chef AS planner
 COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
 
-# Build argument to conditionally enable integration-test feature
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
+FROM chef AS builder
+
+# false ⇒ production feature set; true ⇒ integration-test feature set.
 ARG ENABLE_INTEGRATION_TEST=false
-# Build argument to select crypto implementation: bls12-381 (default) or decaf377
+# bls12-381 (default) | jubjub
 ARG CRYPTO_FEATURE=bls12-381
+ARG BACKEND=cosmos
+ARG BUILD_JOBS=2
+ENV CARGO_BUILD_JOBS=${BUILD_JOBS}
+# The two branches must use identical feature flags in `cook` and `build` or the
+# cooked dependency artifacts don't match and get rebuilt.
+RUN case "$BACKEND" in \
+      cosmos|vera-go) features="redb,authz-vera-go,bulletin-vera-go,iroh,${CRYPTO_FEATURE}"; \
+        if [ "$ENABLE_INTEGRATION_TEST" = "true" ]; then features="$features,integration-test,unsafe-testing"; fi ;; \
+      vera) features="vera,redb,iroh,${CRYPTO_FEATURE}"; \
+        if [ "$ENABLE_INTEGRATION_TEST" = "true" ]; then features="$features,fixture-startup"; fi ;; \
+      *) echo 'Unsupported integration backend' >&2; exit 1 ;; \
+    esac && printf '%s' "$features" > /orbis-features
 
-# Build release binary, using BuildKit cache mounts so that incremental rebuilds
-# only recompile changed files rather than the entire workspace from scratch.
-# The cargo registry cache persists downloaded crates across builds.
-# The target cache persists compiled artifacts so only changed crates are recompiled.
-# The binary is copied to /orbis-node-bin before the RUN layer exits because cache
-# mounts are not accessible to COPY --from=builder in the next stage.
+# 1. Cook dependencies only — this layer is cached across builds whenever
+#    Cargo.toml/Cargo.lock are unchanged. NB: no `target/` cache mount here;
+#    a (CI-ephemeral) cache mount would shadow the cooked artifacts.
+COPY --from=planner /app/recipe.json recipe.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/app/target,sharing=locked \
-    if [ "$ENABLE_INTEGRATION_TEST" = "true" ]; then \
-        cargo build --release --bin orbis-node --no-default-features \
-            --features "redb,integration-test,${CRYPTO_FEATURE}"; \
-    else \
-        cargo build --release --bin orbis-node; \
-    fi && \
+    cargo chef cook --release --recipe-path recipe.json \
+      -p orbis-node --bin orbis-node --no-default-features --features "$(cat /orbis-features)"
+
+# 2. Build the workspace against the cooked deps. Only this layer re-runs on a
+#    source change, and it recompiles just the workspace crates.
+#
+# `-p orbis-node` (not just `--bin orbis-node`) matters here: without it, Cargo
+# scopes feature resolution to every workspace default-member, including
+# orbis-bench, which pins its own `orbis-node` dependency to
+# `authz-vera`/`bulletin-vera` unconditionally — unifying those into this same
+# `orbis-node` crate instance and conflicting with a `vera-go`-selected build.
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    cargo build --release --locked -p orbis-node --bin orbis-node --no-default-features \
+      --features "$(cat /orbis-features)" && \
+    if [ "$BACKEND" = "vera" ]; then \
+      cargo tree --locked -p orbis-node --no-default-features --features "$(cat /orbis-features)" \
+        --edges normal,build --prefix none > /vera-dependencies.txt && \
+      if grep -E '^(cosmrs|tendermint(-rpc|-config|-proto)?|cosmos-sdk-proto) v' /vera-dependencies.txt; then exit 1; fi; \
+    fi && cp /app/target/release/orbis-node /orbis-node-bin
+
+# Reuse the normal Vera build's Cargo artifacts for the fault-report fixture.
+FROM builder AS vera-diagnostic-builder
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    test "$BACKEND" = "vera" && test "$ENABLE_INTEGRATION_TEST" = "false" && \
+    features="$(cat /orbis-features),fixture-startup,unsafe-testing" && \
+    cargo build --release --locked -p orbis-node --bin orbis-node --no-default-features --features "$features" && \
+    cargo tree --locked -p orbis-node --no-default-features --features "$features" \
+      --edges normal,build --prefix none > /vera-diagnostic-dependencies.txt && \
+    if grep -E '^(cosmrs|tendermint(-rpc|-config|-proto)?|cosmos-sdk-proto) v' /vera-diagnostic-dependencies.txt; then exit 1; fi && \
     cp /app/target/release/orbis-node /orbis-node-bin
 
-# Runtime stage
-FROM debian:bookworm-slim
+# ---------------------------------------------------------------------------
+# Runtime
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS runtime-base
 
-RUN apt-get update && apt-get install -y ca-certificates netcat-openbsd && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y ca-certificates libstdc++6 netcat-openbsd && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-
-# Create data directory for database and keys
 RUN mkdir -p /data/dbs
 
-# Copy the compiled binary from builder
-COPY --from=builder /orbis-node-bin /usr/local/bin/orbis-node
-
-# Expose default ports (adjust as needed)
 EXPOSE 50051
 
 ENTRYPOINT ["orbis-node"]
+
+FROM runtime-base AS vera-diagnostic
+COPY --from=vera-diagnostic-builder /orbis-node-bin /usr/local/bin/orbis-node
+
+# Keep the normal runtime last so existing builds retain their default target.
+FROM runtime-base AS runtime
+COPY --from=builder /orbis-node-bin /usr/local/bin/orbis-node

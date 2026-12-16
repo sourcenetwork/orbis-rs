@@ -7,7 +7,7 @@
 //! 2. Create a test module that calls these test functions with your factory function
 //!
 //! Example:
-//! ```rust
+//! ```rust,no_run
 //! #[cfg(test)]
 //! mod tests {
 //!     use super::*;
@@ -44,15 +44,15 @@ pub fn run_all_tests<Node, F, Z, G, W, I>(
 ) -> Result<()>
 where
     Node: crate::test_helper::TestDkgNode,
-    Node::PublicKey: ark_serialize::CanonicalSerialize + PartialEq + std::fmt::Debug,
+    Node::PublicKey: crate::r#trait::CryptoSerialize + PartialEq + std::fmt::Debug,
     Node::PubPoly: Clone + PubPoly<PublicKey = Node::PublicKey>,
     Node::PolynomialCommitment: Clone,
     Node::ShareValue: Clone + zeroize::Zeroize,
-    F: Fn(u32, usize, usize, u64, DkgRole) -> Result<Box<Node>> + Clone,
+    F: Fn(u32, usize, usize, u128, DkgRole) -> Result<Box<Node>> + Clone,
     Z: Fn(&Node::PublicKey) -> bool + Clone,
     G: Fn(&Node::ShareValue) -> Node::PublicKey + Clone,
     W: Fn() -> Node::ShareValue + Clone,
-    I: Fn(u32, u32, u64) -> crate::r#trait::DistributedShare<Node::ShareValue> + Clone,
+    I: Fn(u32, u32, u128) -> crate::r#trait::DistributedShare<Node::ShareValue> + Clone,
 {
     generic_tests::test_dkg_2_of_3(node_factory.clone(), Some(check_zero.clone()))?;
     generic_tests::test_dkg_3_of_5(node_factory.clone(), Some(check_zero.clone()))?;
@@ -64,10 +64,15 @@ where
     generic_tests::test_invalid_threshold(node_factory.clone())?;
     generic_tests::test_share_verification_fails_with_wrong_commitment(
         node_factory.clone(),
+        create_invalid_share.clone(),
+    )?;
+    generic_tests::test_byzantine_share_detected_and_ceremony_aborts(
+        node_factory.clone(),
         create_invalid_share,
     )?;
     generic_tests::test_dkg_refresh(node_factory.clone(), check_zero.clone())?;
     generic_tests::test_dkg_reshare_same_committee(node_factory.clone())?;
+    generic_tests::test_dkg_reshare_selected_subset(node_factory.clone(), share_to_pubkey)?;
     generic_tests::test_dkg_reshare_different_committee(node_factory)?;
 
     Ok(())

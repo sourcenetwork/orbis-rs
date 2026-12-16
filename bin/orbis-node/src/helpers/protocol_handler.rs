@@ -10,6 +10,7 @@
 //! - `GenericProtocolHandler<C>` — the single `ProtocolHandler` impl that
 //!   drives the loop for any `C: MessageCoordinator`.
 
+use crate::helpers::wire;
 use async_trait::async_trait;
 use network::error::Result as NetworkResult;
 use network::{Connection, Message, PeerId, ProtocolHandler};
@@ -19,7 +20,7 @@ use std::sync::Arc;
 /// Coordinator behaviour needed by the generic network handler loop.
 #[async_trait]
 pub trait MessageCoordinator: Send + Sync + 'static {
-    /// The protocol-level message type (e.g. `DkgMessage`, `PreMessage`).
+    /// The protocol-level message type (for example `PreMessage`).
     type Msg: DeserializeOwned + Serialize + Send + Sync + 'static;
 
     /// Short protocol name used in tracing output (e.g. `"DKG"`, `"PRE"`, `"Sign"`).
@@ -69,19 +70,17 @@ impl<C: MessageCoordinator> ProtocolHandler for GenericProtocolHandler<C> {
         tracing::info!(peer_id = ?peer_id, "{}: Accepted connection from peer", proto);
 
         loop {
-            let network_message = match connection.recv().await {
-                Ok(msg) => msg,
-                Err(e) => {
-                    tracing::debug!(
-                        peer_id = ?peer_id,
-                        error = %e,
-                        "{}: Connection closed or error from peer", proto
-                    );
-                    break;
-                }
+            let Ok(network_message) = connection.recv().await.inspect_err(|error| {
+                tracing::debug!(
+                    peer_id = ?peer_id,
+                    error = %error,
+                    "{}: Connection closed or error from peer", proto
+                );
+            }) else {
+                break;
             };
 
-            let message: C::Msg = match serde_json::from_slice(&network_message.data) {
+            let message: C::Msg = match wire::decode(&network_message.data) {
                 Ok(msg) => msg,
                 Err(e) => {
                     tracing::error!(
@@ -92,10 +91,23 @@ impl<C: MessageCoordinator> ProtocolHandler for GenericProtocolHandler<C> {
                     let err_msg = self
                         .coordinator
                         .make_error("unknown", format!("Failed to deserialize message: {}", e));
-                    if let Ok(data) = serde_json::to_vec(&err_msg) {
+                    if let Ok(data) = wire::encode(&err_msg).inspect_err(|error| {
+                        tracing::error!(
+                            peer_id = ?peer_id,
+                            error = %error,
+                            "{}: Failed to serialize deserialization error response", proto
+                        );
+                    }) {
                         let _ = connection
                             .send(Message::new(data, network_message.protocol))
-                            .await;
+                            .await
+                            .inspect_err(|error| {
+                                tracing::error!(
+                                    peer_id = ?peer_id,
+                                    error = %error,
+                                    "{}: Failed to send deserialization error response", proto
+                                );
+                            });
                     }
                     continue;
                 }
@@ -117,26 +129,46 @@ impl<C: MessageCoordinator> ProtocolHandler for GenericProtocolHandler<C> {
 
             match self.coordinator.route_message(message, &peer_id).await {
                 Ok(Some(response)) => {
-                    if let Ok(data) = serde_json::to_vec(&response) {
-                        if let Err(e) = connection
+                    if let Ok(data) = wire::encode(&response).inspect_err(|error| {
+                        tracing::error!(
+                            peer_id = ?peer_id,
+                            error = %error,
+                            "{}: Failed to serialize response", proto
+                        );
+                    }) {
+                        let _ = connection
                             .send(Message::new(data, network_message.protocol))
                             .await
-                        {
-                            tracing::error!(
-                                error = %e,
-                                "{}: Failed to send response to peer", proto
-                            );
-                        }
+                            .inspect_err(|error| {
+                                tracing::error!(
+                                    peer_id = ?peer_id,
+                                    error = %error,
+                                    "{}: Failed to send response to peer", proto
+                                );
+                            });
                     }
                 }
                 Ok(None) => {}
                 Err(e) => {
                     tracing::error!(error = %e, "{}: Coordinator error", proto);
                     let err_msg = self.coordinator.make_error(&msg_id, e.to_string());
-                    if let Ok(data) = serde_json::to_vec(&err_msg) {
+                    if let Ok(data) = wire::encode(&err_msg).inspect_err(|error| {
+                        tracing::error!(
+                            peer_id = ?peer_id,
+                            error = %error,
+                            "{}: Failed to serialize coordinator error response", proto
+                        );
+                    }) {
                         let _ = connection
                             .send(Message::new(data, network_message.protocol))
-                            .await;
+                            .await
+                            .inspect_err(|error| {
+                                tracing::error!(
+                                    peer_id = ?peer_id,
+                                    error = %error,
+                                    "{}: Failed to send coordinator error response", proto
+                                );
+                            });
                     }
                 }
             }

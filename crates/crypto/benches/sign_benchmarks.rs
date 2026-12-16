@@ -7,9 +7,9 @@ use crypto::r#trait::ThresholdSigner;
 #[path = "bls12_381/sign.rs"]
 mod bls12_381_sign;
 
-#[cfg(feature = "decaf377")]
-#[path = "decaf377/sign.rs"]
-mod decaf377_sign;
+#[cfg(feature = "jubjub")]
+#[path = "jubjub/sign.rs"]
+mod jubjub_sign;
 
 // ---------------------------------------------------------------------------
 // Message shared between the benchmark runner and each implementation's fixture
@@ -64,7 +64,12 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
     if !<S::Signer as ThresholdSigner>::INTERACTIVE {
         let fixture = S::create_fixture(2, 3);
         c.bench_function(&format!("{prefix}/hash_message"), |b| {
-            b.iter(|| fixture.signer.hash_message(black_box(MSG)).unwrap())
+            b.iter(|| {
+                fixture
+                    .signer
+                    .hash_message(black_box(&fixture.aggregate_pk), black_box(MSG))
+                    .unwrap()
+            })
         });
     }
 
@@ -107,6 +112,8 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                             // Some(&state) for FROST.
                             black_box(fixture.signing_states.first()),
                             black_box(&fixture.commitments),
+                            None,
+                            None,
                         )
                         .unwrap()
                 })
@@ -132,6 +139,8 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                             black_box(&fixture.pub_poly),
                             black_box(&fixture.sig_shares[0]),
                             black_box(&fixture.commitments),
+                            None,
+                            None,
                         )
                         .unwrap()
                 })
@@ -156,6 +165,7 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                             black_box(&fixture.sig_shares),
                             black_box(t),
                             black_box(n),
+                            black_box(&fixture.aggregate_pk),
                             black_box(MSG),
                             black_box(&fixture.commitments),
                         )
@@ -216,6 +226,8 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                                 black_box(&fixture.pub_poly),
                                 black_box(states.get(i)),
                                 black_box(&commitments),
+                                None,
+                                None,
                             )
                             .unwrap();
                         sig_shares.push(share);
@@ -228,6 +240,7 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                             black_box(&sig_shares),
                             black_box(fixture.t),
                             black_box(fixture.n),
+                            black_box(&fixture.aggregate_pk),
                             black_box(MSG),
                             black_box(&commitments),
                         )
@@ -235,16 +248,14 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
                         .unwrap();
 
                     // Verify
-                    black_box(
-                        fixture
-                            .signer
-                            .verify(
-                                black_box(&fixture.aggregate_pk),
-                                black_box(MSG),
-                                black_box(&full_sig),
-                            )
-                            .unwrap(),
-                    )
+                    fixture
+                        .signer
+                        .verify(
+                            black_box(&fixture.aggregate_pk),
+                            black_box(MSG),
+                            black_box(&full_sig),
+                        )
+                        .unwrap()
                 })
             });
         }
@@ -259,8 +270,8 @@ fn run_sign_benchmarks<S: SignBenchSetup>(c: &mut Criterion, prefix: &str) {
 fn run_all_sign_benchmarks(c: &mut Criterion) {
     #[cfg(feature = "bls12-381")]
     run_sign_benchmarks::<bls12_381_sign::Bls12381SignBench>(c, "bls12_381");
-    #[cfg(feature = "decaf377")]
-    run_sign_benchmarks::<decaf377_sign::Decaf377SignBench>(c, "decaf377");
+    #[cfg(feature = "jubjub")]
+    run_sign_benchmarks::<jubjub_sign::JubjubSignBench>(c, "jubjub");
 }
 
 criterion_group!(benches, run_all_sign_benchmarks);

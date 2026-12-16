@@ -1,0 +1,62 @@
+[package]
+name = "orbis-zk-ticket-core"
+description = "Shared, backend-agnostic types for ZK ticket authorization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+orbis-integration-core = { workspace = true }
+authn = { path = "../../authn", default-features = false }
+# Ticket-possession verification (Bob's signature over the exact
+# redemption, proving he holds `t` matching the ticket's own `T`) is
+# suite-independent protocol logic, not an Arkworks/BLS type -- it stays
+# here rather than crossing into `orbis-zk-groth16`. See this crate's own
+# module doc comment on that boundary.
+ed25519-dalek = "3"
+hex = { workspace = true }
+serde = { workspace = true }
+# `ZkTicket::to_wire_json`/`from_wire_json`'s shared wire-JSON conversion --
+# this crate's own "one source of truth" reasoning (see this module's own
+# doc comment) applied to the ticket's own travel shape, not just its
+# signing logic.
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# `restrictions`'s own compact-JWS-signing-input parsing. Pure Rust, no
+# async runtime, wasm-clean -- unlike `native`'s dependencies below, this
+# is a normal, always-on dependency.
+base64 = { workspace = true }
+
+# Everything under `native` (see the `[features]` section below): the
+# node-local spend cache, resolving/verifying against a registered
+# `ZkTicketAuth` chain record, and the Sign/PRE proto wire conversions.
+# All three need a real async runtime or a tonic-based type a browser
+# build (`orbis-zk-ticket-wasm`) must never pull in -- `orbis-node`
+# already depends on `bulletin`/`proto`/`tokio`/`tracing` directly today,
+# so none of this adds anything new to its own build; it only relocates
+# where the glue code using them lives. `default-features = false` on
+# `bulletin` for the same reason `orbis-node`'s own dependency on it
+# does: this crate only needs the plain `Bulletin` trait and its record
+# types, never a specific chain backend.
+bulletin = { path = "../../bulletin", default-features = false, optional = true }
+proto = { path = "../../proto", optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { version = "0.1.16", optional = true }
+
+# Forwarded straight through to `authn`'s own identically-named feature —
+# this crate itself never touches `authn`'s `JwtSigner`/gRPC request helpers
+# (only its plain `SignFields`/`PreFields`/`*Endpoint` types), but
+# `orbis-node` depends on this crate *and* on `authn`'s native side
+# directly, so the default stays on for that existing, unmodified caller.
+# `orbis-zk-ticket-wasm` (its own standalone crate, not a workspace member
+# -- see its own `Cargo.toml`) is the one consumer that turns it off, and
+# the same reasoning now also covers this crate's own `native` module --
+# see its own module doc comment.
+[features]
+default = ["native"]
+native = ["authn/native", "dep:bulletin", "dep:proto", "dep:tokio", "dep:tracing"]
+
+[lints]
+workspace = true

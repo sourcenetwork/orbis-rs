@@ -4,21 +4,47 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-rust-version.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
-common = { path = "../common" }
+common = { path = "../common", default-features = false }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
+
+vera-identity = { workspace = true, optional = true }
+vera-client = { workspace = true, optional = true }
+vera-domain = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 
 [features]
-default = ["sourcehub"]
-sourcehub = []
+default = ["vera-go"]
+vera-go = ["common/cosmos"]
+vera = ["common/vera", "dep:vera-identity", "dep:vera-client", "dep:vera-domain", "dep:hex"]
 test-helpers = []
+# The `AuthzFactory`/`PreparedAuthz` traits and factory impls. Separate from
+# `native`/`vera` (which just compile the backend module for direct use —
+# `cli-tool`'s admin tooling needs those without ever touching a factory) so
+# a build that never constructs a factory doesn't need the shared startup API.
+startup = ["common/startup"]
+# Select the corresponding `AuthzFactoryImpl`. Implies `startup` since
+# selecting one *is* constructing a factory.
+select-vera = ["vera", "startup"]
+select-vera-go = ["vera-go", "startup"]
+
+[[test]]
+name = "vera_service"
+required-features = ["vera"]
 
 [dev-dependencies]
+vera-harness = { workspace = true }
+alloy-primitives = "1"
 tokio = { workspace = true, features = ["full", "process"] }
 serial_test = "3.2.0"
-did-key = { workspace = true }
+authn = { path = "../authn" }
+# Vera-backend tests use the Docker integration harness (VeraGoTestContainer).
+test-support = { path = "../test-support" }
+
+[lints]
+workspace = true

@@ -1,0 +1,55 @@
+[package]
+name = "orbis-email"
+description = "DKIM email evidence integration for Orbis flows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+orbis-integration-core.workspace = true
+authn = { path = "../../authn" }
+mail-auth.workspace = true
+# `mail-auth`'s own `dns-hickory` feature pulls this crate in already, but
+# without DNSSEC validation compiled in at all (that's gated behind this
+# feature flag, off by default). Declaring it directly here, rather than
+# through one of `mail-auth`'s own features, keeps this independent of
+# `mail-auth`'s choice to bundle its own DNSSEC feature together with
+# DNS-over-TLS support this crate doesn't need. `ring`, not `aws-lc-rs`, to
+# match the crypto backend already dominant in this workspace (via
+# `rustls`) — confirmed in `Cargo.lock`, not assumed. See
+# `crate::LiveDnssecCache`'s own doc comment for why this crate needs real
+# DNSSEC chain validation in the first place.
+hickory-resolver = { version = "0.26", features = ["dnssec-ring"] }
+# Independent decoding pass over the same raw bytes `mail-auth` DKIM-verifies
+# — never a substitute for its own body-hash check, only for locating the
+# challenge text within whatever content-transfer-encoding (quoted-printable,
+# base64) or HTML-only body a real mail client actually sent. Same version
+# and `full_encoding` feature mail-auth itself already pulls in transitively
+# (confirmed in its own Cargo.toml), so this adds no new crate to the
+# dependency tree, just makes its existing presence a direct dependency too.
+mail-parser = { version = "1.0", features = ["full_encoding"] }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+# Only used by `test_support` (building synthetic signed test messages,
+# mirroring `orbis_webauthn::build_test_assertion`'s own "never use this in
+# place of a real ceremony" disclaimer) — never for verification itself,
+# which always goes through `mail-auth`'s own `crypto` module.
+rsa = "0.9"
+rustls-pki-types = "1"
+# `tokio::time::timeout`, to bound `LiveDnssecCache::prepare`'s total
+# per-message DNSSEC-resolution time — a real dependency, not just a
+# dev/test one, since that bound applies in production.
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

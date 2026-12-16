@@ -3,7 +3,7 @@ use ark_ec::Group;
 use ark_ff::{Field, One, Zero};
 use ark_std::UniformRand;
 use rand_core::{OsRng, RngCore};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::common::{PolynomialCommitment, PubPoly};
 use crate::{
@@ -14,11 +14,8 @@ use crate::{
     },
 };
 
-/// Maximum number of nonces to store per node to prevent memory exhaustion
-const MAX_NONCES_PER_NODE: usize = 1000;
-
 /// Complete DKG state for a single node
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DKGNode {
     pub id: u32,
     pub threshold: usize,
@@ -52,14 +49,47 @@ pub struct DKGNode {
     // Commitments received from other nodes
     received_commitments: HashMap<u32, PolynomialCommitment>,
 
-    // Session ID for this DKG run (prevents replay attacks)
-    pub session_id: u64,
+    // Old-dealer subset selected for reshare aggregation.
+    selected_reshare_participants: Option<Vec<u32>>,
 
-    // Track received nonces to prevent replay (HashSet for O(1) lookup)
-    received_nonces: HashMap<u32, HashSet<[u8; 16]>>, // from_id -> set of nonces
+    // Session ID for this DKG run (prevents replay attacks)
+    pub session_id: u128,
 
     // Track complaints about malicious nodes
     complaints: HashMap<u32, Vec<u32>>, // complainer_id -> list of accused_ids
+}
+
+// Manual impl (rather than derive) so the secret `polynomial_coeffs` and
+// `received_shares` scalars can never be printed.
+impl std::fmt::Debug for DKGNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DKGNode")
+            .field("id", &self.id)
+            .field("threshold", &self.threshold)
+            .field("total_nodes", &self.total_nodes)
+            .field("role", &self.role)
+            .field("effective_total_nodes", &self.effective_total_nodes)
+            .field("effective_threshold", &self.effective_threshold)
+            .field("effective_receive_id", &self.effective_receive_id)
+            .field("polynomial_coeffs", &"[REDACTED]")
+            .field("commitment", &self.commitment)
+            .field(
+                "received_shares",
+                &self
+                    .received_shares
+                    .keys()
+                    .map(|from_id| (*from_id, "[REDACTED]"))
+                    .collect::<HashMap<_, _>>(),
+            )
+            .field("received_commitments", &self.received_commitments)
+            .field(
+                "selected_reshare_participants",
+                &self.selected_reshare_participants,
+            )
+            .field("session_id", &self.session_id)
+            .field("complaints", &self.complaints)
+            .finish()
+    }
 }
 
 impl Dkg for DKGNode {
@@ -68,11 +98,15 @@ impl Dkg for DKGNode {
     type PubPoly = PubPoly;
     type PolynomialCommitment = PolynomialCommitment;
 
+    fn name() -> String {
+        "dkg/bls12_381".to_string()
+    }
+
     fn new(
         id: u32,
         threshold: usize,
         total_nodes: usize,
-        session_id: u64,
+        session_id: u128,
         role: DkgRole,
     ) -> Result<Box<Self>> {
         if id == 0 {
@@ -116,8 +150,8 @@ impl Dkg for DKGNode {
             },
             received_shares: HashMap::new(),
             received_commitments: HashMap::new(),
+            selected_reshare_participants: None,
             session_id,
-            received_nonces: HashMap::new(),
             complaints: HashMap::new(),
         }))
     }
@@ -161,10 +195,11 @@ impl Dkg for DKGNode {
                 }
                 self.effective_threshold = new_threshold;
                 self.effective_total_nodes = new_total_nodes;
+                self.selected_reshare_participants = Some(participating_ids.clone());
                 // For DealerReceiver nodes the new-committee index differs from the
                 // old-committee self.id; record it so receive_share can validate correctly.
                 self.effective_receive_id = new_node_id;
-                lagrange_at_zero(self.id, &participating_ids)? * old_share
+                old_share
             }
         };
 
@@ -178,13 +213,38 @@ impl Dkg for DKGNode {
 
         self.polynomial_coeffs = coeffs;
 
-        // Commit: C_i = a_i * G
+        // Commit: C_i = a_i * G. The coefficients are secret (the constant
+        // term is this node's DKG share; the rest blind it), so this must be
+        // constant-time — see bls12_381::ct.
+        let generator = G1Affine::from(G1Projective::generator());
         self.commitment.coefficients = self
             .polynomial_coeffs
             .iter()
-            .map(|coeff| (G1Projective::generator() * coeff).into())
-            .collect();
+            .map(|coeff| crate::bls12_381::ct::ct_mul_g1(&generator, coeff))
+            .collect::<Result<Vec<_>>>()?;
 
+        Ok(())
+    }
+
+    fn select_reshare_participants(&mut self, participant_ids: Vec<u32>) -> Result<()> {
+        if !matches!(
+            self.role,
+            DkgRole::Dealer | DkgRole::Receiver | DkgRole::DealerReceiver
+        ) {
+            return Err(CryptoError::DKGError(
+                "select_reshare_participants is only valid for reshare roles".to_string(),
+            ));
+        }
+
+        let ids = canonicalize_participant_ids(&participant_ids, self.total_nodes)?;
+        if ids.len() < self.threshold {
+            return Err(CryptoError::DKGError(format!(
+                "Reshare participant set has {} dealers, below threshold {}",
+                ids.len(),
+                self.threshold
+            )));
+        }
+        self.selected_reshare_participants = Some(ids);
         Ok(())
     }
 
@@ -271,23 +331,9 @@ impl Dkg for DKGNode {
             ));
         }
 
-        // Replay protection: check nonce
-        let nonces = self
-            .received_nonces
-            .entry(share.from_id)
-            .or_insert_with(HashSet::new);
-
-        if nonces.len() >= MAX_NONCES_PER_NODE {
-            return Err(CryptoError::DKGError(
-                "Nonce limit exceeded - possible DoS attack".to_string(),
-            ));
-        }
-
-        if nonces.contains(&share.nonce) {
-            return Err(CryptoError::DKGError(
-                "Duplicate nonce detected - possible replay attack".to_string(),
-            ));
-        }
+        // No separate share-nonce replay check: the "one accepted share per
+        // sender per session" guard above already rejects any second share from
+        // a given sender before it could reach here.
 
         // Get the commitment from the sender
         let commitment = self
@@ -299,7 +345,7 @@ impl Dkg for DKGNode {
         if !commitment.verify_share(share.to_id, &share.value) {
             self.complaints
                 .entry(self.id)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(share.from_id);
 
             return Err(CryptoError::DKGError(
@@ -307,7 +353,6 @@ impl Dkg for DKGNode {
             ));
         }
 
-        nonces.insert(share.nonce);
         self.received_shares.insert(share.from_id, share.value);
 
         Ok(())
@@ -352,13 +397,40 @@ impl Dkg for DKGNode {
             ));
         }
 
-        // Receivers get all shares from the old committee (total_nodes shares).
-        // Standard and DealerReceiver get shares from everyone else (total_nodes - 1).
-        let expected = match self.role {
-            DkgRole::Receiver => self.total_nodes,
-            _ => self.total_nodes - 1,
-        };
+        if self.is_reshare_receiver() {
+            let participants = self.reshare_participants()?;
+            let receive_id = self.effective_receive_id.unwrap_or(self.id);
+            let mut secret_share = Fr::zero();
 
+            for participant_id in &participants {
+                let lambda = lagrange_at_zero(*participant_id, &participants)?;
+                let share_value = if self.role == DkgRole::DealerReceiver
+                    && *participant_id == self.id
+                {
+                    if self.polynomial_coeffs.is_empty() {
+                        return Err(CryptoError::DKGError(
+                            "Local polynomial not generated: call generate_polynomial before compute_secret_share".to_string(),
+                        ));
+                    }
+                    self.eval_polynomial(receive_id)
+                } else {
+                    *self.received_shares.get(participant_id).ok_or_else(|| {
+                        CryptoError::DKGError(format!(
+                            "Missing reshare share from selected dealer {}",
+                            participant_id
+                        ))
+                    })?
+                };
+                secret_share += lambda * share_value;
+            }
+
+            return Ok(PriShare {
+                i: receive_id,
+                v: secret_share,
+            });
+        }
+
+        let expected = self.total_nodes - 1;
         if self.received_shares.len() != expected {
             return Err(CryptoError::DKGError(format!(
                 "Missing shares: received {}, expected {}",
@@ -367,19 +439,14 @@ impl Dkg for DKGNode {
             )));
         }
 
-        // Receivers have no own polynomial; Standard and DealerReceiver add their own eval.
-        let mut secret_share = if self.role == DkgRole::Receiver {
-            Fr::zero()
-        } else {
-            if self.polynomial_coeffs.is_empty() {
-                return Err(CryptoError::DKGError(
-                    "Local polynomial not generated: call generate_polynomial before compute_secret_share".to_string(),
-                ));
-            }
-            self.eval_polynomial(self.id)
-        };
+        if self.polynomial_coeffs.is_empty() {
+            return Err(CryptoError::DKGError(
+                "Local polynomial not generated: call generate_polynomial before compute_secret_share".to_string(),
+            ));
+        }
 
-        for (_, share_value) in &self.received_shares {
+        let mut secret_share = self.eval_polynomial(self.id);
+        for share_value in self.received_shares.values() {
             secret_share += share_value;
         }
 
@@ -390,11 +457,20 @@ impl Dkg for DKGNode {
     }
 
     fn compute_aggregate_public_key(&self) -> Result<Self::PublicKey> {
-        let expected = match self.role {
-            DkgRole::Receiver => self.total_nodes,
-            _ => self.total_nodes - 1,
-        };
+        if self.is_reshare_receiver() {
+            let participants = self.reshare_participants()?;
+            let mut aggregate_pk = G1Projective::zero();
 
+            for participant_id in &participants {
+                let lambda = lagrange_at_zero(*participant_id, &participants)?;
+                let commitment = self.reshare_commitment_for(*participant_id)?;
+                aggregate_pk += G1Projective::from(commitment.coefficients[0]) * lambda;
+            }
+
+            return Ok(aggregate_pk.into());
+        }
+
+        let expected = self.total_nodes - 1;
         if self.received_commitments.len() != expected {
             return Err(CryptoError::DKGError(format!(
                 "Missing commitments: received {}, expected {}",
@@ -403,23 +479,22 @@ impl Dkg for DKGNode {
             )));
         }
 
-        // Receivers have no own commitment; start from identity.
-        let mut aggregate_pk = if self.role == DkgRole::Receiver {
-            G1Projective::zero()
-        } else {
-            if self.commitment.coefficients.is_empty() {
-                return Err(CryptoError::DKGError(
-                    "Local commitment not generated: call generate_polynomial first".to_string(),
-                ));
-            }
-            G1Projective::from(self.commitment.coefficients[0])
-        };
+        if self.commitment.coefficients.is_empty() {
+            return Err(CryptoError::DKGError(
+                "Local commitment not generated: call generate_polynomial first".to_string(),
+            ));
+        }
+        let mut aggregate_pk = G1Projective::from(self.commitment.coefficients[0]);
 
-        for (_, commitment) in &self.received_commitments {
+        for commitment in self.received_commitments.values() {
             aggregate_pk += G1Projective::from(commitment.coefficients[0]);
         }
 
         Ok(aggregate_pk.into())
+    }
+
+    fn public_key_is_identity(public_key: &Self::PublicKey) -> bool {
+        *public_key == G1Affine::identity()
     }
 
     fn get_complaints(&self) -> &HashMap<u32, Vec<u32>> {
@@ -427,50 +502,38 @@ impl Dkg for DKGNode {
     }
 
     fn compute_public_polynomial(&self) -> Result<Self::PubPoly> {
-        let expected = match self.role {
-            DkgRole::Receiver => self.total_nodes,
-            _ => self.total_nodes - 1,
-        };
-
-        if self.received_commitments.len() != expected {
-            return Err(CryptoError::DKGError(format!(
-                "Missing commitments: received {}, expected {}",
-                self.received_commitments.len(),
-                expected
-            )));
-        }
-
-        let aggregated_coeffs = if self.role == DkgRole::Receiver {
-            // No own polynomial — aggregate only received commitments.
-            // Infer polynomial length from first received commitment.
-            let first = self
-                .received_commitments
-                .values()
-                .next()
-                .ok_or_else(|| CryptoError::DKGError("No commitments received".to_string()))?;
+        let aggregated_coeffs = if self.is_reshare_receiver() {
+            let participants = self.reshare_participants()?;
+            let first = self.reshare_commitment_for(participants[0])?;
             let num_coeffs = first.coefficients.len();
+            let mut agg: Vec<G1Projective> = vec![G1Projective::zero(); num_coeffs];
 
-            // All commitments must have the same length (same polynomial degree).
-            for (id, commitment) in &self.received_commitments {
+            for participant_id in &participants {
+                let lambda = lagrange_at_zero(*participant_id, &participants)?;
+                let commitment = self.reshare_commitment_for(*participant_id)?;
                 if commitment.coefficients.len() != num_coeffs {
                     return Err(CryptoError::DKGError(format!(
                         "Commitment from node {} has inconsistent length: expected {}, got {}",
-                        id,
+                        participant_id,
                         num_coeffs,
                         commitment.coefficients.len()
                     )));
                 }
-            }
-
-            // Accumulate in projective coordinates; convert to affine once at the end.
-            let mut agg: Vec<G1Projective> = vec![G1Projective::zero(); num_coeffs];
-            for (_, commitment) in &self.received_commitments {
                 for (i, coeff) in commitment.coefficients.iter().enumerate() {
-                    agg[i] += G1Projective::from(*coeff);
+                    agg[i] += G1Projective::from(*coeff) * lambda;
                 }
             }
             agg.into_iter().map(Into::into).collect()
         } else {
+            let expected = self.total_nodes - 1;
+            if self.received_commitments.len() != expected {
+                return Err(CryptoError::DKGError(format!(
+                    "Missing commitments: received {}, expected {}",
+                    self.received_commitments.len(),
+                    expected
+                )));
+            }
+
             if self.commitment.coefficients.is_empty() {
                 return Err(CryptoError::DKGError(
                     "Local commitment not generated: call generate_polynomial first".to_string(),
@@ -478,7 +541,6 @@ impl Dkg for DKGNode {
             }
             let num_coeffs = self.commitment.coefficients.len();
 
-            // All received commitments must match our own polynomial degree.
             for (id, commitment) in &self.received_commitments {
                 if commitment.coefficients.len() != num_coeffs {
                     return Err(CryptoError::DKGError(format!(
@@ -490,14 +552,13 @@ impl Dkg for DKGNode {
                 }
             }
 
-            // Accumulate in projective coordinates; convert to affine once at the end.
             let mut agg: Vec<G1Projective> = self
                 .commitment
                 .coefficients
                 .iter()
                 .map(|c| G1Projective::from(*c))
                 .collect();
-            for (_, commitment) in &self.received_commitments {
+            for commitment in self.received_commitments.values() {
                 for (i, coeff) in commitment.coefficients.iter().enumerate() {
                     agg[i] += G1Projective::from(*coeff);
                 }
@@ -568,6 +629,41 @@ impl Drop for DKGNode {
 }
 
 impl DKGNode {
+    fn is_reshare_receiver(&self) -> bool {
+        matches!(self.role, DkgRole::Receiver | DkgRole::DealerReceiver)
+    }
+
+    fn reshare_participants(&self) -> Result<Vec<u32>> {
+        if let Some(ids) = &self.selected_reshare_participants {
+            return canonicalize_participant_ids(ids, self.total_nodes);
+        }
+
+        Err(CryptoError::DKGError(
+            "Reshare participant set not yet selected — call select_reshare_participants first"
+                .to_string(),
+        ))
+    }
+
+    fn reshare_commitment_for(&self, participant_id: u32) -> Result<&PolynomialCommitment> {
+        if self.role == DkgRole::DealerReceiver && participant_id == self.id {
+            if self.commitment.coefficients.is_empty() {
+                return Err(CryptoError::DKGError(
+                    "Local commitment not generated: call generate_polynomial first".to_string(),
+                ));
+            }
+            Ok(&self.commitment)
+        } else {
+            self.received_commitments
+                .get(&participant_id)
+                .ok_or_else(|| {
+                    CryptoError::DKGError(format!(
+                        "Missing commitment from selected dealer {}",
+                        participant_id
+                    ))
+                })
+        }
+    }
+
     pub fn eval_polynomial(&self, x: u32) -> Fr {
         if self.polynomial_coeffs.is_empty() {
             return Fr::zero();
@@ -584,6 +680,33 @@ impl DKGNode {
 
         result
     }
+}
+
+fn canonicalize_participant_ids(participant_ids: &[u32], total_nodes: usize) -> Result<Vec<u32>> {
+    if participant_ids.is_empty() {
+        return Err(CryptoError::DKGError(
+            "Reshare participant set cannot be empty".to_string(),
+        ));
+    }
+
+    let mut ids = participant_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != participant_ids.len() {
+        return Err(CryptoError::DKGError(
+            "Reshare participant set contains duplicates".to_string(),
+        ));
+    }
+    for id in &ids {
+        if *id == 0 || *id > total_nodes as u32 {
+            return Err(CryptoError::DKGError(format!(
+                "Invalid reshare participant id {} (must be between 1 and {})",
+                id, total_nodes
+            )));
+        }
+    }
+
+    Ok(ids)
 }
 
 /// Compute the Lagrange basis coefficient at x=0 for participant `id` within `participating_ids`.

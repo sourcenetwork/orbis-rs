@@ -1,4 +1,5 @@
 use crate::error::{CryptoError, Result};
+use crate::helpers::reject_non_canonical;
 use crate::r#trait::{
     CryptoDeserialize, CryptoSerialize, PolynomialCommitment as PolynomialCommitmentTrait,
     PubPoly as PubPolyTrait,
@@ -91,15 +92,20 @@ impl CryptoSerialize for G2Point {
         Ok(bytes)
     }
 
-    fn serialized_size() -> usize {
+    fn min_serialized_size() -> usize {
         G2_COMPRESSED_SIZE
     }
 }
 
 impl CryptoDeserialize for G2Point {
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let point = G2Affine::deserialize_compressed(bytes)
-            .map_err(|e| CryptoError::SerializationError(e))?;
+        if bytes.len() != G2_COMPRESSED_SIZE {
+            return Err(CryptoError::SerializationError(
+                ark_serialize::SerializationError::InvalidData,
+            ));
+        }
+        let point = G2Affine::deserialize_compressed(bytes)?;
+        reject_non_canonical(&point, bytes)?;
         Ok(Self(point))
     }
 }
@@ -115,14 +121,21 @@ impl CryptoSerialize for Fr {
         Ok(bytes)
     }
 
-    fn serialized_size() -> usize {
+    fn min_serialized_size() -> usize {
         FR_COMPRESSED_SIZE
     }
 }
 
 impl CryptoDeserialize for Fr {
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        Ok(Fr::deserialize_compressed(bytes)?)
+        if bytes.len() != FR_COMPRESSED_SIZE {
+            return Err(CryptoError::SerializationError(
+                ark_serialize::SerializationError::InvalidData,
+            ));
+        }
+        let scalar = Fr::deserialize_compressed(bytes)?;
+        reject_non_canonical(&scalar, bytes)?;
+        Ok(scalar)
     }
 }
 
@@ -133,14 +146,21 @@ impl CryptoSerialize for G1Affine {
         Ok(bytes)
     }
 
-    fn serialized_size() -> usize {
+    fn min_serialized_size() -> usize {
         G1_COMPRESSED_SIZE
     }
 }
 
 impl CryptoDeserialize for G1Affine {
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        Ok(G1Affine::deserialize_compressed(bytes)?)
+        if bytes.len() != G1_COMPRESSED_SIZE {
+            return Err(CryptoError::SerializationError(
+                ark_serialize::SerializationError::InvalidData,
+            ));
+        }
+        let point = G1Affine::deserialize_compressed(bytes)?;
+        reject_non_canonical(&point, bytes)?;
+        Ok(point)
     }
 }
 
@@ -158,16 +178,10 @@ impl PubPolyTrait for PubPoly {
         if self.commits.is_empty() {
             return G1Affine::zero();
         }
-
-        let x = Fr::from(i as u64);
-        let mut result = G1Projective::from(self.commits[0]);
-        let mut x_power = x;
-
-        for commit in &self.commits[1..] {
-            result += G1Projective::from(*commit) * x_power;
-            x_power *= x;
-        }
-
+        let result: G1Projective = crate::helpers::eval_poly_at(
+            self.commits.iter().map(|&c| G1Projective::from(c)),
+            Fr::from(i as u64),
+        );
         result.into()
     }
 }
@@ -186,22 +200,25 @@ impl PolynomialCommitmentTrait for PolynomialCommitment {
         if self.coefficients.is_empty() {
             return G1Affine::zero();
         }
-
-        let x_scalar = Fr::from(x as u64);
-        let mut result = G1Projective::from(self.coefficients[0]);
-        let mut x_power = x_scalar;
-
-        for coeff in &self.coefficients[1..] {
-            result += G1Projective::from(*coeff) * x_power;
-            x_power *= x_scalar;
-        }
-
+        let result: G1Projective = crate::helpers::eval_poly_at(
+            self.coefficients.iter().map(|&c| G1Projective::from(c)),
+            Fr::from(x as u64),
+        );
         result.into()
     }
 
     fn verify_share(&self, share_id: u32, share_value: &Fr) -> bool {
         let expected = self.eval(share_id);
-        let actual: G1Affine = (G1Projective::generator() * share_value).into();
+        // share_value is the recipient's long-term secret share, so this must
+        // go through the constant-time path rather than arkworks' `*`, which
+        // branches on every bit of the scalar (see `bls12_381::ct` module docs).
+        let actual = match crate::bls12_381::ct::ct_mul_g1(
+            &G1Affine::from(G1Projective::generator()),
+            share_value,
+        ) {
+            Ok(point) => point,
+            Err(_) => return false,
+        };
 
         // Use constant-time comparison to prevent timing side-channels
         let mut expected_bytes = Vec::new();
@@ -225,6 +242,10 @@ impl PolynomialCommitmentTrait for PolynomialCommitment {
         // Constant-time comparison
         expected_padded.ct_eq(&actual_padded).into()
     }
+
+    fn constant_term_is_identity(&self) -> bool {
+        self.coefficients.first().is_some_and(|c| c.is_zero())
+    }
 }
 
 // ============================================================================
@@ -242,7 +263,7 @@ impl CryptoSerialize for PubPoly {
         Ok(bytes)
     }
 
-    fn serialized_size() -> usize {
+    fn min_serialized_size() -> usize {
         // Variable size, return minimum (just the length field)
         4
     }
@@ -270,12 +291,19 @@ impl CryptoDeserialize for PubPoly {
                 bytes.len()
             )));
         }
+        if bytes.len() != expected_len {
+            return Err(CryptoError::DKGError(format!(
+                "PubPoly bytes length mismatch: expected {}, got {}",
+                expected_len,
+                bytes.len()
+            )));
+        }
 
         let mut commits = Vec::with_capacity(num_commits);
         for i in 0..num_commits {
             let start = 4 + i * G1_COMPRESSED_SIZE;
             let end = start + G1_COMPRESSED_SIZE;
-            let commit = G1Affine::deserialize_compressed(&bytes[start..end])?;
+            let commit = G1Affine::from_bytes(&bytes[start..end])?;
             commits.push(commit);
         }
 
@@ -294,7 +322,7 @@ impl CryptoSerialize for PolynomialCommitment {
         Ok(bytes)
     }
 
-    fn serialized_size() -> usize {
+    fn min_serialized_size() -> usize {
         // Variable size, return minimum (just the length field)
         4
     }
@@ -324,12 +352,19 @@ impl CryptoDeserialize for PolynomialCommitment {
                 bytes.len()
             )));
         }
+        if bytes.len() != expected_len {
+            return Err(CryptoError::DKGError(format!(
+                "PolynomialCommitment bytes length mismatch: expected {}, got {}",
+                expected_len,
+                bytes.len()
+            )));
+        }
 
         let mut coefficients = Vec::with_capacity(num_coefficients);
         for i in 0..num_coefficients {
             let start = 4 + i * G1_COMPRESSED_SIZE;
             let end = start + G1_COMPRESSED_SIZE;
-            let coeff = G1Affine::deserialize_compressed(&bytes[start..end])?;
+            let coeff = G1Affine::from_bytes(&bytes[start..end])?;
             coefficients.push(coeff);
         }
 

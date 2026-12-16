@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbis-authorized, defra-verified JWT</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #1a1a1a; }
+  section { margin-bottom: 32px; padding: 16px; border: 1px solid #ddd; border-radius: 8px; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 16px; }
+  label { display: block; margin-top: 10px; font-size: 14px; }
+  input, textarea, select { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; font-family: inherit; }
+  button { margin-top: 12px; margin-right: 8px; padding: 8px 16px; cursor: pointer; }
+  pre { background: #f6f6f6; padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; font-size: 13px; }
+  .error { color: #b00020; }
+  .ok { color: #0a7a2f; }
+  .hint { color: #555; font-size: 13px; }
+  .master { background: #fff6e0; border-color: #e0c060; }
+  .defra { background: #e8f0ff; border-color: #a9c2e8; }
+</style>
+</head>
+<body>
+<h1>Orbis-authorized, defra-verified JWT</h1>
+<p class="hint">
+  Orbis authorizes a JWT once, through a real threshold-signing round trip against the ring.
+  Everything after that is a plain bearer token: a database verifies it locally, with no further
+  Orbis or ACP round trip, until it expires. Grant/revoke of who may mint a token for a given
+  derivation happens through a separate <strong>master key</strong> — never the signing identity
+  itself.
+</p>
+
+<section class="master">
+  <h2>Master key</h2>
+  <p class="hint">
+    "Create derivation", "Grant", and "Revoke" below all use this cluster's fixed, reproducible
+    chain-admin identity (<code>orbis_dev_cluster::native_admin</code>) — the same one
+    <code>orbis-dev-cluster -- grant/revoke</code> uses from a separate terminal. It's a devnet
+    convenience key, not a production design; this page never asks you for it or exposes it.
+  </p>
+</section>
+
+<section>
+  <h2>Cluster</h2>
+  <pre id="config-result">loading…</pre>
+</section>
+
+<section>
+  <h2>1. Create a key derivation (master key)</h2>
+  <label>Name (optional — a fresh one is generated if left blank)
+    <input id="derivation-name" placeholder="e.g. alice-notes-account">
+  </label>
+  <button id="create-derivation">Create derivation</button>
+  <pre id="create-derivation-result">—</pre>
+</section>
+
+<section>
+  <h2>2. Agent identity</h2>
+  <p class="hint">An agent's identity is a deterministic function of its name — the same
+    dev/test convenience <code>cli-tool</code>'s <code>--reader-did-pk</code> uses. No keypair to
+    generate or hold; typing the same name always resolves to the same DID.</p>
+  <label>Agent name
+    <input id="agent-name" placeholder="e.g. agent-1" value="agent-1">
+  </label>
+  <button id="show-agent-did">Show DID</button>
+  <pre id="agent-did-result">—</pre>
+</section>
+
+<section>
+  <h2>3. Grant / revoke sign access (master key)</h2>
+  <label>Derivation
+    <select id="relationship-derivation"></select>
+  </label>
+  <label>Agent name
+    <input id="relationship-agent-name" placeholder="e.g. agent-1" value="agent-1">
+  </label>
+  <button id="grant">Grant</button>
+  <button id="revoke">Revoke</button>
+  <pre id="relationship-result">—</pre>
+</section>
+
+<section>
+  <h2>4. Sign (agent) — one Orbis round trip, mints a reusable JWT</h2>
+  <label>Derivation
+    <select id="sign-derivation"></select>
+  </label>
+  <label>Agent name
+    <input id="sign-agent-name" placeholder="e.g. agent-1" value="agent-1">
+  </label>
+  <button id="sign">Sign</button>
+  <pre id="sign-result">—</pre>
+</section>
+
+<section>
+  <h2>5. Verify any token</h2>
+  <p class="hint">Runs the exact same check a real defradb node would on every request —
+    defradb.rs's own <code>identity::from_token</code>/<code>verify_auth_token</code>, called
+    directly. Paste the JWT above, or tamper a character and watch it fail.</p>
+  <label>JWT
+    <textarea id="verify-jwt" rows="3" placeholder="paste a token to verify"></textarea>
+  </label>
+  <button id="verify">Verify</button>
+  <pre id="verify-result">—</pre>
+</section>
+
+<section class="defra">
+  <h2>6. Grant / revoke defra access (defra owner key)</h2>
+  <p class="hint">
+    A separate master key from Orbis's own — this one lives on the real, spawned defradb node and
+    owns its demo <code>Account</code>/<code>Note</code> documents. Granting <code>reader</code>
+    once on <code>Account</code> gives every <code>Note</code> under it (via <code>parent-&gt;read</code>)
+    to that derivation's own DID — no per-document grant. Revoking takes effect on defra's very
+    next request, independent of whether the JWT itself has expired yet.
+  </p>
+  <label>Derivation
+    <select id="defra-relationship-derivation"></select>
+  </label>
+  <button id="defra-grant">Grant defra read access</button>
+  <button id="defra-revoke">Revoke defra read access</button>
+  <pre id="defra-relationship-result">—</pre>
+</section>
+
+<section class="defra">
+  <h2>7. Read the Note as an agent — the actual point</h2>
+  <p class="hint">
+    Presents a minted JWT (paste from step 4) to the real defradb node as a bearer token. Defra
+    verifies the signature and checks ACP itself — no Orbis round trip happens here at all.
+  </p>
+  <label>JWT
+    <textarea id="defra-read-jwt" rows="3" placeholder="paste a minted JWT"></textarea>
+  </label>
+  <button id="defra-read">Read Note</button>
+  <pre id="defra-read-result">—</pre>
+</section>
+
+<script src="/app.js"></script>
+</body>
+</html>

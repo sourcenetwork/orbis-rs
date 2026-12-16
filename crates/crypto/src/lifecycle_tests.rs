@@ -7,15 +7,52 @@
 //! The SAME ciphertext is used throughout all three rounds, proving the
 //! shared secret is preserved across key rotations.
 
+use crate::context::{CiphertextContext, ReaderAuthorizationContext};
 use crate::error::{CryptoError, Result};
 use crate::r#trait::{
-    DistKeyShare, DistributedShare, DkgMode, DkgRole, PriShare, PubPoly as PubPolyTrait, PubShare,
-    ReencryptReply, Secret, ThresholdDealer, ThresholdSigner,
+    CryptoSerialize, DistKeyShare, DistributedShare, DkgMode, DkgRole, PriShare,
+    PubPoly as PubPolyTrait, PubShare, ReencryptReply, Secret, ThresholdDealer, ThresholdSigner,
 };
 use crate::test_helper::{DKGCoordinator, TestDkgNode};
-use ark_serialize::CanonicalSerialize;
 use std::collections::HashMap;
 use std::fmt::Debug;
+
+/// Fixed [`CiphertextContext`] used for the single encryption exercised across
+/// every rotation round in this lifecycle test.
+fn lifecycle_ctx() -> CiphertextContext {
+    CiphertextContext {
+        pet_tag: None,
+        ring_pk: b"lifecycle-ring-pk".to_vec(),
+        policy_id: "lifecycle-policy".to_string(),
+        resource: "lifecycle-resource".to_string(),
+        permission: "read".to_string(),
+        tier: None,
+        timestamp: None,
+        salt: None,
+    }
+}
+
+/// Fixed [`ReaderAuthorizationContext`] used for every PRE round in this
+/// lifecycle test — same reader, same object, across all three rotations.
+fn lifecycle_reader_auth_context() -> ReaderAuthorizationContext {
+    ReaderAuthorizationContext {
+        chain_id: "lifecycle-chain".to_string(),
+        ring_pk: b"lifecycle-ring-pk".to_vec(),
+        jwt_issuer: "did:key:lifecycle-issuer".to_string(),
+        jwt_subject: None,
+        resolved_actor: "did:key:lifecycle-issuer".to_string(),
+        jwt_id: "lifecycle-jti".to_string(),
+        jwt_issued_time: 1_700_000_000,
+        jwt_expiration_time: 1_700_003_600,
+        jwt_not_before: None,
+        object_id: "lifecycle-object".to_string(),
+        recipient_pk: b"lifecycle-recipient-pk".to_vec(),
+        derivation: None,
+        salt: None,
+        valid_window: None,
+        audit_target_object_id: None,
+    }
+}
 
 // ============================================================================
 // Internal helpers
@@ -47,13 +84,15 @@ where
     PP: PubPolyTrait<PublicKey = PK>,
 {
     let dealer = T::new();
+    let ctx = lifecycle_reader_auth_context();
+    let signature = T::sign_reader_authorization(rdr_sk, rdr_pk, &ctx)?;
     let mut replies = Vec::new();
 
     for share in shares.iter().take(threshold) {
         let dks = DistKeyShare {
             pri_share: share.clone(),
         };
-        let reply = dealer.reencrypt(&dks, encrypted_secret, rdr_pk, None)?;
+        let reply = dealer.reencrypt(&dks, encrypted_secret, rdr_pk, &ctx, &signature)?;
         dealer.verify(rdr_pk, pub_poly, enc_cmt, &reply, None)?;
         replies.push(reply);
     }
@@ -63,7 +102,7 @@ where
         .recover(&pub_shares, threshold, total)?
         .expect("recovery must succeed with threshold shares");
 
-    T::decrypt_secret(agg_pk, &xnc_cmt, rdr_sk, encrypted_secret)
+    T::decrypt_secret(agg_pk, &xnc_cmt, rdr_sk, encrypted_secret, &lifecycle_ctx())
 }
 
 /// Run a full threshold SIGN roundtrip: sign with t shares, recover signature, verify.
@@ -121,7 +160,7 @@ where
     }
 
     let sig = signer
-        .recover(&sig_shares, threshold, total, msg, &commitments)?
+        .recover(&sig_shares, threshold, total, agg_pk, msg, &commitments)?
         .expect("signature recovery must succeed");
 
     signer.verify(agg_pk, msg, &sig)?;
@@ -142,15 +181,15 @@ where
     Node: TestDkgNode<ShareValue = SV, PublicKey = PK, PubPoly = PP>,
     Node::PolynomialCommitment: Clone,
     SV: Clone + zeroize::Zeroize,
-    PK: Clone + CanonicalSerialize + Debug,
+    PK: Clone + CryptoSerialize + Debug,
     PP: Clone + PubPolyTrait<PublicKey = PK>,
-    NF: Fn(u32, usize, usize, u64, DkgRole) -> Result<Box<Node>>,
+    NF: Fn(u32, usize, usize, u128, DkgRole) -> Result<Box<Node>>,
 {
     use rand_core::{OsRng, RngCore};
     let mut rng = OsRng;
-    let mut session_id_bytes = [0u8; 8];
+    let mut session_id_bytes = [0u8; 16];
     rng.fill_bytes(&mut session_id_bytes);
-    let session_id = u64::from_le_bytes(session_id_bytes);
+    let session_id = u128::from_le_bytes(session_id_bytes);
 
     let participating_ids: Vec<u32> = (1..=n as u32).collect();
     let mut share_map: HashMap<u32, SV> = old_shares.iter().map(|s| (s.i, s.v.clone())).collect();
@@ -209,13 +248,8 @@ where
     let mut new_shares = Vec::new();
     for node in &nodes {
         let pk = node.compute_aggregate_public_key()?;
-        let mut pk_bytes = Vec::new();
-        let mut old_pk_bytes = Vec::new();
-        pk.serialize_compressed(&mut pk_bytes)
-            .map_err(|e| CryptoError::DKGError(format!("Serialization error: {}", e)))?;
-        old_pk
-            .serialize_compressed(&mut old_pk_bytes)
-            .map_err(|e| CryptoError::DKGError(format!("Serialization error: {}", e)))?;
+        let pk_bytes = pk.to_bytes()?;
+        let old_pk_bytes = old_pk.to_bytes()?;
         assert_eq!(
             pk_bytes,
             old_pk_bytes,
@@ -249,7 +283,7 @@ where
 /// * `make_keypair`  — returns a random reader `(secret_key, public_key)` pair.
 /// * `add_shares`    — adds two share values: used for refresh `new_share = old + delta`.
 /// * `add_pub_poly`  — adds two public polynomials coefficient-wise: used to compute the
-///                     combined pub_poly after refresh (`reshare_poly + delta_poly`).
+///   combined pub_poly after refresh (`reshare_poly + delta_poly`).
 pub fn run_lifecycle_test<Node, T, S, SV, PK, PP, NF, MK, AS, APK>(
     node_factory: NF,
     make_keypair: MK,
@@ -276,9 +310,9 @@ where
     S::SigShare: Clone,
     S::NonceCommitment: Clone,
     SV: Clone + zeroize::Zeroize,
-    PK: Clone + PartialEq + Debug + CanonicalSerialize,
+    PK: Clone + PartialEq + Debug + CryptoSerialize,
     PP: Clone + PubPolyTrait<PublicKey = PK>,
-    NF: Fn(u32, usize, usize, u64, DkgRole) -> Result<Box<Node>> + Clone,
+    NF: Fn(u32, usize, usize, u128, DkgRole) -> Result<Box<Node>> + Clone,
     MK: Fn() -> (SV, PK),
     AS: Fn(&SV, &SV) -> SV,
     APK: Fn(&PP, &PP) -> PP,
@@ -293,7 +327,8 @@ where
     let (agg_pk, shares_v1, pub_poly_v1) = coord.run_dkg()?;
 
     let (rdr_sk, rdr_pk) = make_keypair();
-    let (enc_cmt, encrypted_secret, _) = T::encrypt_secret(&agg_pk, plaintext, None, None)?;
+    let (enc_cmt, encrypted_secret, _) =
+        T::encrypt_secret(&agg_pk, plaintext, None, &lifecycle_ctx())?;
 
     // PRE round 1
     let decrypted_v1 = pre_roundtrip::<T, SV, PK, PP>(
@@ -322,10 +357,8 @@ where
 
     // Sanity: reshare PK must equal original (also asserted inside reshare_ceremony)
     {
-        let mut pk_bytes = Vec::new();
-        let mut agg_bytes = Vec::new();
-        new_pk.serialize_compressed(&mut pk_bytes).unwrap();
-        agg_pk.serialize_compressed(&mut agg_bytes).unwrap();
+        let pk_bytes = new_pk.to_bytes().unwrap();
+        let agg_bytes = agg_pk.to_bytes().unwrap();
         assert_eq!(
             pk_bytes, agg_bytes,
             "Round 2: reshared PK must equal original PK"
