@@ -44,7 +44,7 @@ type_complexity = "allow"
 debug = "line-tables-only"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 authors = ["Orbis Contributors"]
 license = "MIT OR Apache-2.0"
