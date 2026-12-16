@@ -54,7 +54,7 @@ required-features = ["vera"]
 [dev-dependencies]
 vera-harness = { workspace = true }
 vera-crypto = { workspace = true }
-commonware-codec = "=2026.10.0"
+commonware-codec.workspace = true
 k256.workspace = true
 tempfile.workspace = true
 

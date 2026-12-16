@@ -87,7 +87,7 @@ defra-core = { package = "defra-core", git = "https://github.com/sourcenetwork/d
 alloy-primitives = "1"
 vera-client = { workspace = true }
 vera-domain = { workspace = true }
-commonware-codec = { version = "=2026.10.0" }
+commonware-codec = { workspace = true }
 k256 = { workspace = true }
 vera-crypto = { workspace = true }
 vera-harness = { workspace = true }

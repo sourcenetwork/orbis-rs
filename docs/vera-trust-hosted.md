@@ -103,3 +103,19 @@ gh workflow run rust.yml --ref "$ORBIS_BRANCH" -f scope=native
 
 Release qualification requires the results from that exact source and both
 curves; changing these pins does not establish a passing deployment.
+
+## Vera 0.3 committee verification
+
+Set `VERA_FINALITY_DIR` on the Orbis processes and on Trust to an absolute
+read-only directory provisioned by the deployment operator. Supply the
+same `anchor.json`, `mldsa65-activation.json` and `evidence/` files on
+each host. The [Vera client guide](https://github.com/sourcenetwork/vera.rs/blob/376d17d86ac2700b90b0c69cf7f993c56123f897/crates/vera-client/README.md#managed-service-finality)
+describes the layout. Both the historical key and genesis must match
+Orbis configuration. Stage successor evidence and reopen the clients
+before the loaded committees expire. If no directory is configured, the
+clients verify historical BLS certificates only.
+
+This selects how Orbis checks the authority behind a permission, ring
+record or receipt. Threshold cryptography inside an Orbis ring is a separate
+configuration. Running the default ring fixture alone does not qualify a
+committee transition.

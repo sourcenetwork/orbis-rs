@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 /// uncertain response never allocates a new request.
 pub struct VeraClient {
     pub client: SdkVeraClient,
-    pub trusted: ConsensusPublicKey,
+    pub trusted: vera_client::service_finality::ServiceFinality,
     pub deployment_root: [u8; 32],
     pub authority: SigningKey,
     pub worker: NativeWorker,
@@ -68,6 +68,8 @@ impl VeraClient {
             .map_err(|e| ClientError::Signing(e.to_string()))?
             .ok_or_else(|| ClientError::Signing("node signing key is missing".into()))?;
         let authority = decode_node_signing_key(&bytes)?;
+        let trusted = super::service_finality(trusted, deployment_root)
+            .map_err(|e| ClientError::Signing(e.to_string()))?;
         let worker = super::open_vera_worker(storage, directory, deployment_root, deployment_id)?;
         Ok(Self {
             client,
@@ -236,7 +238,7 @@ impl VeraClient {
         minimum_revision: u64,
     ) -> Result<RingRead, ClientError> {
         self.client
-            .read_threshold_ring(id, minimum_revision, &self.trusted)
+            .read_threshold_ring_with_trust(id, minimum_revision, &self.trusted)
             .await
     }
 
@@ -303,7 +305,7 @@ impl VeraClient {
         minimum_revision: u64,
     ) -> Result<NodeRead, ClientError> {
         self.client
-            .read_threshold_node(node_key, minimum_revision, &self.trusted)
+            .read_threshold_node_with_trust(node_key, minimum_revision, &self.trusted)
             .await
     }
 }
