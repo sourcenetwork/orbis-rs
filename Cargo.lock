@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "authn"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "bs58",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "authz"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "bulletin"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -2101,7 +2101,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli-tool"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "anyhow",
@@ -2112,7 +2112,7 @@ dependencies = [
  "clap",
  "common",
  "commonware-codec",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "futures",
  "hex",
  "k256 0.14.0",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -2968,7 +2968,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes-gcm 0.10.3",
  "ark-bls12-381 0.4.0",
@@ -3470,14 +3470,14 @@ dependencies = [
 
 [[package]]
 name = "defra-orbis-jwt"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
  "bs58",
  "clap",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "email-decrypt"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "async-imap",
  "async-native-tls",
@@ -6041,7 +6041,7 @@ dependencies = [
 
 [[package]]
 name = "jubjub-wasm"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "group 0.14.0",
  "jubjub",
@@ -6331,7 +6331,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-storage"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -7016,7 +7016,7 @@ dependencies = [
 
 [[package]]
 name = "network"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7602,7 +7602,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-bench"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "authn",
@@ -7612,7 +7612,7 @@ dependencies = [
  "cli-tool",
  "common",
  "cosmrs",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "futures",
  "hex",
  "network",
@@ -7636,7 +7636,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-dev-cluster"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "anyhow",
@@ -7655,7 +7655,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-email"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "base64 0.22.1",
@@ -7677,14 +7677,14 @@ dependencies = [
 
 [[package]]
 name = "orbis-integration-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hex",
 ]
 
 [[package]]
 name = "orbis-node"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -7704,7 +7704,7 @@ dependencies = [
  "cli-tool",
  "common",
  "commonware-codec",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "db",
  "defra-core 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
@@ -7799,7 +7799,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-sdk"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "base64 0.22.1",
@@ -7807,7 +7807,7 @@ dependencies = [
  "bulletin",
  "common",
  "cosmrs",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "hex",
  "jsonwebtoken",
  "orbis-email",
@@ -7829,7 +7829,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-webauthn"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "base64 0.22.1",
@@ -7845,7 +7845,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-zk-groth16"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ark-bls12-381 0.6.0",
  "ark-ff 0.6.0",
@@ -7861,7 +7861,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-zk-ticket-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "base64 0.22.1",
@@ -7879,7 +7879,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-zk-ticket-poseidon"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ff 0.14.0",
  "jubjub",
@@ -8045,7 +8045,7 @@ dependencies = [
 
 [[package]]
 name = "passkey-sign"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "axum",
@@ -8495,12 +8495,12 @@ dependencies = [
 
 [[package]]
 name = "pre-share"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "bs58",
  "common",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "hex",
  "k256 0.14.0",
  "orbis-reporting 0.0.3",
@@ -8799,7 +8799,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "prost 0.14.4",
  "tonic",
@@ -10991,7 +10991,7 @@ dependencies = [
 
 [[package]]
 name = "test-support"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "async-trait",
  "bs58",
@@ -13107,7 +13107,7 @@ dependencies = [
 
 [[package]]
 name = "yubikey-sign"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "orbis-webauthn",
 ]
@@ -13223,7 +13223,7 @@ dependencies = [
 
 [[package]]
 name = "zk-ticket-jwt"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "authn",
@@ -13231,7 +13231,7 @@ dependencies = [
  "base64 0.22.1",
  "bs58",
  "clap",
- "crypto 0.0.1",
+ "crypto 0.0.2",
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
