@@ -63,14 +63,14 @@ acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 # vera.rs crate here is taken directly from the same git commit, on the
 # in-progress `add-zk-ticket-auth` branch. Bump this rev once that branch
 # moves; every crate below must stay on the same one.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a36156657cb43840da782252cbeb3ee28674ee0" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "b6074b1a826d7ecb6c5eda60350452ff3a87c6d6" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -119,3 +119,11 @@ http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tempfile = "3"
+
+# EXPERIMENTAL probe, not a real fix: vera.rs's PQ branch needs a newer rev of
+# its own commonware fork than orbis-rs's crates.io-pinned commonware-codec/
+# commonware-math (=2026.10.0) resolve to, causing two incompatible instances
+# of the same trait in the graph. Unifying here to see what else breaks.
+[patch.crates-io]
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }

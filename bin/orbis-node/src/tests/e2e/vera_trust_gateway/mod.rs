@@ -239,7 +239,7 @@ impl GatewayNetwork {
         let first = client.read_finalized_revision(1, &trusted).await.unwrap();
         let headers = vera_light_client::header_sync::HeaderChain::connect(
             &url.replacen("http://", "ws://", 1),
-            vera_light_client::ProofClient::new(&url, &hex::encode(trusted.encode())).unwrap(),
+            vera_light_client::ProofClient::new(&url, trusted).unwrap(),
         )
         .await
         .unwrap();
@@ -276,16 +276,21 @@ impl GatewayNetwork {
         let nonce = vera_client::random_policy_nonce();
         let policy = vera_client::predict_policy_id(
             &definition,
-            &vera_client::PolicyMarshalingType::ShortYaml,
+            vera_client::PolicyMarshalingType::ShortYaml,
             &nonce,
             worker.did(),
         )
         .unwrap();
         let created = client
-            .native_create_policy(&worker, definition.as_bytes(), 1, nonce)
+            .native_create_policy(
+                &worker,
+                &definition,
+                vera_client::PolicyMarshalingType::ShortYaml,
+                nonce,
+            )
             .await
             .unwrap();
-        confirmed(&client, created.transaction_hash, &trusted).await;
+        confirmed(&client, created.receipt.transaction_hash, &trusted).await;
         assert!(client.get_policy_ids().await.unwrap().contains(&policy));
         let policy_bytes = B256::from_slice(&hex::decode(&policy).unwrap());
         let registered = client
