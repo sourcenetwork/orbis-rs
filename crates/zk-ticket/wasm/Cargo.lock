@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "authn"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "bs58",
  "ed25519-dalek",
@@ -519,14 +519,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "orbis-integration-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hex",
 ]
 
 [[package]]
 name = "orbis-zk-ticket-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "authn",
  "base64",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "orbis-zk-ticket-poseidon"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ff",
  "jubjub",
