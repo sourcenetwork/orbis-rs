@@ -149,7 +149,7 @@ services:
         # native backend for the same reason (.github/workflows/rust.yml);
         # this applies the same pin here so local Trust gateway and shared native
         # runs don't hit it too.
-        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.99.1-bookworm}"
+        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.100.1-bookworm}"
     working_dir: /data
     environment:
       - ORBIS_PASSWORD_FILE=password
@@ -216,7 +216,7 @@ services:
         # native backend for the same reason (.github/workflows/rust.yml);
         # this applies the same pin here so local Trust gateway and shared native
         # runs don't hit it too.
-        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.99.1-bookworm}"
+        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.100.1-bookworm}"
     working_dir: /data
     environment:
       - ORBIS_PASSWORD_FILE=password
@@ -278,7 +278,7 @@ services:
         # native backend for the same reason (.github/workflows/rust.yml);
         # this applies the same pin here so local Trust gateway and shared native
         # runs don't hit it too.
-        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.99.1-bookworm}"
+        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.100.1-bookworm}"
     working_dir: /data
     environment:
       - ORBIS_PASSWORD_FILE=password
@@ -341,7 +341,7 @@ services:
         # native backend for the same reason (.github/workflows/rust.yml);
         # this applies the same pin here so local Trust gateway and shared native
         # runs don't hit it too.
-        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.99.1-bookworm}"
+        RUST_IMAGE: "${ORBIS_VERA_RUST_IMAGE:-rust:1.100.1-bookworm}"
     working_dir: /data
     environment:
       - ORBIS_PASSWORD_FILE=password

@@ -22,7 +22,7 @@ pub use error::Error;
 
 pub struct VeraAuth {
     client: VeraClient,
-    trusted: ConsensusPublicKey,
+    trusted: vera_client::service_finality::ServiceFinality,
     minimum: AtomicU64,
     maximum_age: u64,
 }
@@ -45,6 +45,7 @@ impl VeraAuth {
         if root == [0; 32] || maximum_age == 0 {
             return Err(Error::InvalidConfiguration);
         }
+        let trusted = common::blockchain::vera::service_finality(trusted, root)?;
         common::blockchain::vera::verify_deployment_root(&client, &trusted, root)
             .await
             .map_err(Error::DeploymentTrust)?;
@@ -116,7 +117,7 @@ impl Authz for VeraAuth {
         let requested_minimum = self.minimum.load(Ordering::Acquire);
         let (revision, allowed) = self
             .client
-            .verify_current_access(
+            .verify_current_access_with_trust(
                 &policy,
                 &request,
                 requested_minimum,
@@ -230,7 +231,9 @@ mod tests {
             .unwrap();
         let auth = VeraAuth {
             client: VeraClient::new("http://127.0.0.1:1"),
-            trusted: *keys.epoch_info().output.public().public(),
+            trusted: vera_client::service_finality::ServiceFinality::historical(
+                *keys.epoch_info().output.public().public(),
+            ),
             minimum: AtomicU64::new(5),
             maximum_age: 30,
         };

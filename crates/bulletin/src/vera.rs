@@ -26,7 +26,6 @@ use vera_client::{
     },
     ClientError, VeraClient as SdkVeraClient,
 };
-use vera_domain::ConsensusPublicKey;
 
 use crate::r#trait::{
     BulletinPost, BulletinReportSubmission, DemeritConfig, DocumentPayload, NodeInfo,
@@ -54,6 +53,7 @@ mod test_imports {
         encode_ring_participant_request, sign_ring_participant_request,
     };
     pub(super) use vera_client::Secp256k1SigningKey as SigningKey;
+    pub(super) use vera_domain::ConsensusPublicKey;
     pub(super) use zeroize::Zeroizing;
 }
 #[cfg(test)]
@@ -186,7 +186,7 @@ impl VeraClientExt for VeraClient {
     ) -> crate::error::Result<BulletinPost> {
         let response = self
             .client
-            .read_threshold_object(kind, id, minimum_revision, &self.trusted)
+            .read_threshold_object_with_trust(kind, id, minimum_revision, &self.trusted)
             .await
             .map_err(|e| crate::error::BulletinError::NativeError(e.to_string()))?;
         let record = response

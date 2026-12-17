@@ -94,7 +94,7 @@ async fn completion_retries_failed_submission_without_replacing_pending_request(
     });
     let backend = VeraBulletin {
         reader: SdkVeraClient::new(&url),
-        trusted: writer.trusted,
+        trusted: writer.trusted.clone(),
         namespace: writer.deployment_label(),
         writer: Mutex::new(writer),
         minimum: AtomicU64::new(1),
@@ -164,7 +164,7 @@ fn read_fixture(url: &str) -> (tempfile::TempDir, VeraBulletin) {
     .unwrap();
     let backend = VeraBulletin {
         reader: SdkVeraClient::new(url),
-        trusted: writer.trusted,
+        trusted: writer.trusted.clone(),
         namespace: writer.deployment_label(),
         writer: Mutex::new(writer),
         minimum: AtomicU64::new(5),

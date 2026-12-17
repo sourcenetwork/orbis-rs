@@ -108,13 +108,9 @@ unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 allow-git = [
-    # Root Cargo.toml's `[patch.crates-io]` section pins all `commonware-*`
-    # crates straight to upstream at a specific rev (not a fork) — this
-    # entry replaces a stale `iverc/commonware-upstream` fork URL that no
-    # longer matches what's actually patched.
-    "https://github.com/commonwarexyz/monorepo",
+    # Vera 0.3 pins the Commonware preview by revision in Cargo.toml.
+    "https://github.com/iverc/commonware-upstream",
     "https://github.com/sourcenetwork/defradb.rs",
-    "https://github.com/sourcenetwork/orbis-rs",
     "https://github.com/sourcenetwork/regolith.git",
     "https://github.com/sourcenetwork/vera.rs",
 ]

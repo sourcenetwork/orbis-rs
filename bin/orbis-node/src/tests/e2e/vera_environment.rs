@@ -11,7 +11,6 @@
 
 use super::vera_confirmation::{confirmed, submit, submit_expecting_refusal};
 use alloy_primitives::B256;
-use commonware_codec::Encode;
 use crypto::r#trait::CryptoDeserialize;
 use proto::unsafe_testing::{
     unsafe_testing_service_client::UnsafeTestingServiceClient, GetLocalStorageRequest,
@@ -283,17 +282,17 @@ async fn create_policy(
 ) -> PolicyId {
     let predicted = predict_policy_id(
         definition,
-        &PolicyMarshalingType::ShortYaml,
+        PolicyMarshalingType::ShortYaml,
         &nonce,
         worker.did(),
     )
     .expect("predict created policy id");
     let before: HashSet<String> = client.get_policy_ids().await.unwrap().into_iter().collect();
     let created = client
-        .native_create_policy(worker, definition.as_bytes(), 1, nonce)
+        .native_create_policy(worker, definition, PolicyMarshalingType::ShortYaml, nonce)
         .await
         .unwrap();
-    confirmed(client, created.transaction_hash, trusted).await;
+    confirmed(client, created.receipt.transaction_hash, trusted).await;
     let mut added = client
         .get_policy_ids()
         .await
@@ -521,7 +520,7 @@ impl TestEnvironment for VeraTestEnvironment {
         let first = client.read_finalized_revision(1, &trusted).await.unwrap();
         let headers = vera_light_client::header_sync::HeaderChain::connect(
             &url.replacen("http://", "ws://", 1),
-            vera_light_client::ProofClient::new(&url, &hex::encode(trusted.encode())).unwrap(),
+            vera_light_client::ProofClient::new(&url, trusted).unwrap(),
         )
         .await
         .unwrap();

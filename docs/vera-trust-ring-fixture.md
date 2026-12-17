@@ -25,7 +25,7 @@ unsafe diagnostic image. Build production artifacts before compiling test target
 With the matching artifacts staged, run the single selector per curve:
 
 ```sh
-cargo +1.99.1 test --release --frozen -j2 -p orbis-node \
+cargo +1.100.1 test --release --frozen -j2 -p orbis-node \
   --no-default-features \
   --features integration-test,vera,redb,iroh,bls12-381 \
   --lib tests::e2e::vera_lifecycle::vera_trust_gateway_ring_dkg \

@@ -22,7 +22,7 @@ mod tests;
 
 pub struct VeraBulletin {
     reader: SdkVeraClient,
-    trusted: ConsensusPublicKey,
+    trusted: vera_client::service_finality::ServiceFinality,
     writer: Mutex<VeraClient>,
     namespace: String,
     minimum: AtomicU64,
@@ -161,7 +161,7 @@ impl VeraBulletin {
         .map_err(error)?;
         Ok(Self {
             namespace: writer.deployment_label(),
-            trusted: writer.trusted,
+            trusted: writer.trusted.clone(),
             reader,
             writer: Mutex::new(writer),
             minimum: AtomicU64::new(1),
@@ -186,7 +186,7 @@ impl VeraBulletin {
         let requested_minimum = self.minimum.load(Ordering::Acquire);
         let response = self
             .reader
-            .read_threshold_ring(id, requested_minimum, &self.trusted)
+            .read_threshold_ring_with_trust(id, requested_minimum, &self.trusted)
             .await
             .map_err(error)?;
         self.observe(requested_minimum, response.revision, response.timestamp)?;
@@ -203,7 +203,7 @@ impl VeraBulletin {
         let requested_minimum = self.minimum.load(Ordering::Acquire);
         let response = self
             .reader
-            .read_threshold_object(kind, id, requested_minimum, &self.trusted)
+            .read_threshold_object_with_trust(kind, id, requested_minimum, &self.trusted)
             .await
             .map_err(error)?;
         self.observe(requested_minimum, response.revision, response.timestamp)?;
@@ -217,7 +217,7 @@ impl VeraBulletin {
         let requested_minimum = self.minimum.load(Ordering::Acquire);
         let response = self
             .reader
-            .read_zk_ticket_auth(object_id, requested_minimum, &self.trusted)
+            .read_zk_ticket_auth_with_trust(object_id, requested_minimum, &self.trusted)
             .await
             .map_err(error)?;
         self.observe(requested_minimum, response.revision, response.timestamp)?;
@@ -275,7 +275,10 @@ impl VeraBulletin {
             .completion(writer)
             .await?
             .ok_or_else(|| error("native bulletin completion is missing"))?;
-        let success = proof.verify(id, &self.trusted).map_err(error)?.success();
+        let success = proof
+            .verify_with_finality(id, &self.trusted)
+            .map_err(error)?
+            .success();
         self.minimum
             .fetch_max(proof.revision.height, Ordering::AcqRel);
         if success {
@@ -370,7 +373,7 @@ impl VeraBulletin {
                 let requested_minimum = self.minimum.load(Ordering::Acquire);
                 let current = self
                     .reader
-                    .read_threshold_node(&id, requested_minimum, &self.trusted)
+                    .read_threshold_node_with_trust(&id, requested_minimum, &self.trusted)
                     .await
                     .map_err(error)?;
                 self.observe(requested_minimum, current.revision, current.timestamp)?;
@@ -562,7 +565,7 @@ impl Bulletin for VeraBulletin {
             let requested_minimum = self.minimum.load(Ordering::Acquire);
             let response = self
                 .reader
-                .read_current_record(
+                .read_current_record_with_trust(
                     vera_client::ModuleId::Vera,
                     &key,
                     requested_minimum,
@@ -708,7 +711,7 @@ impl Bulletin for VeraBulletin {
                     let requested_minimum = self.minimum.load(Ordering::Acquire);
                     let current = self
                         .reader
-                        .read_threshold_node(&id, requested_minimum, &self.trusted)
+                        .read_threshold_node_with_trust(&id, requested_minimum, &self.trusted)
                         .await
                         .map_err(error)?;
                     self.observe(requested_minimum, current.revision, current.timestamp)?;
