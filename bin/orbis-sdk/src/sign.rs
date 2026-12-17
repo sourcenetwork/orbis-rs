@@ -337,6 +337,54 @@ impl OrbisClient {
             signature: response.signature,
         })
     }
+
+    /// Identical to [`OrbisClient::submit_sign_with_evidence`], but attaches
+    /// `bearer` as the call's gRPC `authorization` metadata header (via
+    /// [`create_authenticated_request`]) rather than sending the request
+    /// unauthenticated. The evidence itself remains the node's complete
+    /// authorization, exactly as in `submit_sign_with_evidence`; `bearer` is
+    /// not a second identity for the node to check -- it exists only so
+    /// this call can reach a gateway (such as Trust's native passthrough)
+    /// that requires its own credential on every request before forwarding
+    /// it anywhere. Mirrors [`OrbisClient::submit_sign_with_ticket_and_jwt`]'s
+    /// relationship to `submit_sign_with_ticket` exactly.
+    #[cfg(any(feature = "webauthn", feature = "email"))]
+    pub async fn submit_sign_with_evidence_and_jwt<E>(
+        &self,
+        pending: PendingSign,
+        evidence: E,
+        bearer: &str,
+    ) -> Result<SignResult>
+    where
+        E: ChallengeEvidence<SignOperation>,
+        E::Wire: Into<WireEvidence>,
+    {
+        let wire: WireEvidence = evidence
+            .produce(&pending.operation)
+            .map_err(|e| SdkError::Evidence(e.to_string()))?
+            .into();
+        let (webauthn_assertion, email_assertion) = wire.into_sign_assertion();
+
+        let mut client = SignServiceClient::new(self.channel());
+        let request = StartSignRequest {
+            message: pending.message,
+            derivation_id: pending.derivation_id,
+            valid_window: valid_window(pending.valid_window_start, pending.valid_window_end),
+            webauthn_assertion,
+            email_assertion,
+            zk_ticket_assertion: None,
+        };
+        let tonic_request = create_authenticated_request(request, bearer)
+            .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;
+
+        let response = client.start_sign(tonic_request).await?.into_inner();
+        Ok(SignResult {
+            status: response.status,
+            message: response.message,
+            created_at: response.created_at,
+            signature: response.signature,
+        })
+    }
 }
 
 fn valid_window(start: Option<u64>, end: Option<u64>) -> Option<TimestampRange> {

@@ -862,6 +862,7 @@ async fn main() -> Result<()> {
                 salt,
                 valid_window_start,
                 valid_window_end,
+                None,
             )
             .await?;
         }
@@ -1278,6 +1279,7 @@ async fn main() -> Result<()> {
                 &origin,
                 valid_window_start,
                 valid_window_end,
+                None,
             )
             .await?;
         }

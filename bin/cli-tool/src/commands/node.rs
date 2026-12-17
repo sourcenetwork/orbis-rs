@@ -314,6 +314,7 @@ pub async fn do_pre_with_email(
     salt: Option<String>,
     valid_window_start: Option<u64>,
     valid_window_end: Option<u64>,
+    bearer: Option<&str>,
 ) -> Result<Vec<u8>> {
     let issuer_did = orbis_sdk::email_issuer_did(&claimed_address);
 
@@ -336,7 +337,15 @@ pub async fn do_pre_with_email(
     let evidence = pending.email_evidence(claimed_address, raw_message);
 
     let client = OrbisClient::connect(endpoint).await?;
-    let decrypted = client.submit_pre_with_evidence(pending, evidence).await?;
+    // See `do_sign_with_email`'s identical `bearer` handling.
+    let decrypted = match bearer {
+        Some(bearer) => {
+            client
+                .submit_pre_with_evidence_and_jwt(pending, evidence, bearer)
+                .await?
+        }
+        None => client.submit_pre_with_evidence(pending, evidence).await?,
+    };
     print_decrypted_secret(&decrypted);
     Ok(decrypted)
 }
@@ -367,6 +376,7 @@ pub async fn do_pre_with_passkey(
     salt: Option<String>,
     valid_window_start: Option<u64>,
     valid_window_end: Option<u64>,
+    bearer: Option<&str>,
 ) -> Result<Vec<u8>> {
     let issuer_did = passkey_issuer_did(signing_key);
 
@@ -385,7 +395,15 @@ pub async fn do_pre_with_passkey(
     let evidence = pending.passkey_evidence(issuer_did, assertion);
 
     let client = OrbisClient::connect(endpoint).await?;
-    let decrypted = client.submit_pre_with_evidence(pending, evidence).await?;
+    // See `do_sign_with_email`'s identical `bearer` handling.
+    let decrypted = match bearer {
+        Some(bearer) => {
+            client
+                .submit_pre_with_evidence_and_jwt(pending, evidence, bearer)
+                .await?
+        }
+        None => client.submit_pre_with_evidence(pending, evidence).await?,
+    };
     print_decrypted_secret(&decrypted);
     Ok(decrypted)
 }
@@ -435,6 +453,7 @@ pub async fn do_sign(
 /// challenge directly with a key it already controls, via
 /// `orbis_webauthn::build_test_assertion`. Fine for CLI tooling and tests;
 /// never represents a real end-user flow.
+#[allow(clippy::too_many_arguments)]
 pub async fn do_sign_with_passkey(
     endpoint: String,
     message: Vec<u8>,
@@ -444,6 +463,7 @@ pub async fn do_sign_with_passkey(
     origin: &str,
     valid_window_start: Option<u64>,
     valid_window_end: Option<u64>,
+    bearer: Option<&str>,
 ) -> Result<SignResult> {
     println!("Starting passkey-authorized Sign session:");
     println!("  Endpoint: {endpoint}");
@@ -463,7 +483,15 @@ pub async fn do_sign_with_passkey(
     let evidence = pending.passkey_evidence(issuer_did, assertion)?;
 
     let client = OrbisClient::connect(endpoint).await?;
-    let result = client.submit_sign_with_evidence(pending, evidence).await?;
+    // See `do_sign_with_email`'s identical `bearer` handling.
+    let result = match bearer {
+        Some(bearer) => {
+            client
+                .submit_sign_with_evidence_and_jwt(pending, evidence, bearer)
+                .await?
+        }
+        None => client.submit_sign_with_evidence(pending, evidence).await?,
+    };
     print_sign_result(&result);
     Ok(result)
 }
@@ -483,6 +511,7 @@ pub async fn do_sign_with_passkey(
 /// `orbis_webauthn::build_test_assertion`.
 // Only called via the `cli-tool` lib target (orbis-node integration tests); unused from the bin target.
 #[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub async fn do_sign_with_email(
     endpoint: String,
     message: Vec<u8>,
@@ -492,6 +521,7 @@ pub async fn do_sign_with_email(
     to_address: &str,
     valid_window_start: Option<u64>,
     valid_window_end: Option<u64>,
+    bearer: Option<&str>,
 ) -> Result<SignResult> {
     println!("Starting email-authorized Sign session:");
     println!("  Endpoint: {endpoint}");
@@ -514,7 +544,19 @@ pub async fn do_sign_with_email(
     let evidence = pending.email_evidence(claimed_address, raw_message)?;
 
     let client = OrbisClient::connect(endpoint).await?;
-    let result = client.submit_sign_with_evidence(pending, evidence).await?;
+    // `bearer`: `None` talks to Orbis directly, same as before this
+    // parameter existed; `Some` attaches it as the call's own credential
+    // (e.g. for a gateway like Trust that requires one on every request) --
+    // see `submit_sign_with_evidence_and_jwt`'s doc comment for why this is
+    // not a second identity the node itself checks.
+    let result = match bearer {
+        Some(bearer) => {
+            client
+                .submit_sign_with_evidence_and_jwt(pending, evidence, bearer)
+                .await?
+        }
+        None => client.submit_sign_with_evidence(pending, evidence).await?,
+    };
     print_sign_result(&result);
     Ok(result)
 }

@@ -134,7 +134,10 @@ async fn test_passkey_authorized_signing() {
     let environment = TestEnvironmentImpl::provision(fixture).await;
     let ring_id = environment.fixture().rings[&ring].id.clone();
     let policy_id = environment.fixture().policies[&key_policy].id.clone();
-    let endpoint = environment.nodes()[0].grpc_endpoint.clone();
+    // See `email_sign_scenario.rs`'s identical comment on
+    // `ticket_redemption_endpoint`/`_bearer`.
+    let endpoint = environment.ticket_redemption_endpoint();
+    let bearer = environment.ticket_redemption_bearer();
 
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
 
@@ -165,6 +168,7 @@ async fn test_passkey_authorized_signing() {
         ORIGIN,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("signing without a policy relationship must fail");
@@ -177,7 +181,15 @@ async fn test_passkey_authorized_signing() {
         .grant(&policy_id, RESOURCE, &derivation_id, RELATION, &signer_did)
         .await;
 
-    verify_signature(&endpoint, &derivation_id, &derived_pk, &ring_pk, &signer).await;
+    verify_signature(
+        &endpoint,
+        &derivation_id,
+        &derived_pk,
+        &ring_pk,
+        &signer,
+        bearer.as_deref(),
+    )
+    .await;
 
     environment
         .revoke(&policy_id, RESOURCE, &derivation_id, RELATION, &signer_did)
@@ -191,6 +203,7 @@ async fn test_passkey_authorized_signing() {
         ORIGIN,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("signing after revoking the authorized relationship must fail");
@@ -221,6 +234,7 @@ async fn test_passkey_authorized_signing() {
         &derived_pk,
         &ring_pk,
         &replacement,
+        bearer.as_deref(),
     )
     .await;
 }
@@ -231,8 +245,9 @@ async fn verify_signature(
     derived_pk: &GroupAffine,
     ring_pk: &GroupAffine,
     signing_key: &SigningKey,
+    bearer: Option<&str>,
 ) {
-    let signed = sign_with_retry(endpoint, derivation_id, signing_key).await;
+    let signed = sign_with_retry(endpoint, derivation_id, signing_key, bearer).await;
     let signature = <SignImpl as ThresholdSigner>::Signature::from_bytes(
         &hex::decode(&signed.signature).expect("Sign signature is hex"),
     )
@@ -252,6 +267,7 @@ async fn sign_with_retry(
     endpoint: &str,
     derivation_id: &str,
     signing_key: &SigningKey,
+    bearer: Option<&str>,
 ) -> cli_tool::SignResult {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -264,6 +280,7 @@ async fn sign_with_retry(
             ORIGIN,
             None,
             None,
+            bearer,
         )
         .await
         {

@@ -423,6 +423,80 @@ impl OrbisClient {
         .await
     }
 
+    /// Identical to [`OrbisClient::submit_pre_with_evidence`], but attaches
+    /// `bearer` as the call's gRPC `authorization` metadata header (via
+    /// [`create_authenticated_request`]) rather than sending the request
+    /// unauthenticated. The evidence itself remains the node's complete
+    /// authorization, exactly as in `submit_pre_with_evidence`; `bearer` is
+    /// not a second identity for the node to check -- it exists only so
+    /// this call can reach a gateway (such as Trust's native passthrough)
+    /// that requires its own credential on every request before forwarding
+    /// it anywhere. Mirrors [`OrbisClient::submit_pre_with_ticket_and_jwt`]'s
+    /// relationship to `submit_pre_with_ticket` exactly.
+    #[cfg(any(feature = "webauthn", feature = "email"))]
+    pub async fn submit_pre_with_evidence_and_jwt<E>(
+        &self,
+        pending: PendingPre,
+        evidence: E,
+        bearer: &str,
+    ) -> Result<Vec<u8>>
+    where
+        E: ChallengeEvidence<PreOperation>,
+        E::Wire: Into<WireEvidence>,
+    {
+        let wire: WireEvidence = evidence
+            .produce(&PreOperation {
+                object_id: pending.object_id.clone(),
+                rdr_pk: pending.reader_pk_bytes.clone(),
+                derivation: pending.derivation.clone(),
+                salt: pending.salt.clone(),
+                issued_at: pending.issued_at,
+                expiry: pending.expiry,
+                nonce: pending.nonce,
+            })
+            .map_err(|e| SdkError::Evidence(e.to_string()))?
+            .into();
+        let (webauthn_assertion, email_assertion) = wire.into_pre_assertion();
+
+        let rdr_pk_signature = ThresholdDealerNode::sign_reader_authorization(
+            &pending.reader_sk_scalar,
+            &pending.reader_pk_point,
+            &pending.reader_auth_context,
+        )
+        .map_err(|e| SdkError::Crypto(format!("failed to sign reader authorization: {e}")))?;
+
+        let mut client = PreServiceClient::new(self.channel());
+        let request = StartPreRequest {
+            rdr_pk: pending.reader_pk_bytes.clone(),
+            object_id: pending.object_id.clone(),
+            derivation: pending.derivation.clone(),
+            salt: pending.salt.clone(),
+            valid_window: valid_window(pending.valid_window_start, pending.valid_window_end),
+            document: None,
+            rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+                challenge: rdr_pk_signature.challenge,
+                response: rdr_pk_signature.response,
+            }),
+            audit_target_object_id: None,
+            webauthn_assertion,
+            email_assertion,
+            zk_ticket_assertion: None,
+        };
+        let tonic_request = create_authenticated_request(request, bearer)
+            .map_err(|e| SdkError::Crypto(format!("failed to attach JWT: {e}")))?;
+
+        let response = client.start_pre(tonic_request).await?.into_inner();
+        let pre_response = parse_pre_response(response.encrypted_secret)?;
+
+        decrypt_pre_response(
+            pre_response,
+            pending.reader_sk_scalar,
+            &pending.ring_pk_bytes,
+            pending.derivation.as_deref(),
+        )
+        .await
+    }
+
     /// Calls `PreService.StartPre` with a ZK ticket in place of a JWT/
     /// WebAuthn/email identity, and decrypts the result locally. Mirrors
     /// `OrbisClient::submit_sign_with_ticket`'s one-shot shape (Finding 5:

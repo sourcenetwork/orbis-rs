@@ -130,7 +130,10 @@ async fn test_passkey_authorized_pre_decryption() {
     let environment = TestEnvironmentImpl::provision(fixture).await;
     let ring_id = environment.fixture().rings[&ring].id.clone();
     let policy_id = environment.fixture().policies[&document_policy].id.clone();
-    let endpoint = environment.nodes()[0].grpc_endpoint.clone();
+    // See `email_sign_scenario.rs`'s identical comment on
+    // `ticket_redemption_endpoint`/`_bearer`.
+    let endpoint = environment.ticket_redemption_endpoint();
+    let bearer = environment.ticket_redemption_bearer();
     let chain_id = environment.chain_id();
 
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
@@ -162,6 +165,7 @@ async fn test_passkey_authorized_pre_decryption() {
         None,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("decrypting without a policy relationship must fail");
@@ -177,8 +181,15 @@ async fn test_passkey_authorized_pre_decryption() {
         )
         .await;
 
-    let decrypted =
-        decrypt_with_retry(&endpoint, &chain_id, &keys.main, &stored.object_id, &reader).await;
+    let decrypted = decrypt_with_retry(
+        &endpoint,
+        &chain_id,
+        &keys.main,
+        &stored.object_id,
+        &reader,
+        bearer.as_deref(),
+    )
+    .await;
     assert_eq!(
         decrypted, PLAINTEXT,
         "passkey PRE must recover the original plaintext"
@@ -205,6 +216,7 @@ async fn test_passkey_authorized_pre_decryption() {
         None,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("decrypting after revoking the authorized relationship must fail");
@@ -235,6 +247,7 @@ async fn test_passkey_authorized_pre_decryption() {
         &keys.main,
         &stored.object_id,
         &replacement,
+        bearer.as_deref(),
     )
     .await;
     assert_eq!(
@@ -243,12 +256,14 @@ async fn test_passkey_authorized_pre_decryption() {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn decrypt_with_retry(
     endpoint: &str,
     chain_id: &str,
     ring_pk: &str,
     object_id: &str,
     signing_key: &SigningKey,
+    bearer: Option<&str>,
 ) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -264,6 +279,7 @@ async fn decrypt_with_retry(
             None,
             None,
             None,
+            bearer,
         )
         .await
         {

@@ -523,19 +523,22 @@ jobs:
         -E "${{ matrix.backend == 'vera' && '(test(/^tests::e2e::/) & not test(=tests::e2e::vera_lifecycle::vera_trust_gateway_ring_dkg)) | test(/^tests::node::/)' || env.DOCKER_TESTS }}"
         --partition hash:${{ matrix.shard }}/7
 
-  # Narrow addition alongside `integration`'s Vera cells (which exercise the
-  # zk-ticket e2e suite only on its default, direct-`VeraClient` path): reruns
-  # just that suite with `ORBIS_TICKET_REDEMPTION_VIA_TRUST` set, so Sign/PRE
-  # ticket redemption goes through a real Trust gateway instead. Kept as its
-  # own small job rather than folded into `integration`'s matrix -- this is a
-  # ~4-test subset, not the full suite, so it needs no sharding, and keeping
-  # it separate means a Trust-routing regression surfaces by name instead of
-  # inside one of seven generic shards. Admin calls (`set_zk_ticket_auth`/
-  # retire) stay on the direct path regardless of this toggle -- see
-  # `trust_gateway.rs`'s module doc comment.
-  zk-ticket-trust:
+  # Narrow addition alongside `integration`'s Vera cells (which exercise all
+  # of these e2e suites only on their default, direct-`VeraClient` path):
+  # reruns the zk-ticket, DKIM-email, and passkey Sign/PRE suites with
+  # `ORBIS_TICKET_REDEMPTION_VIA_TRUST` set, so ticket/evidence redemption
+  # goes through a real Trust gateway instead -- Trust's native passthrough
+  # (`native_orbis_evidence.go`) forwards all three evidence types the same
+  # way, so one job covers all of them. Kept as its own small job rather
+  # than folded into `integration`'s matrix -- this is an ~8-test subset,
+  # not the full suite, so it needs no sharding, and keeping it separate
+  # means a Trust-routing regression surfaces by name instead of inside one
+  # of seven generic shards. Admin calls (`set_zk_ticket_auth`/retire) stay
+  # on the direct path regardless of this toggle -- see `trust_gateway.rs`'s
+  # module doc comment.
+  evidence-trust:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'vera'
-    name: zk-ticket via Trust (${{ matrix.crypto }})
+    name: evidence auth via Trust (${{ matrix.crypto }})
     needs: [compile, image, vera-image, trust-image]
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -583,12 +586,12 @@ jobs:
             echo "ORBIS_VERA_IMAGE=ghcr.io/${{ github.repository }}/vera:${{ github.sha }}"
             echo "ORBIS_TRUST_IMAGE=ghcr.io/${{ github.repository }}/trust:${{ github.sha }}"
           } >> "$GITHUB_ENV"
-      - name: zk-ticket e2e via Trust (${{ matrix.crypto }})
+      - name: evidence-authorized Sign/PRE e2e via Trust (${{ matrix.crypto }})
         run: >-
           cargo nextest run --profile ci --retries 0 --no-tests fail -p orbis-node
           --release --locked --build-jobs 2
           --no-default-features --features=integration-test,vera,test-support/vera,redb,iroh,${{ matrix.crypto }}
-          -E "test(/^tests::e2e::zk_ticket/)"
+          -E "test(/^tests::e2e::(zk_ticket|email_sign_scenario|email_pre_scenario|passkey_sign_scenario|pre_passkey_scenario)/)"
 
   sign-peer-recovery:
     name: Signing peer recovery (${{ matrix.crypto }})
