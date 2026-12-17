@@ -272,7 +272,16 @@ async fn test_zk_ticket_authorized_signing() {
     let environment = TestEnvironmentImpl::provision(fixture).await;
     let ring_id = environment.fixture().rings[&ring].id.clone();
     let policy_id = environment.fixture().policies[&key_policy].id.clone();
-    let endpoint = environment.nodes()[0].grpc_endpoint.clone();
+    // Routed through a Trust gateway, not a direct node connection, when
+    // `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set -- see
+    // `super::trust_gateway`'s module doc comment and
+    // `TicketSignClient` below. `test_zk_ticket_require_acp_signing`
+    // deliberately keeps a direct connection always: its own
+    // `submit_sign_with_ticket_and_jwt` calls carry Bob's/an ungranted
+    // actor's *own* identity JWT, a second, unrelated auth mechanism that
+    // doesn't compose with a gateway's own bearer auth.
+    let endpoint = environment.ticket_redemption_endpoint();
+    let bearer = environment.ticket_redemption_bearer();
 
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
 
@@ -362,8 +371,10 @@ async fn test_zk_ticket_authorized_signing() {
     .await;
 
     // Happy path: a real proof, generated after this run's environment
-    // existed, redeemed for real against a real running node.
-    let client = orbis_sdk::OrbisClient::connect(endpoint.clone())
+    // existed, redeemed for real against a real running node (or, under
+    // `ORBIS_ZK_TICKET_AUTH_VIA_TRUST`, a Trust gateway transparently
+    // forwarding to one).
+    let client = TicketSignClient::connect(endpoint.clone(), bearer.clone())
         .await
         .expect("connect to node for zk-ticket Sign");
     let signed = client
@@ -447,7 +458,14 @@ async fn test_zk_ticket_authorized_signing() {
     // request, which runs before the spend cache is ever consulted --
     // this ticket's already spent by this point (the happy path above),
     // but that's not why this one fails.
-    reject_message_swapped_evidence(&endpoint, &derivation_id, &ticket, restrictions.clone()).await;
+    reject_message_swapped_evidence(
+        &endpoint,
+        bearer.as_deref(),
+        &derivation_id,
+        &ticket,
+        restrictions.clone(),
+    )
+    .await;
 
     // Resubmitting the exact same redemption again: a genuine test of
     // `TicketSpendCache`'s idempotent-retry behavior -- the same
@@ -790,6 +808,7 @@ async fn test_zk_ticket_require_acp_signing() {
 /// has no way to produce a mismatched request like this honestly).
 async fn reject_message_swapped_evidence(
     endpoint: &str,
+    bearer: Option<&str>,
     derivation_id: &str,
     ticket: &ZkTicket,
     restrictions: SignTicketRestrictions,
@@ -838,9 +857,73 @@ async fn reject_message_swapped_evidence(
             }),
         }),
     };
-    let result = client.start_sign(tonic::Request::new(request)).await;
+    let mut request = tonic::Request::new(request);
+    if let Some(token) = bearer {
+        authn::jwt_builder::add_auth_header(&mut request, token)
+            .expect("attach bearer token to swapped-evidence request");
+    }
+    let result = client.start_sign(request).await;
     assert!(
         result.is_err(),
         "a ticket signature captured for one message must not authorize signing a different one"
     );
+}
+
+/// Wraps `orbis_sdk::OrbisClient` so every call site above keeps calling
+/// `submit_sign_with_ticket` unchanged, whether or not this run routes
+/// ticket redemption through a Trust gateway: with a bearer token
+/// configured (see `VeraTestEnvironment::ticket_redemption_bearer`), it
+/// dispatches to the SDK's own `_and_jwt` variant instead, which attaches
+/// it as a plain gRPC `authorization` header -- no different from any
+/// other bearer-authenticated call the SDK already supports.
+struct TicketSignClient {
+    client: orbis_sdk::OrbisClient,
+    bearer: Option<String>,
+}
+
+impl TicketSignClient {
+    async fn connect(endpoint: String, bearer: Option<String>) -> orbis_sdk::Result<Self> {
+        Ok(Self {
+            client: orbis_sdk::OrbisClient::connect(endpoint).await?,
+            bearer,
+        })
+    }
+
+    async fn submit_sign_with_ticket(
+        &self,
+        message: Vec<u8>,
+        derivation_id: impl Into<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &ZkTicket,
+        restrictions: SignTicketRestrictions,
+    ) -> orbis_sdk::Result<orbis_sdk::SignResult> {
+        match &self.bearer {
+            Some(token) => {
+                self.client
+                    .submit_sign_with_ticket_and_jwt(
+                        message,
+                        derivation_id,
+                        valid_window_start,
+                        valid_window_end,
+                        ticket,
+                        restrictions,
+                        token,
+                    )
+                    .await
+            }
+            None => {
+                self.client
+                    .submit_sign_with_ticket(
+                        message,
+                        derivation_id,
+                        valid_window_start,
+                        valid_window_end,
+                        ticket,
+                        restrictions,
+                    )
+                    .await
+            }
+        }
+    }
 }

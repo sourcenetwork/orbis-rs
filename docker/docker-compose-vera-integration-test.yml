@@ -419,6 +419,116 @@ services:
       retries: 30
       start_period: 10s
 
+  # Trust API gateway (trust-api), fronting Vera for a narrow slice of admin
+  # calls (SetZkTicketAuth/RetireZkTicketAuth) and Sign/PRE ticket
+  # redemption. Opt-in, same convention as `defra` above: never included
+  # unless a scenario's driver explicitly names `trust-keys-init`/
+  # `trust-native-workers-init`/`trust` in its own `docker compose up -d`
+  # service list.
+  #
+  # trust-api is privately hosted (unlike vera.rs/defradb.rs, both public),
+  # so there's no `build:` section here the way the other services have one
+  # pointing at a `Dockerfile.*` in this repo: a plain git-context build
+  # would need credentials threaded through Compose's own build-secrets
+  # machinery, which risks breaking every *other*, Trust-less test run if
+  # gotten wrong (Compose interpolates this whole file's variables even when
+  # a command targets other services). Simpler and zero-risk to the rest of
+  # this file: the driver (`crates/test-support`) builds `orbis-trust:local`
+  # itself with a plain `docker build` against trust-api's own
+  # `Dockerfile.native` (reused unmodified, pinned to `docker/TRUST_REF`, a
+  # GitHub token forwarded only as a BuildKit secret, never a build arg or
+  # env var baked into the image) before ever bringing this project up, and
+  # only ever references the resulting image by name below -- exactly the
+  # same `${ORBIS_TRUST_IMAGE:-orbis-trust:local}` / pre-built-image
+  # override pattern the native validators above already use for
+  # `ORBIS_VERA_IMAGE`.
+  trust-keys-init:
+    # One-shot: imports a specific operator-chosen relay private key into
+    # the file-backed keyring the main `trust` service below will read, via
+    # the `trust-api keys import` subcommand (CLI-only -- see that
+    # subcommand's own doc comment in trust-api's cmd/trust-api/keys.go for
+    # why this adds no new network-reachable pathway). No network access is
+    # needed for this step at all, so it gets none.
+    network_mode: "none"
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:-orbis-trust:local}
+    entrypoint: ["/app/trust-api"]
+    command: ["keys", "import", "${ORBIS_TRUST_RELAY_KEY_NAME:-relay}", "/secrets/relay-key-hex", "secp256k1"]
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:-/dev/null}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:-/dev/null}:/app/keys
+      - ${ORBIS_TRUST_RELAY_KEY_FILE:-/dev/null}:/secrets/relay-key-hex:ro
+
+  # One-shot: provisions this instance's own native BLS worker identities
+  # (`trust-api init-native-workers`, distinct from `trust-keys-init`'s
+  # relay *secp256k1* key above -- two unrelated key stores, the native
+  # worker store under `/app/native-workers` vs. the relay's cosmos-sdk-style
+  # file keyring under `/app/keys`) into `workers_dir`, which the main
+  # `trust` service below expects already populated (its own startup opens
+  # existing workers; it never creates them on demand the way
+  # `trust-keys-init`'s relay import is itself the provisioning step).
+  # Unlike `trust-keys-init`, this needs real network access: provisioning
+  # a worker identity round-trips through the live Vera cluster
+  # (`native.endpoint`).
+  trust-native-workers-init:
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:-orbis-trust:local}
+    entrypoint: ["/app/trust-api"]
+    command: ["init-native-workers"]
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:-/dev/null}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:-/dev/null}:/app/keys
+      - ${ORBIS_TRUST_WORKERS_DIR:-/dev/null}:/app/native-workers
+    networks:
+      - orbis-vera-integration-network
+    depends_on:
+      vera1:
+        condition: service_healthy
+      vera2:
+        condition: service_healthy
+      vera3:
+        condition: service_healthy
+      vera4:
+        condition: service_healthy
+
+  trust:
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:-orbis-trust:local}
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:-/dev/null}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:-/dev/null}:/app/keys
+      - ${ORBIS_TRUST_DATA_DIR:-/dev/null}:/app/data
+      - ${ORBIS_TRUST_WORKERS_DIR:-/dev/null}:/app/native-workers
+    ports:
+      - "127.0.0.1::8080"
+    # No pinned `ipv4_address`, unlike the validators/orbis nodes above:
+    # nothing needs to know Trust's address before it starts (Orbis nodes
+    # are reached by Trust via Compose service-name DNS, `node1:50051`; this
+    # process reaches Trust via its host-published port, discovered after
+    # the fact like `node1`'s own gRPC port) and nothing stores Trust's own
+    # address anywhere that must survive a restart.
+    networks:
+      - orbis-vera-integration-network
+    depends_on:
+      trust-keys-init:
+        condition: service_completed_successfully
+      trust-native-workers-init:
+        condition: service_completed_successfully
+      vera1:
+        condition: service_healthy
+      vera2:
+        condition: service_healthy
+      vera3:
+        condition: service_healthy
+      vera4:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/trust-api", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
 networks:
   # Pre-created by crates/test-support/src/vera_network.rs (plain `docker
   # network create`, letting Docker pick a non-colliding subnet) so validator

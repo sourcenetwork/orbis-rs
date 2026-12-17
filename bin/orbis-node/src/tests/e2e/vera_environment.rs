@@ -103,6 +103,11 @@ pub struct VeraTestEnvironment {
     actor: String,
     worker: BlsSigner,
     fixture: ProvisionedFixture,
+    /// A real trust-api native gateway standing in for a direct
+    /// `VeraClient` connection -- see `super::trust_gateway`'s module doc
+    /// comment. `None` unless `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set, in
+    /// which case every other test keeps behaving exactly as before.
+    trust: Option<super::trust_gateway::TrustGateway>,
 }
 
 impl VeraTestEnvironment {
@@ -415,6 +420,13 @@ impl TestEnvironment for VeraTestEnvironment {
         // policy is genesis-seeded directly instead, with its id predicted
         // via `AcpModule::predict_policy_id`, the same mechanism
         // `operators`/`node_demerits` genesis seeding already relies on.
+        // Opt-in toggle for routing Sign/PRE ticket redemption through a
+        // real trust-api native gateway instead of straight to a node's own
+        // gRPC endpoint -- see `super::trust_gateway`'s module doc comment.
+        // Every admin call (including zk-ticket-auth) stays on the direct
+        // `VeraClient` path regardless.
+        let ticket_redemption_via_trust =
+            std::env::var_os("ORBIS_TICKET_REDEMPTION_VIA_TRUST").is_some();
         let mut genesis = GenesisBuilder::devnet();
         let now = unix_now();
         let mut genesis_seeded_policies: HashMap<FixtureId, PolicyId> = HashMap::new();
@@ -788,6 +800,12 @@ impl TestEnvironment for VeraTestEnvironment {
             );
         }
 
+        let trust = if ticket_redemption_via_trust {
+            Some(super::trust_gateway::TrustGateway::start(network.cluster(), &trusted, root).await)
+        } else {
+            None
+        };
+
         Self {
             network,
             client,
@@ -805,6 +823,7 @@ impl TestEnvironment for VeraTestEnvironment {
                     .collect(),
                 documents: HashMap::new(),
             },
+            trust,
         }
     }
 
@@ -851,6 +870,17 @@ impl NetworkTestDriver for VeraTestEnvironment {
             p_cost: stored.p_cost,
             version: stored.version,
         })
+    }
+
+    fn ticket_redemption_endpoint(&self) -> String {
+        match &self.trust {
+            Some(trust) => trust.redemption_endpoint(),
+            None => self.nodes()[0].grpc_endpoint.clone(),
+        }
+    }
+
+    fn ticket_redemption_bearer(&self) -> Option<String> {
+        self.trust.as_ref().map(|trust| trust.bearer_token())
     }
 
     fn reporting_peer_address(&self, node_index: usize) -> String {
