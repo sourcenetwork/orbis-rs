@@ -64,7 +64,7 @@ acp = { workspace = true }
 vera-modules = { workspace = true }
 vera-harness = { workspace = true }
 blst = "0.3"
-commonware-math = "=2026.10.0"
+commonware-math.workspace = true
 tempfile.workspace = true
 serial_test = "3.2.0"
 tokio = { workspace = true, features = ["full", "process"] }

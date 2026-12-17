@@ -181,16 +181,27 @@ pub async fn create_policy(
     let nonce = vera_client::random_policy_nonce();
     let id = vera_client::predict_policy_id(
         definition,
-        &vera_client::PolicyMarshalingType::ShortYaml,
+        vera_client::PolicyMarshalingType::ShortYaml,
         &nonce,
         worker.did(),
     )
     .map_err(|e| anyhow!("predict policy id: {e}"))?;
     let created = client
-        .native_create_policy(worker, definition.as_bytes(), 1, nonce)
+        .native_create_policy(
+            worker,
+            definition,
+            vera_client::PolicyMarshalingType::ShortYaml,
+            nonce,
+        )
         .await
         .map_err(|e| anyhow!("create policy: {e}"))?;
-    confirmed(client, created.transaction_hash, trusted, "create policy").await?;
+    confirmed(
+        client,
+        created.receipt.transaction_hash,
+        trusted,
+        "create policy",
+    )
+    .await?;
     if !client
         .get_policy_ids()
         .await

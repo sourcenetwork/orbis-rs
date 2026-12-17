@@ -364,16 +364,21 @@ async fn vera_admin_provisions_ring_and_recovers_exact_results() {
     let nonce = vera_client::random_policy_nonce();
     let policy = vera_client::predict_policy_id(
         definition,
-        &vera_client::PolicyMarshalingType::ShortYaml,
+        vera_client::PolicyMarshalingType::ShortYaml,
         &nonce,
         worker.did(),
     )
     .unwrap();
     let created = client
-        .native_create_policy(&worker, definition.as_bytes(), 1, nonce)
+        .native_create_policy(
+            &worker,
+            definition,
+            vera_client::PolicyMarshalingType::ShortYaml,
+            nonce,
+        )
         .await
         .unwrap();
-    receipt(&client, created.transaction_hash, &trusted).await;
+    receipt(&client, created.receipt.transaction_hash, &trusted).await;
     assert!(client.get_policy_ids().await.unwrap().contains(&policy));
     let policy_bytes = B256::from_slice(&hex::decode(&policy).unwrap());
     let registered = client

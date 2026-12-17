@@ -51,6 +51,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
 orbis-integration-core = { path = "crates/integrations/core" }
 orbis-webauthn = { path = "crates/integrations/webauthn" }
 orbis-email = { path = "crates/integrations/email" }

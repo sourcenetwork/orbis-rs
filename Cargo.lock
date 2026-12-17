@@ -1817,7 +1817,7 @@ dependencies = [
  "backoff",
  "blst",
  "common",
- "commonware-math 2026.10.0",
+ "commonware-math",
  "getrandom 0.2.17",
  "hex",
  "k256 0.14.0",
@@ -2114,7 +2114,7 @@ dependencies = [
  "bulletin",
  "clap",
  "common",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "crypto 0.0.2",
  "futures",
  "hex",
@@ -2190,7 +2190,7 @@ dependencies = [
  "backoff",
  "base64 0.22.1",
  "bip32",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "cosmrs",
  "futures",
  "hex",
@@ -2223,7 +2223,7 @@ version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "cfg-if",
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "commonware-runtime",
  "crossbeam-queue",
  "futures-util",
@@ -2236,29 +2236,14 @@ version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "commonware-actor",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "commonware-p2p",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-runtime",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "tracing",
-]
-
-[[package]]
-name = "commonware-codec"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f547e38e69017302f6966acb4b7b9558bced6232ef977adceb05b5eb445f6086"
-dependencies = [
- "bytes",
- "cfg-if",
- "commonware-codec-macros 2026.10.0",
- "commonware-macros 2026.10.0",
- "paste",
- "rand_chacha 0.10.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2268,24 +2253,12 @@ source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46
 dependencies = [
  "bytes",
  "cfg-if",
- "commonware-codec-macros 2026.11.0",
- "commonware-macros 2026.11.0",
+ "commonware-codec-macros",
+ "commonware-macros",
  "paste",
  "rand_chacha 0.10.0",
  "ruint",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "commonware-codec-macros"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "155fa68ec9e020b9fd233e5dec8158d7ffd827acab342001954e106094524490"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2305,12 +2278,12 @@ version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-macros",
+ "commonware-parallel",
  "commonware-storage",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "thiserror 2.0.21",
 ]
 
@@ -2323,20 +2296,20 @@ dependencies = [
  "cfg-if",
  "commonware-actor",
  "commonware-broadcast",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-coding",
  "commonware-cryptography",
  "commonware-cryptography-fn-dsa",
  "commonware-cryptography-ml-dsa",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
  "commonware-p2p",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-resolver",
  "commonware-runtime",
  "commonware-storage",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "pin-project",
  "rand 0.10.3",
@@ -2358,13 +2331,13 @@ dependencies = [
  "bytes",
  "cfg-if",
  "chacha20poly1305",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography-crc",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-parallel",
+ "commonware-utils",
  "cpufeatures 0.3.1",
  "ctutils",
  "curve25519-dalek",
@@ -2392,7 +2365,7 @@ name = "commonware-cryptography-crc"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "commonware-simd",
 ]
 
@@ -2402,12 +2375,12 @@ version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-utils",
  "rand_core 0.10.1",
  "zeroize",
 ]
@@ -2420,13 +2393,13 @@ dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
  "commonware-simd",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "ml-dsa",
  "rand_core 0.10.1",
  "zeroize",
@@ -2434,20 +2407,10 @@ dependencies = [
 
 [[package]]
 name = "commonware-formatting"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76bc4db389a15178f935b4d2ef4d4d7c5ae9925631bd12c75e7c0f95e24f65d4"
-dependencies = [
- "commonware-macros 2026.10.0",
- "const-hex",
-]
-
-[[package]]
-name = "commonware-formatting"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "const-hex",
 ]
 
@@ -2460,17 +2423,17 @@ dependencies = [
  "bytes",
  "commonware-actor",
  "commonware-broadcast",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
+ "commonware-macros",
+ "commonware-math",
  "commonware-p2p",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-resolver",
  "commonware-runtime",
  "commonware-storage",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "prometheus-client",
  "rand_core 0.10.1",
@@ -2480,34 +2443,11 @@ dependencies = [
 
 [[package]]
 name = "commonware-macros"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7ee2a1a0f65788f7e00d025933e833959e2a6a7808f74d26029bb6715d51be9"
-dependencies = [
- "commonware-macros-impl 2026.10.0",
- "tokio",
-]
-
-[[package]]
-name = "commonware-macros"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
- "commonware-macros-impl 2026.11.0",
+ "commonware-macros-impl",
  "tokio",
-]
-
-[[package]]
-name = "commonware-macros-impl"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a67b8171d05c6c8dfd691b8ecb263550e820d904dd100369efeb59a3d78be138"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
@@ -2524,28 +2464,14 @@ dependencies = [
 
 [[package]]
 name = "commonware-math"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d8da6e07e300513da4012631f52c187ee3ae227024524fd5acd6f27d3b8b7c9"
-dependencies = [
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-utils 2026.10.0",
- "rand_core 0.10.1",
-]
-
-[[package]]
-name = "commonware-math"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-utils",
  "rand_core 0.10.1",
 ]
 
@@ -2555,13 +2481,13 @@ version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "commonware-actor",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-macros",
+ "commonware-parallel",
  "commonware-runtime",
  "commonware-stream",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "either",
  "futures",
  "num-rational",
@@ -2575,26 +2501,12 @@ dependencies = [
 
 [[package]]
 name = "commonware-parallel"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c450e759557e4df7496c2e75a489ccb84f71d24787fdf545a45ac59ba2a6d487"
-dependencies = [
- "cfg-if",
- "commonware-macros 2026.10.0",
- "crossbeam-deque",
- "crossbeam-utils",
- "dashmap",
- "futures",
-]
-
-[[package]]
-name = "commonware-parallel"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
  "cfg-if",
- "commonware-macros 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-macros",
+ "commonware-utils",
  "crossbeam-deque",
  "crossbeam-utils",
  "dashmap",
@@ -2610,12 +2522,12 @@ dependencies = [
  "ahash",
  "bytes",
  "commonware-actor",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "commonware-p2p",
  "commonware-runtime",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "rand 0.10.3",
  "rand_core 0.10.1",
@@ -2631,13 +2543,13 @@ dependencies = [
  "axum",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-parallel",
  "commonware-runtime-macros",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "criterion 0.8.2",
  "crossbeam-utils",
  "futures",
@@ -2676,7 +2588,7 @@ name = "commonware-simd"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
- "commonware-macros 2026.11.0",
+ "commonware-macros",
 ]
 
 [[package]]
@@ -2687,13 +2599,13 @@ dependencies = [
  "ahash",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-parallel",
  "commonware-runtime",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "futures-util",
  "hashbrown 0.17.1",
@@ -2707,45 +2619,15 @@ name = "commonware-stream"
 version = "2026.11.0"
 source = "git+https://github.com/iverc/commonware-upstream?rev=d7c10151c65983d46c7fb1214f21819fcdf20b30#d7c10151c65983d46c7fb1214f21819fcdf20b30"
 dependencies = [
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
+ "commonware-formatting",
+ "commonware-macros",
  "commonware-runtime",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "rand_core 0.10.1",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "commonware-utils"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120d56cb804ae358b30684b8b184940a098a43742ef87a3ebb00977f44dcf8a"
-dependencies = [
- "ahash",
- "bytes",
- "cfg-if",
- "commonware-codec 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "futures",
- "getrandom 0.2.17",
- "getrandom 0.3.4",
- "getrandom 0.4.3",
- "hashbrown 0.17.1",
- "num-bigint",
- "num-integer",
- "num-rational",
- "num-traits",
- "parking_lot 0.12.5",
- "pin-project",
- "rand 0.10.3",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zeroize",
 ]
 
 [[package]]
@@ -2756,9 +2638,9 @@ dependencies = [
  "ahash",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
+ "commonware-codec",
+ "commonware-formatting",
+ "commonware-macros",
  "futures",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -7948,7 +7830,7 @@ dependencies = [
  "clap",
  "cli-tool",
  "common",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "crypto 0.0.2",
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=2e6f673bf5229b3fbb98a5ee2afae8ecdd8e6606)",
  "db",
@@ -11340,7 +11222,7 @@ dependencies = [
  "bs58",
  "bulletin",
  "common",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "cosmrs",
  "hex",
  "prost 0.14.4",
@@ -12180,14 +12062,14 @@ version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
  "commonware-glue",
  "commonware-runtime",
  "commonware-storage",
  "commonware-stream",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "parking_lot 0.12.5",
  "thiserror 2.0.21",
@@ -12207,13 +12089,13 @@ source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c
 dependencies = [
  "alloy-primitives",
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
  "commonware-glue",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-runtime",
  "commonware-storage",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "futures",
  "thiserror 2.0.21",
  "tokio",
@@ -12241,7 +12123,7 @@ dependencies = [
  "ark-serialize 0.5.0",
  "base64 0.22.1",
  "borsh",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
  "ed25519-dalek",
  "hex",
@@ -12268,7 +12150,7 @@ name = "vera-config"
 version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
  "rand 0.10.3",
  "serde",
@@ -12283,7 +12165,7 @@ name = "vera-consensus"
 version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "parking_lot 0.12.5",
  "tokio",
  "vera-domain",
@@ -12325,13 +12207,13 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
  "commonware-glue",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-storage",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "hex",
  "serde",
  "serde_json",
@@ -12347,8 +12229,8 @@ dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
  "borsh",
- "commonware-codec 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-codec",
+ "commonware-parallel",
  "hex",
  "serde",
  "serde_json",
@@ -12368,11 +12250,11 @@ version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
  "commonware-cryptography-ml-dsa",
  "commonware-glue",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "hex",
  "serde",
  "serde_json",
@@ -12387,10 +12269,10 @@ name = "vera-harness"
 version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "eyre",
  "hex",
  "parking_lot 0.12.5",
@@ -12462,7 +12344,7 @@ version = "0.3.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c69cf7f993c56123f897#376d17d86ac2700b90b0c69cf7f993c56123f897"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "eyre",
  "futures",
  "hex",
@@ -12524,20 +12406,20 @@ dependencies = [
  "bytes",
  "commonware-actor",
  "commonware-broadcast",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
  "commonware-cryptography-ml-dsa",
  "commonware-glue",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
+ "commonware-macros",
+ "commonware-math",
  "commonware-p2p",
- "commonware-parallel 2026.11.0",
+ "commonware-parallel",
  "commonware-resolver",
  "commonware-runtime",
  "commonware-storage",
  "commonware-stream",
- "commonware-utils 2026.11.0",
+ "commonware-utils",
  "ed25519-dalek",
  "futures",
  "hex",
@@ -12579,7 +12461,7 @@ source = "git+https://github.com/sourcenetwork/vera.rs?rev=376d17d86ac2700b90b0c
 dependencies = [
  "alloy-primitives",
  "bytes",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "commonware-cryptography",
  "commonware-storage",
  "serde",

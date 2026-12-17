@@ -95,10 +95,18 @@ async fn native_authorization_tracks_revocation_and_binds_recovered_evidence() {
     .await
     .unwrap();
     let signer = BlsSigner::new(7u64.into(), deployment).unwrap();
-    let created = writer.native_create_policy(&signer,
-        b"name: native_auth\nresources:\n  - name: document\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n", 1, vera_client::random_policy_nonce()).await.unwrap();
-    assert!(created.success);
-    receipt(&reader, created.transaction_hash, &trusted).await;
+    let definition = "name: native_auth\nresources:\n  - name: document\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n";
+    let created = writer
+        .native_create_policy(
+            &signer,
+            definition,
+            vera_client::PolicyMarshalingType::ShortYaml,
+            vera_client::random_policy_nonce(),
+        )
+        .await
+        .unwrap();
+    assert!(created.receipt.success);
+    receipt(&reader, created.receipt.transaction_hash, &trusted).await;
     let policies = writer.get_policy_ids().await.unwrap();
     assert_eq!(policies.len(), 1);
     let policy = &policies[0];

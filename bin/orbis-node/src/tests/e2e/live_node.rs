@@ -749,17 +749,22 @@ impl Chain {
         let nonce = vera_client::random_policy_nonce();
         let policy_id = vera_client::predict_policy_id(
             definition,
-            &vera_client::PolicyMarshalingType::ShortYaml,
+            vera_client::PolicyMarshalingType::ShortYaml,
             &nonce,
             self.worker.did(),
         )
         .expect("predict native policy id");
         let created = self
             .client
-            .native_create_policy(&self.worker, definition.as_bytes(), 1, nonce)
+            .native_create_policy(
+                &self.worker,
+                definition,
+                vera_client::PolicyMarshalingType::ShortYaml,
+                nonce,
+            )
             .await
             .expect("create native policy");
-        self.confirmed(created.transaction_hash).await;
+        self.confirmed(created.receipt.transaction_hash).await;
         assert!(
             self.client
                 .get_policy_ids()
