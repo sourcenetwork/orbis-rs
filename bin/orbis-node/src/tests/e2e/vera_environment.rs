@@ -105,10 +105,15 @@ pub struct VeraTestEnvironment {
     fixture: ProvisionedFixture,
     /// A real trust-api native gateway standing in for a direct
     /// `VeraClient` connection -- see `super::trust_gateway`'s module doc
-    /// comment. `None` unless `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set, in
+    /// comment. `None` unless `ORBIS_TICKET_REDEMPTION_VIA_TRUST` is set, in
     /// which case every other test keeps behaving exactly as before.
     trust: Option<super::trust_gateway::TrustGateway>,
 }
+
+/// Mirrors `crate::vera_network`'s own (crate-private) constant of the same
+/// name -- not reusable across the crate boundary, so redeclared here, the
+/// same way `vera_lifecycle.rs` already does for its own compose calls.
+const VERA_COMPOSE_FILE: &str = "docker/docker-compose-vera-integration-test.yml";
 
 impl VeraTestEnvironment {
     fn policy_bytes(policy: &PolicyId) -> B256 {
@@ -192,6 +197,32 @@ impl VeraTestEnvironment {
             self.network.cluster(),
         )
         .await;
+    }
+}
+
+/// Saves the `trust` service's own Compose logs before the project tears
+/// down, whenever this environment actually stood one up -- otherwise
+/// there's no durable record of what Trust itself logged for a passing
+/// test (the existing `report_compose_failure`-based diagnostics only fire
+/// on a panic, and even then keep just the last ~200 lines). Runs before
+/// `self.network`'s own `Drop`, which is what stops the containers --
+/// struct fields drop in declaration order, after this body returns.
+impl Drop for VeraTestEnvironment {
+    fn drop(&mut self) {
+        if self.trust.is_none() {
+            return;
+        }
+        let destination = std::env::temp_dir().join(format!(
+            "orbis-trust-{}.log",
+            self.network.cluster().project_name()
+        ));
+        test_support::compose_save_logs(
+            VERA_COMPOSE_FILE,
+            self.network.cluster().project_name(),
+            "trust",
+            &destination,
+        );
+        eprintln!("Trust gateway logs saved to {}", destination.display());
     }
 }
 
