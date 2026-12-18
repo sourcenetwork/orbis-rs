@@ -216,13 +216,18 @@ impl Drop for VeraTestEnvironment {
             "orbis-trust-{}.log",
             self.network.cluster().project_name()
         ));
-        test_support::compose_save_logs(
+        match test_support::compose_save_logs(
             VERA_COMPOSE_FILE,
             self.network.cluster().project_name(),
             "trust",
             &destination,
-        );
-        eprintln!("Trust gateway logs saved to {}", destination.display());
+        ) {
+            Ok(()) => eprintln!("Trust gateway logs saved to {}", destination.display()),
+            // Reported, not panicked: this may run while already unwinding
+            // from the test's real failure, and a second panic here would
+            // abort the process instead of letting that failure surface.
+            Err(error) => eprintln!("Failed to save Trust gateway logs: {error}"),
+        }
     }
 }
 

@@ -65,8 +65,8 @@ impl ComposeNode {
             &self.project_name,
             &self.service,
             &self.log,
-        );
-        Ok(())
+        )
+        .map_err(|_| ())
     }
 }
 
