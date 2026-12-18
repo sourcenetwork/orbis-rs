@@ -12,6 +12,10 @@ orbis-webauthn.workspace = true
 authn = { path = "../../../crates/authn" }
 orbis-sdk = { workspace = true, features = ["webauthn"] }
 p256 = { workspace = true, features = ["pkcs8"] }
+vera-crypto = { workspace = true }
+# Only for `trust_bearer.rs`'s self-signed ES256K bearer -- see that
+# module's own doc comment.
+k256 = { workspace = true }
 axum = "0.8"
 tokio = { workspace = true }
 tonic = { workspace = true }

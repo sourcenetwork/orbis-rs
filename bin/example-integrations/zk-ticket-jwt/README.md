@@ -125,6 +125,27 @@ object once she's done this; it's slower than the default (a whole
 powers-of-tau + circuit-specific setup runs live), which is exactly why
 it's optional rather than the default.
 
+## Running against a live network through Trust
+
+Pass `--trust-endpoint <url>` to route `redeem-sign`/`redeem-pre` through a
+real [trust-api](https://github.com/sourcenetwork/trust-api) native
+gateway's Sign/PRE passthrough instead of connecting to `--orbis-endpoint`
+directly — useful when the browser/this backend has no direct network
+path to the node, only to Trust. See
+[`../trust/README.md`](../trust/README.md) for what you need to stand one
+up and point it at the live ring. `--orbis-endpoint` is still required
+(admin calls — creating a derivation, registering ticket auth, granting
+ACP — always go straight through `--rpc-url`'s `VeraClient`, never through
+Trust); only ticket redemption's own endpoint choice changes.
+
+This app mints its own throwaway secp256k1 identity at startup
+(`src/trust_bearer.rs`) and self-signs a short-lived bearer JWS to satisfy
+Trust's own request auth — no separate credential to provision on Trust's
+side for this app specifically. The `require_acp` demo's `bob_jwt` (see
+`RedeemSignRequest::bob_jwt`'s own doc comment) is used as that bearer
+instead when present, since it's already the shape Trust's own
+`forwardSecondIdentity` re-forwards to the node unmodified.
+
 ## What this app does *not* demonstrate
 
 - **`config_ref`** (binding a document's ciphertext to the verifier

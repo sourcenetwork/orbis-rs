@@ -31,6 +31,7 @@
 
 mod defra;
 mod provision;
+mod trust_bearer;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -116,6 +117,17 @@ struct Args {
         default_value = "/Users/jesse/Desktop/source/defradb.rs/target/debug/defradb"
     )]
     defradb_bin: String,
+    /// Optional trust-api native-gateway endpoint. When set, ticket
+    /// redemption (`redeem_sign`/`redeem_pre`) routes through Trust's
+    /// Sign/PRE passthrough instead of connecting to `--orbis-endpoint`
+    /// directly -- see `trust_bearer.rs`'s own doc comment and this crate's
+    /// README "Running against a live network through Trust" section.
+    /// Admin calls (`create_derivation`/`register_ticket_auth`/
+    /// `create_document`/`grant_bob_*_acp`) keep going directly through
+    /// `--rpc-url`'s `VeraClient` regardless -- Trust's native passthrough
+    /// has no relay-asserted path for those.
+    #[arg(long, env = "ORBIS_TRUST_ENDPOINT")]
+    trust_endpoint: Option<String>,
 }
 
 /// A key derivation this app has created, with the pubkey its signatures
@@ -131,6 +143,9 @@ struct DerivationInfo {
 
 struct AppState {
     orbis_endpoint: String,
+    /// See `Args::trust_endpoint`'s own doc comment.
+    trust_endpoint: Option<String>,
+    trust_identity: trust_bearer::TrustIdentity,
     rpc_url: String,
     policy_id: String,
     ring_id: String,
@@ -249,6 +264,8 @@ async fn main() {
 
     let state = Arc::new(AppState {
         orbis_endpoint: args.orbis_endpoint,
+        trust_endpoint: args.trust_endpoint,
+        trust_identity: trust_bearer::TrustIdentity::generate(),
         rpc_url: args.rpc_url,
         policy_id: args.policy_id,
         ring_id: args.ring_id,
@@ -330,6 +347,7 @@ async fn app_js() -> Response {
 #[derive(Serialize)]
 struct ConfigResponse {
     orbis_endpoint: String,
+    trust_endpoint: Option<String>,
     rpc_url: String,
     policy_id: String,
     ring_id: String,
@@ -344,6 +362,7 @@ struct ConfigResponse {
 async fn config(State(state): State<Arc<AppState>>) -> Json<ConfigResponse> {
     Json(ConfigResponse {
         orbis_endpoint: state.orbis_endpoint.clone(),
+        trust_endpoint: state.trust_endpoint.clone(),
         rpc_url: state.rpc_url.clone(),
         policy_id: state.policy_id.clone(),
         ring_id: state.ring_id.clone(),
@@ -921,7 +940,11 @@ async fn redeem_pre(
     let ticket = ZkTicket::from_wire_json(&req.ticket)
         .map_err(|e| ApiError::bad_request(format!("invalid ticket: {e}")))?;
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let client = OrbisClient::connect(endpoint)
         .await
         .map_err(ApiError::from_sdk_error)?;
     let plaintext = match &req.bob_jwt {
@@ -951,21 +974,46 @@ async fn redeem_pre(
                 )
                 .await
         }
-        None => {
-            client
-                .submit_pre_with_ticket(
-                    state.chain_id.clone(),
-                    state.ring_pk_hex.clone(),
-                    req.object_id,
-                    None,
-                    None,
-                    None,
-                    None,
-                    &ticket,
-                    restrictions,
-                )
-                .await
-        }
+        // No `bob_jwt` (this demo's basic, non-`require_acp` redemption).
+        // Routing through Trust still needs *some* bearer to satisfy its
+        // `HTTPAuthMiddleware` -- see `trust_bearer.rs`'s doc comment --
+        // so a self-signed one stands in; `submit_pre_with_ticket` (no
+        // bearer at all) stays exactly as before when going direct to
+        // orbis-node.
+        None => match &state.trust_endpoint {
+            Some(_) => {
+                client
+                    .submit_pre_with_ticket_and_jwt(
+                        state.chain_id.clone(),
+                        state.ring_pk_hex.clone(),
+                        req.object_id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &ticket,
+                        restrictions,
+                        &state.trust_identity.bearer_token(),
+                        None,
+                    )
+                    .await
+            }
+            None => {
+                client
+                    .submit_pre_with_ticket(
+                        state.chain_id.clone(),
+                        state.ring_pk_hex.clone(),
+                        req.object_id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &ticket,
+                        restrictions,
+                    )
+                    .await
+            }
+        },
     }
     .map_err(ApiError::from_sdk_error)?;
     let secret = String::from_utf8(plaintext)
@@ -1073,11 +1121,15 @@ async fn redeem_sign(
         }),
     };
 
-    let channel = tonic::transport::Channel::from_shared(state.orbis_endpoint.clone())
-        .map_err(|e| ApiError::internal(format!("invalid orbis endpoint: {e}")))?
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let channel = tonic::transport::Channel::from_shared(endpoint)
+        .map_err(|e| ApiError::internal(format!("invalid orbis/trust endpoint: {e}")))?
         .connect()
         .await
-        .map_err(|e| ApiError::internal(format!("connect to orbis-node: {e}")))?;
+        .map_err(|e| ApiError::internal(format!("connect to orbis-node/trust: {e}")))?;
     let mut client = proto::v0::sign::sign_service_client::SignServiceClient::new(channel);
     let start_sign_request = proto::v0::sign::StartSignRequest {
         message,
@@ -1089,10 +1141,19 @@ async fn redeem_sign(
     };
     // `bob_jwt` rides as this request's ordinary bearer header, exactly
     // like a non-ticket request would carry one — see
-    // `RedeemSignRequest::bob_jwt`'s own doc comment.
-    let tonic_request = match &req.bob_jwt {
-        Some(jwt) => authn::create_authenticated_request(start_sign_request, jwt)
-            .map_err(|e| ApiError::bad_request(format!("invalid bob_jwt: {e}")))?,
+    // `RedeemSignRequest::bob_jwt`'s own doc comment. When routing through
+    // Trust and no `bob_jwt` was supplied, a self-signed bearer fills in
+    // instead -- Trust's `HTTPAuthMiddleware` requires some credential on
+    // every request even though the node never consults it for this
+    // ticket's own authorization (see `trust_bearer.rs`'s doc comment).
+    let bearer = match (&req.bob_jwt, &state.trust_endpoint) {
+        (Some(jwt), _) => Some(jwt.clone()),
+        (None, Some(_)) => Some(state.trust_identity.bearer_token()),
+        (None, None) => None,
+    };
+    let tonic_request = match &bearer {
+        Some(token) => authn::create_authenticated_request(start_sign_request, token)
+            .map_err(|e| ApiError::bad_request(format!("invalid bearer: {e}")))?,
         None => tonic::Request::new(start_sign_request),
     };
     let response = client

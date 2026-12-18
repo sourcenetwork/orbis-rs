@@ -1,0 +1,108 @@
+# One native trust-api gateway instance, pointed at a live Vera ring and
+# Orbis node, for the example apps' ticket/evidence redemption to route
+# through -- see ../README.md. Copy this to config.yaml, fill in every
+# "FILL IN" value from the live deployment's own operator-supplied
+# material, then run `docker compose up` in this directory.
+#
+# Modeled on trust-api's own `config/native.example.yaml` -- see that
+# file's comments for anything not explained here, and
+# `docs/native-deployment.md`/`docs/native-rings.md` for the full settings
+# reference.
+instance:
+  id: 0
+  count: 1
+
+server:
+  # "0.0.0.0", not "127.0.0.1": this binds inside the container, where
+  # loopback-only would make docker-compose.yml's own port publish
+  # unreachable from the host.
+  host: "0.0.0.0"
+  port: 8080
+  max_concurrent_requests: 128
+  read_timeout: "15s"
+  request_timeout: "45s"
+  write_timeout: "60s"
+  idle_timeout: "60s"
+  cors_enabled: false
+  trusted_proxies: []
+
+native:
+  enabled: true
+  # FILL IN: the live deployment's own Vera RPC endpoint.
+  endpoint: "https://vera.example.com"
+  # FILL IN: both from the live deployment's own operator-supplied
+  # consensus trust material -- see docs/native-rings.md's "Managed
+  # deployments with signed committee changes" for the historical-BLS vs.
+  # `VERA_FINALITY_DIR` modes.
+  trusted_key: ""
+  genesis: ""
+  # FILL IN: the live deployment's own id.
+  deployment: 0
+  worker_dir: "/app/native-workers"
+  passphrase_file: "/app/keys/passphrase"
+  relay_key: "relay"
+  grant_sequence: 0
+
+keys:
+  backend: "file"
+  dir: "/app/keys"
+  passphrase_file: "/app/keys/passphrase"
+  default_key: "relay"
+
+worker:
+  pool_size: 2
+  queue_size: 64
+  worker_prefix: "worker"
+
+auth:
+  enabled: true
+  # The example apps authenticate with a self-signed ES256K bearer JWS
+  # (see each app's own `src/trust_bearer.rs`) -- a pure local signature
+  # check against the DID's own self-certifying public key, no
+  # registration or OpenPubkey involvement needed, so leaving this `true`
+  # with no API keys configured is enough to run them.
+  require_signatures: true
+  api_keys:
+    enabled: false
+  # Native mode rejects `true` here outright -- Vera's own ACP enforcement
+  # is unaffected either way (see docs/native-deployment.md's "Route
+  # scope").
+  acp:
+    enabled: false
+  openpubkey:
+    # Unused by the example apps (none authenticate via OpenPubkey), but
+    # the gateway's config loader still requires a syntactically valid
+    # entry here.
+    trusted_issuers:
+      - issuer: "https://accounts.google.com"
+        client_id: "orbis-example-trust-placeholder"
+
+orbis:
+  enabled: true
+  # FILL IN: the live deployment's own Orbis node gRPC address (host:port,
+  # no scheme) -- this is what the Sign/PRE passthrough forwards to.
+  grpc_addr: "FILL IN host:port"
+
+store:
+  mode: "embedded"
+  schema_mode: "apply"
+  data_dir: "/app/data"
+  p2p:
+    # Keep false -- see docs/native-deployment.md's "Private gateway
+    # deployment limits" for why.
+    enabled: false
+
+rate_limit:
+  enabled: true
+  max_entries: 10000
+  general:
+    requests_per_window: 100
+    window_duration: "1m"
+
+logging:
+  level: "info"
+  format: "json"
+  output: "stdout"
+
+metrics:
+  enabled: false

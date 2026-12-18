@@ -3999,10 +3999,12 @@ dependencies = [
  "async-imap",
  "async-native-tls",
  "axum",
+ "base64 0.22.1",
  "clap",
  "dotenvy",
  "futures",
  "hex",
+ "k256 0.14.0",
  "lettre",
  "orbis-email",
  "orbis-sdk",
@@ -4011,6 +4013,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "vera-crypto",
 ]
 
 [[package]]
@@ -8201,6 +8204,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "hex",
+ "k256 0.14.0",
  "orbis-sdk",
  "orbis-webauthn",
  "p256",
@@ -8209,6 +8213,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "vera-crypto",
 ]
 
 [[package]]
@@ -13520,6 +13525,7 @@ dependencies = [
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
+ "k256 0.14.0",
  "orbis-dev-cluster",
  "orbis-sdk",
  "orbis-zk-ticket-core",
@@ -13533,6 +13539,7 @@ dependencies = [
  "tonic",
  "tower-http",
  "vera-client",
+ "vera-crypto",
 ]
 
 [[package]]

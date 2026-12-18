@@ -1,0 +1,76 @@
+# Stands up a real trust-api native gateway in front of a *live* (already
+# deployed, not locally spun up) Vera ring and Orbis node, so the example
+# apps (`zk-ticket-jwt`, `passkey-sign`, `email-decrypt`) can route their
+# Sign/PRE redemption calls through it instead of needing a direct gRPC
+# endpoint to the node — see ../README.md's "Running against a live
+# network through Trust" section and this directory's own README.md for
+# the full setup.
+#
+# Modeled directly on `docker/docker-compose-vera-integration-test.yml`'s
+# own `trust-keys-init`/`trust-native-workers-init`/`trust` services (see
+# that file's identical comments for why each step exists and why trust-api
+# — privately hosted, unlike vera.rs/defradb.rs — has no `build:` section
+# here); the difference is this file stands alone, pointed at a real
+# deployment's own endpoints instead of a local `docker-compose` cluster,
+# so it drops that file's `depends_on: vera1..4`/shared bridge-network
+# wiring entirely.
+services:
+  # One-shot: imports a specific operator-chosen relay private key into the
+  # file-backed keyring the main `trust` service below will read, via the
+  # `trust-api keys import` subcommand. No network access is needed for
+  # this step at all, so it gets none.
+  trust-keys-init:
+    network_mode: "none"
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:?build or pull a trust-api native image first -- see README.md}
+    entrypoint: ["/app/trust-api"]
+    command: ["keys", "import", "${ORBIS_TRUST_RELAY_KEY_NAME:-relay}", "/secrets/relay-key-hex", "secp256k1"]
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:?copy config.example.yaml, fill it in, and point this at it}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:?set a directory for trust-api's file keyring}:/app/keys
+      - ${ORBIS_TRUST_RELAY_KEY_FILE:?set a file holding the relay's hex-encoded secp256k1 private key}:/secrets/relay-key-hex:ro
+
+  # One-shot: provisions this instance's own native BLS worker identities
+  # into `workers_dir`, which the main `trust` service below expects
+  # already populated. Needs real network access: provisioning a worker
+  # identity round-trips through the live Vera cluster (`native.endpoint`
+  # in config.yaml).
+  trust-native-workers-init:
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:?build or pull a trust-api native image first -- see README.md}
+    entrypoint: ["/app/trust-api"]
+    command: ["init-native-workers"]
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:?copy config.example.yaml, fill it in, and point this at it}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:?set a directory for trust-api's file keyring}:/app/keys
+      - ${ORBIS_TRUST_WORKERS_DIR:?set a directory for trust-api's native worker journals}:/app/native-workers
+    depends_on:
+      trust-keys-init:
+        condition: service_completed_successfully
+
+  trust:
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:?build or pull a trust-api native image first -- see README.md}
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:?copy config.example.yaml, fill it in, and point this at it}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:?set a directory for trust-api's file keyring}:/app/keys
+      - ${ORBIS_TRUST_DATA_DIR:?set a directory for trust-api's embedded identity/audit store}:/app/data
+      - ${ORBIS_TRUST_WORKERS_DIR:?set a directory for trust-api's native worker journals}:/app/native-workers
+    ports:
+      # Published on the host so the example apps' `--trust-endpoint` can
+      # reach it (`http://127.0.0.1:${ORBIS_TRUST_PORT:-8080}`) -- Trust's
+      # HTTP port also serves cleartext h2c gRPC on the same listener, so
+      # no separate gRPC port is needed.
+      - "127.0.0.1:${ORBIS_TRUST_PORT:-8080}:8080"
+    depends_on:
+      trust-keys-init:
+        condition: service_completed_successfully
+      trust-native-workers-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/app/trust-api", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped

@@ -12,6 +12,14 @@ of the root Cargo workspace.
 | [defra-orbis-jwt](defra-orbis-jwt/README.md) | Implemented | Create a key derivation, sign a JWT with it, grant/revoke who may do that via a separate master key — then present it to a real, auto-provisioned defradb node and watch it verify and enforce access itself, no Orbis round trip per request |
 | [zk-ticket-jwt](zk-ticket-jwt/README.md) | Implemented (Sign + PRE) | The same defra-verified-JWT scenario as `defra-orbis-jwt`, but authorized by a single-use, anonymous ZK ticket instead of a plain Orbis-signed JWT — no ACP grant/revoke, no agent identity; issuance and redemption both run as real cryptography in your browser via `crates/zk-ticket/wasm` and snarkjs. Also demonstrates a second, self-contained PRE flow (encrypt a secret, issue a ticket, redeem for the decrypted plaintext — no defradb involved) |
 | [dev](dev/README.md) (`orbis-dev-cluster`) | Implemented | Local Docker native-Vera ring the examples share |
+| [trust](trust/README.md) | Implemented | Not an app — a `docker-compose` setup standing up a real trust-api native gateway in front of a *live* (not local-dev-cluster) Vera ring/Orbis node, so `zk-ticket-jwt`/`passkey-sign`/`email-decrypt` can route their Sign/PRE redemption through `--trust-endpoint` instead of a direct node endpoint |
+
+`zk-ticket-jwt`, `passkey-sign`, and `email-decrypt` each accept an optional
+`--trust-endpoint` for this. `defra-orbis-jwt` does not: its Sign call
+authenticates with a plain bearer JWT and no WebAuthn/email/ticket
+assertion, which is exactly the "relay-JWT" shape trust-api's native
+Sign/PRE passthrough rejects today — see [`trust/README.md`](trust/README.md)
+for why.
 
 Each example owns its Rust application in `src/`, browser assets in `web/`, and
 ACP setup in `policies/`. YubiKey's `src/`, `web/`, and `policies/` are still

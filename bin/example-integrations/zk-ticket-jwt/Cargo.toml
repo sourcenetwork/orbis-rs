@@ -15,6 +15,10 @@ authn = { path = "../../../crates/authn" }
 crypto = { path = "../../../crates/crypto", default-features = false }
 proto = { path = "../../../crates/proto" }
 vera-client = { workspace = true }
+vera-crypto = { workspace = true }
+# Only for `trust_bearer.rs`'s self-signed ES256K bearer -- see that
+# module's own doc comment.
+k256 = { workspace = true }
 # Same sibling-repo situation as `defra-orbis-jwt`'s own identical
 # dependencies and doc comment — see that crate's `Cargo.toml` for why
 # `rev`, not `branch`, and why this isn't a reimplementation risk: this
