@@ -284,6 +284,26 @@ pub trait NetworkTestDriver {
     /// container, so it must be rewritten to the Compose service's own
     /// name/port; native's `p2p_address` is already directly usable as-is.
     fn reporting_peer_address(&self, node_index: usize) -> String;
+
+    /// Endpoint a ticket-redemption Sign/PRE call should connect to --
+    /// `nodes()[0]`'s own gRPC endpoint by default (every scenario's
+    /// behavior before Trust-routing existed), or a Trust gateway
+    /// forwarding to one, when an environment stood one up. A gateway
+    /// forwards the plain gRPC call unmodified; nothing about the ticket
+    /// evidence itself changes, only where the connection goes.
+    fn ticket_redemption_endpoint(&self) -> String {
+        self.nodes()[0].grpc_endpoint.clone()
+    }
+
+    /// Extra bearer token a ticket-redemption call must attach (as a plain
+    /// gRPC `authorization: Bearer <token>` header, e.g. via
+    /// `OrbisClient::submit_sign_with_ticket_and_jwt`) to authenticate to
+    /// [`Self::ticket_redemption_endpoint`] itself -- not part of the
+    /// ticket evidence, which needs no such thing on either path. `None`
+    /// by default (a direct node connection needs no extra auth).
+    fn ticket_redemption_bearer(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Defra-backed PRE scenario access — see `defra_pre_scenario.rs`'s own

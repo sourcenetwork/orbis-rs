@@ -101,9 +101,11 @@ slow-timeout = { period = "120s", terminate-after = 9 }
 # every shard's first defra build eats the full cost; later defra-backed
 # tests in the same shard reuse the local Docker daemon's own layer cache
 # and are fast. Observed timing out at the default 720s ceiling with
-# nothing left over for the actual ring/DKG/PRE test body. Give it the same
+# nothing left over for the actual ring/DKG/PRE/JWT test body. Give every
+# test that provisions `defra: true` (currently these two) the same
 # generous headroom as the upgrade test above rather than fix the cache
-# here.
+# here. `test_defra_verifies_orbis_minted_jwt` hit this exact 720s timeout
+# in CI (shard landed it first) before it had this override.
 [[profile.ci.overrides]]
-filter = 'test(=tests::e2e::defra_pre_scenario::test_defra_backed_pre_end_to_end)'
+filter = 'test(/^tests::e2e::(defra_pre_scenario::test_defra_backed_pre_end_to_end|defra_jwt_scenario::test_defra_verifies_orbis_minted_jwt)$/)'
 slow-timeout = { period = "120s", terminate-after = 9 }

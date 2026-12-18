@@ -32,7 +32,9 @@ use crate::compose::{
     unique_project_name,
 };
 use commonware_codec::Encode;
-use std::{collections::BTreeMap, fs, net::Ipv4Addr, path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap, fs, io, net::Ipv4Addr, path::Path, process::Command, time::Duration,
+};
 use vera_client::VeraClient;
 use vera_harness::cluster::{
     ConsensusPreset, GenesisBuilder, KeySet, NodeConfigBuilder, ValidatorConfig,
@@ -678,17 +680,27 @@ pub fn compose_exit_code(compose_file: &str, project_name: &str, service: &str) 
 
 /// Copy a service's full Compose logs to a local file, overwriting it —
 /// equivalent to the legacy `ContainerNode::retain_logs`/`refresh_logs`.
+/// Fallible rather than panicking: a caller like `VeraTestEnvironment`'s
+/// `Drop` impl may run this while already unwinding from a real test
+/// failure, and panicking again there would abort the process instead of
+/// reporting that failure.
 pub fn compose_save_logs(
     compose_file: &str,
     project_name: &str,
     service: &str,
     destination: &Path,
-) {
+) -> io::Result<()> {
     let output = compose_command(compose_file, project_name)
         .args(["logs", "--no-color", "--no-log-prefix", service])
-        .output()
-        .expect("docker compose logs failed");
-    fs::write(destination, &output.stdout).expect("write service logs");
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "docker compose logs {service} failed (exit {:?}): {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    fs::write(destination, &output.stdout)
 }
 
 impl Drop for VeraTestNetwork {

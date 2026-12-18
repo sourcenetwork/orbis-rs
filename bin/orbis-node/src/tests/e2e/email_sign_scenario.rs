@@ -169,7 +169,14 @@ async fn test_email_authorized_signing() {
     let environment = TestEnvironmentImpl::provision(fixture).await;
     let ring_id = environment.fixture().rings[&ring].id.clone();
     let policy_id = environment.fixture().policies[&key_policy].id.clone();
-    let endpoint = environment.nodes()[0].grpc_endpoint.clone();
+    // `ticket_redemption_endpoint`/`_bearer`: a node's own gRPC endpoint and
+    // no bearer by default, or Trust's gateway and its bearer credential
+    // when `ORBIS_TICKET_REDEMPTION_VIA_TRUST` is set -- see
+    // `trust_gateway.rs`'s module doc comment. Trust's native passthrough
+    // forwards `email_assertion` exactly as it does `zk_ticket_assertion`;
+    // the DKIM evidence itself remains the node's complete authorization.
+    let endpoint = environment.ticket_redemption_endpoint();
+    let bearer = environment.ticket_redemption_bearer();
 
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
 
@@ -198,6 +205,7 @@ async fn test_email_authorized_signing() {
         TO_ADDRESS,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("signing without a policy relationship must fail");
@@ -217,6 +225,7 @@ async fn test_email_authorized_signing() {
         &ring_pk,
         &signing_key,
         FROM_ADDRESS,
+        bearer.as_deref(),
     )
     .await;
 
@@ -232,6 +241,7 @@ async fn test_email_authorized_signing() {
         TO_ADDRESS,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("signing after revoking the authorized relationship must fail");
@@ -259,6 +269,7 @@ async fn test_email_authorized_signing() {
         &ring_pk,
         &signing_key,
         REPLACEMENT_ADDRESS,
+        bearer.as_deref(),
     )
     .await;
 
@@ -266,9 +277,11 @@ async fn test_email_authorized_signing() {
     // not authorize a *different* message, even while the replying
     // address still holds an active grant — isolates this to the
     // challenge-text binding itself, not an incidental policy failure.
-    reject_message_swapped_evidence(&endpoint, &derivation_id, &signing_key).await;
+    reject_message_swapped_evidence(&endpoint, bearer.as_deref(), &derivation_id, &signing_key)
+        .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_signature(
     endpoint: &str,
     derivation_id: &str,
@@ -276,8 +289,9 @@ async fn verify_signature(
     ring_pk: &GroupAffine,
     signing_key: &TestSigningKey,
     from_address: &str,
+    bearer: Option<&str>,
 ) {
-    let signed = sign_with_retry(endpoint, derivation_id, signing_key, from_address).await;
+    let signed = sign_with_retry(endpoint, derivation_id, signing_key, from_address, bearer).await;
     let signature = <SignImpl as ThresholdSigner>::Signature::from_bytes(
         &hex::decode(&signed.signature).expect("Sign signature is hex"),
     )
@@ -298,6 +312,7 @@ async fn sign_with_retry(
     derivation_id: &str,
     signing_key: &TestSigningKey,
     from_address: &str,
+    bearer: Option<&str>,
 ) -> cli_tool::SignResult {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -310,6 +325,7 @@ async fn sign_with_retry(
             TO_ADDRESS,
             None,
             None,
+            bearer,
         )
         .await
         {
@@ -333,6 +349,7 @@ async fn sign_with_retry(
 /// API has no way to produce.
 async fn reject_message_swapped_evidence(
     endpoint: &str,
+    bearer: Option<&str>,
     derivation_id: &str,
     signing_key: &TestSigningKey,
 ) {
@@ -379,7 +396,12 @@ async fn reject_message_swapped_evidence(
         email_assertion: Some(email_assertion),
         zk_ticket_assertion: None,
     };
-    let result = client.start_sign(tonic::Request::new(request)).await;
+    let mut tonic_request = tonic::Request::new(request);
+    if let Some(bearer) = bearer {
+        authn::jwt_builder::add_auth_header(&mut tonic_request, bearer)
+            .expect("attach bearer header");
+    }
+    let result = client.start_sign(tonic_request).await;
     assert!(
         result.is_err(),
         "a reply confirming one message must not authorize signing a different one"

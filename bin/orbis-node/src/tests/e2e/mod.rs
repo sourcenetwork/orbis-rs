@@ -98,6 +98,8 @@ mod policy_generations;
 #[cfg(feature = "vera")]
 mod ring_governance;
 #[cfg(feature = "vera")]
+mod trust_gateway;
+#[cfg(feature = "vera")]
 mod vera_confirmation;
 #[cfg(feature = "vera")]
 mod vera_environment;

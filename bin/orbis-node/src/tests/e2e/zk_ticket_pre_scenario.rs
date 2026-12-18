@@ -393,9 +393,19 @@ async fn test_zk_ticket_authorized_pre() {
     )
     .await;
 
-    let client = orbis_sdk::OrbisClient::connect(environment.nodes()[0].grpc_endpoint.clone())
-        .await
-        .expect("connect to node for zk-ticket PRE");
+    // Routed through a Trust gateway, not a direct node connection, when
+    // `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set -- see
+    // `super::trust_gateway`'s module doc comment and `TicketPreClient`
+    // below. `test_zk_ticket_require_acp_pre` deliberately keeps a direct
+    // connection always: its own `submit_pre_with_ticket_and_jwt` calls
+    // carry an actor's *own* identity JWT, a second, unrelated auth
+    // mechanism that doesn't compose with a gateway's own bearer auth.
+    let client = TicketPreClient::connect(
+        environment.ticket_redemption_endpoint(),
+        environment.ticket_redemption_bearer(),
+    )
+    .await
+    .expect("connect to node for zk-ticket PRE");
 
     // Happy path: a real proof, generated after this run's environment
     // existed, redeemed for real against a real running node, recovering
@@ -909,4 +919,77 @@ async fn test_zk_ticket_require_acp_pre() {
         decrypted, b"zk-ticket require_acp authorized PRE",
         "require_acp=true PRE must recover the original plaintext"
     );
+}
+
+/// Wraps `orbis_sdk::OrbisClient` so `test_zk_ticket_authorized_pre`'s own
+/// call sites keep calling `submit_pre_with_ticket` unchanged, whether or
+/// not this run routes ticket redemption through a Trust gateway: with a
+/// bearer token configured (see
+/// `VeraTestEnvironment::ticket_redemption_bearer`), it dispatches to the
+/// SDK's own `_and_jwt` variant instead (with a fresh ephemeral reader
+/// keypair, exactly as the plain variant generates internally), which
+/// attaches the token as a plain gRPC `authorization` header -- no
+/// different from any other bearer-authenticated call the SDK already
+/// supports.
+struct TicketPreClient {
+    client: orbis_sdk::OrbisClient,
+    bearer: Option<String>,
+}
+
+impl TicketPreClient {
+    async fn connect(endpoint: String, bearer: Option<String>) -> orbis_sdk::Result<Self> {
+        Ok(Self {
+            client: orbis_sdk::OrbisClient::connect(endpoint).await?,
+            bearer,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn submit_pre_with_ticket(
+        &self,
+        chain_id: String,
+        ring_pk: String,
+        object_id: String,
+        derivation: Option<Vec<u8>>,
+        salt: Option<String>,
+        valid_window_start: Option<u64>,
+        valid_window_end: Option<u64>,
+        ticket: &ZkTicket,
+        restrictions: PreTicketRestrictions,
+    ) -> orbis_sdk::Result<Vec<u8>> {
+        match &self.bearer {
+            Some(token) => {
+                self.client
+                    .submit_pre_with_ticket_and_jwt(
+                        chain_id,
+                        ring_pk,
+                        object_id,
+                        derivation,
+                        salt,
+                        valid_window_start,
+                        valid_window_end,
+                        ticket,
+                        restrictions,
+                        token,
+                        None,
+                    )
+                    .await
+            }
+            None => {
+                self.client
+                    .submit_pre_with_ticket(
+                        chain_id,
+                        ring_pk,
+                        object_id,
+                        derivation,
+                        salt,
+                        valid_window_start,
+                        valid_window_end,
+                        ticket,
+                        restrictions,
+                    )
+                    .await
+            }
+        }
+    }
 }

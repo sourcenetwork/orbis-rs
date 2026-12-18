@@ -155,7 +155,10 @@ async fn test_email_authorized_pre_decryption() {
     let environment = TestEnvironmentImpl::provision(fixture).await;
     let ring_id = environment.fixture().rings[&ring].id.clone();
     let policy_id = environment.fixture().policies[&document_policy].id.clone();
-    let endpoint = environment.nodes()[0].grpc_endpoint.clone();
+    // See `email_sign_scenario.rs`'s identical comment on
+    // `ticket_redemption_endpoint`/`_bearer`.
+    let endpoint = environment.ticket_redemption_endpoint();
+    let bearer = environment.ticket_redemption_bearer();
     let chain_id = environment.chain_id();
 
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
@@ -185,6 +188,7 @@ async fn test_email_authorized_pre_decryption() {
         None,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("decrypting without a policy relationship must fail");
@@ -207,6 +211,7 @@ async fn test_email_authorized_pre_decryption() {
         &stored.object_id,
         &signing_key,
         FROM_ADDRESS,
+        bearer.as_deref(),
     )
     .await;
     assert_eq!(
@@ -235,6 +240,7 @@ async fn test_email_authorized_pre_decryption() {
         None,
         None,
         None,
+        bearer.as_deref(),
     )
     .await
     .expect_err("decrypting after revoking the authorized relationship must fail");
@@ -262,6 +268,7 @@ async fn test_email_authorized_pre_decryption() {
         &stored.object_id,
         &signing_key,
         REPLACEMENT_ADDRESS,
+        bearer.as_deref(),
     )
     .await;
     assert_eq!(
@@ -276,9 +283,16 @@ async fn test_email_authorized_pre_decryption() {
     // challenge-text binding itself (which necessarily covers `rdr_pk`),
     // not an incidental policy failure. Mirrors
     // `email_sign_scenario.rs`'s message-swap check.
-    reject_reader_key_swapped_evidence(&endpoint, &stored.object_id, &signing_key).await;
+    reject_reader_key_swapped_evidence(
+        &endpoint,
+        bearer.as_deref(),
+        &stored.object_id,
+        &signing_key,
+    )
+    .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn decrypt_with_retry(
     endpoint: &str,
     chain_id: &str,
@@ -286,6 +300,7 @@ async fn decrypt_with_retry(
     object_id: &str,
     signing_key: &TestSigningKey,
     from_address: &str,
+    bearer: Option<&str>,
 ) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -301,6 +316,7 @@ async fn decrypt_with_retry(
             None,
             None,
             None,
+            bearer,
         )
         .await
         {
@@ -324,6 +340,7 @@ async fn decrypt_with_retry(
 /// a request `orbis-sdk`'s own honest API has no way to produce.
 async fn reject_reader_key_swapped_evidence(
     endpoint: &str,
+    bearer: Option<&str>,
     object_id: &str,
     signing_key: &TestSigningKey,
 ) {
@@ -372,19 +389,34 @@ async fn reject_reader_key_swapped_evidence(
         salt: None,
         valid_window: None,
         document: None,
-        // Deliberately omitted: `resolve_request_auth` (and therefore the
-        // email challenge-text check this test targets) runs and short-
-        // circuits with `?` before `authenticate_pre_request` ever reads
-        // this field — see that function's own body — so leaving it unset
-        // doesn't change why this request fails.
-        rdr_pk_signature: None,
+        // Placeholder, not a real signature: `resolve_request_auth` (and
+        // therefore the email challenge-text check this test targets) runs
+        // and short-circuits with `?` before `authenticate_pre_request`
+        // ever reads this field — see that function's own body — so its
+        // content doesn't change why this request fails against the node
+        // directly. It still has to be *present*, though: Trust's native
+        // passthrough validates every `StartPreRequest`'s shape before
+        // forwarding (`validatePreEvidence` in trust-api's
+        // `native_orbis_evidence.go` -- every PRE request needs this field
+        // regardless of auth path), so leaving it unset would make the
+        // Trust-routed run of this test fail one step earlier, for an
+        // unrelated reason, than the direct-to-node run.
+        rdr_pk_signature: Some(proto::v0::pre::ReaderAuthorizationSignature {
+            challenge: vec![0u8; 32],
+            response: vec![0u8; 32],
+        }),
         audit_target_object_id: None,
         webauthn_assertion: None,
         email_assertion: Some(email_assertion),
         zk_ticket_assertion: None,
     };
+    let mut tonic_request = tonic::Request::new(request);
+    if let Some(bearer) = bearer {
+        authn::jwt_builder::add_auth_header(&mut tonic_request, bearer)
+            .expect("attach bearer header");
+    }
     let status = client
-        .start_pre(tonic::Request::new(request))
+        .start_pre(tonic_request)
         .await
         .expect_err("a reply confirming one reader key must not authorize PRE for a different one");
     assert_eq!(
