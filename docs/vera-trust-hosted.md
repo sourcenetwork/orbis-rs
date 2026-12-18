@@ -109,10 +109,20 @@ curves; changing these pins does not establish a passing deployment.
 Set `VERA_FINALITY_DIR` on the Orbis processes and on Trust to an absolute
 read-only directory provisioned by the deployment operator. Supply the
 same `anchor.json`, `mldsa65-activation.json` and `evidence/` files on
-each host. The [Vera client guide](https://github.com/sourcenetwork/vera.rs/blob/376d17d86ac2700b90b0c69cf7f993c56123f897/crates/vera-client/README.md#managed-service-finality)
+each host. The [Vera client guide](https://github.com/sourcenetwork/vera.rs/blob/a7ecc234ad76a7370a4a47b1084bc8025599408f/crates/vera-client/README.md#managed-service-finality)
 describes the layout. Both the historical key and genesis must match
-Orbis configuration. Stage successor evidence and reopen the clients
-before the loaded committees expire. If no directory is configured, the
+Orbis configuration.
+
+After activation, keep the evidence directory current. Mount the validator's
+committee evidence read-only or atomically stage each complete successor
+file on every service host. Orbis verifies new committees in order when
+a read needs them. A missing or invalid proof blocks that read. After
+repairing the evidence, retry the read. Changing the anchor or activation
+pin requires restarting the service.
+
+The hosted Trust fixture still uses its separately pinned verifier. Restart
+that gateway with staged evidence before its loaded committees expire.
+If no directory is configured, the
 clients verify historical BLS certificates only.
 
 This selects how Orbis checks the authority behind a permission, ring
