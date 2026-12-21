@@ -82,6 +82,38 @@ document --relation reader`).
 
 Press Ctrl-C on the `up` process to tear the cluster down.
 
+### `--with-trust`: also route through a local Trust gateway
+
+```sh
+cargo run -p orbis-dev-cluster -- up --with-trust
+```
+
+Also starts a real trust-api native gateway (`test_support::TrustGateway`)
+pointed at this same cluster — same mechanism
+[`bin/orbis-node/src/tests/e2e/vera_environment.rs`](../../orbis-node/src/tests/e2e/vera_environment.rs)
+uses for its own `ORBIS_TICKET_REDEMPTION_VIA_TRUST` tests, just reachable
+from a manual `cargo run`. Needs a trust-api native image, built on demand
+against `docker/TRUST_REF`'s pinned revision the first time — and since
+`trust-api` is a **private** repo, that on-demand build needs a credential
+of its own: export `ORBIS_TRUST_GITHUB_TOKEN` (a GitHub token with read
+access to `sourcenetwork/trust-api`) before running `up --with-trust`, or
+it fails with a `could not read Username for 'https://github.com'` git
+error. Prefer not to hand a token to `docker build`? Build the image
+yourself from an already-authenticated local `trust-api` checkout instead
+(same command as [`../trust/README.md`](../trust/README.md)'s setup step
+1) and export `ORBIS_TRUST_IMAGE` — this skips the on-demand build (and
+the token) entirely.
+
+`up`'s printed summary includes the Trust endpoint, and every example
+command that supports `--trust-endpoint` (`passkey-sign`, `email-decrypt`,
+`zk-ticket-jwt`) is printed with it already added — `defra-orbis-jwt` is
+printed unchanged, with a note why (its Sign call doesn't fit Trust's
+passthrough; see `../trust/README.md`). Unlike the live-network setup in
+`../trust/`, there's no `config.yaml` to fill in here — this cluster's own
+genesis/trusted key/endpoint are used automatically, the same way
+`native_admin::derive_admin_keys` already derives them for every other
+admin operation `up` performs.
+
 ## What it does
 
 Ported (not imported — that code is `#[cfg(test)]`-private to `orbis-node`)

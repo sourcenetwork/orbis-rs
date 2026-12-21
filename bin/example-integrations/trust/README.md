@@ -99,11 +99,13 @@ it doesn't have one today.
 
    ```sh
    cargo run -p zk-ticket-jwt -- \
-     --orbis-endpoint <unused when --trust-endpoint is set, but still required> \
      --trust-endpoint http://127.0.0.1:8080 \
      --rpc-url <chain RPC URL> --policy-id <policy id> --ring-id <ring id> \
      --ring-pk <ring pk> --chain-id <chain id>
    ```
+
+   (`--orbis-endpoint` keeps its default and is unused once
+   `--trust-endpoint` is set, so it's safe to leave out entirely here.)
 
    Same `--trust-endpoint http://127.0.0.1:8080` flag works for
    `passkey-sign`/`email-decrypt`. Admin operations in every app (creating

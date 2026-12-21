@@ -32,6 +32,14 @@ bulletin = { path = "../bulletin", default-features = false, features = ["vera-g
 vera-client = { workspace = true, optional = true }
 vera-harness = { workspace = true, optional = true }
 vera-node = { workspace = true, optional = true }
+# Only for `trust_network.rs`'s `TrustGateway` -- see that module's own
+# doc comment.
+vera-domain = { workspace = true, optional = true }
+vera-crypto = { workspace = true, optional = true }
+k256 = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+alloy-primitives = { version = "1", optional = true }
 
 [features]
 default = ["cosmos"]
@@ -40,7 +48,18 @@ default = ["cosmos"]
 # `test-support = { path = "..." }` dev-dependencies (no `default-features =
 # false`) keep getting it without a Cargo.toml change on their side.
 cosmos = ["common/cosmos", "dep:bs58", "dep:bulletin"]
-vera = ["dep:commonware-codec", "dep:vera-client", "dep:vera-harness", "dep:vera-node"]
+vera = [
+    "dep:commonware-codec",
+    "dep:vera-client",
+    "dep:vera-harness",
+    "dep:vera-node",
+    "dep:vera-domain",
+    "dep:vera-crypto",
+    "dep:k256",
+    "dep:base64",
+    "dep:reqwest",
+    "dep:alloy-primitives",
+]
 
 [[test]]
 name = "blockchain_vera_go"

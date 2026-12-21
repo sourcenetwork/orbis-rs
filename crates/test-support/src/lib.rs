@@ -67,3 +67,8 @@ pub use vera_network::{
     compose_build, compose_discover_endpoint, compose_exit_code, compose_kill, compose_save_logs,
     compose_start, compose_stop, compose_up,
 };
+
+#[cfg(all(unix, feature = "vera"))]
+mod trust_network;
+#[cfg(all(unix, feature = "vera"))]
+pub use trust_network::TrustGateway;

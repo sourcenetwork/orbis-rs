@@ -53,9 +53,10 @@ cargo run -p passkey-sign -- \
 ```
 
 See [`../trust/README.md`](../trust/README.md) for what you need to stand
-one up and point it at the live ring. `--orbis-endpoint` is still required
-(unused once `--trust-endpoint` is set, but the flag has no default). This
-app mints its own throwaway secp256k1 identity at startup
+one up and point it at the live ring. `--orbis-endpoint` is unused once
+`--trust-endpoint` is set (it keeps its default, so you don't need to pass
+it at all in that mode). This app mints its own throwaway secp256k1
+identity at startup
 (`src/trust_bearer.rs`) and self-signs a short-lived bearer JWS to satisfy
 Trust's own request auth — no separate credential to provision on Trust's
 side for this app; the WebAuthn evidence itself remains the node's

@@ -82,8 +82,10 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:8789")]
     addr: String,
     /// orbis-node gRPC endpoint to forward ticket-authorized Sign requests
-    /// to.
-    #[arg(long, env = "ORBIS_ENDPOINT")]
+    /// to. Unused once `--trust-endpoint` is set (redemption goes there
+    /// instead) -- defaulted, like its sibling example apps' own identical
+    /// flag, so it's never actually mandatory in that mode.
+    #[arg(long, env = "ORBIS_ENDPOINT", default_value = "http://127.0.0.1:50051")]
     orbis_endpoint: String,
     /// Chain RPC URL printed by `orbis-dev-cluster -- up`.
     #[arg(long, env = "ORBIS_RPC_URL")]

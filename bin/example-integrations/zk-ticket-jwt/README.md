@@ -133,10 +133,11 @@ gateway's Sign/PRE passthrough instead of connecting to `--orbis-endpoint`
 directly — useful when the browser/this backend has no direct network
 path to the node, only to Trust. See
 [`../trust/README.md`](../trust/README.md) for what you need to stand one
-up and point it at the live ring. `--orbis-endpoint` is still required
-(admin calls — creating a derivation, registering ticket auth, granting
-ACP — always go straight through `--rpc-url`'s `VeraClient`, never through
-Trust); only ticket redemption's own endpoint choice changes.
+up and point it at the live ring. `--orbis-endpoint` is unused once
+`--trust-endpoint` is set (it keeps its default, so you don't need to pass
+it at all in that mode); admin calls — creating a derivation, registering
+ticket auth, granting ACP — always go straight through `--rpc-url`'s
+`VeraClient`, never through Trust, regardless.
 
 This app mints its own throwaway secp256k1 identity at startup
 (`src/trust_bearer.rs`) and self-signs a short-lived bearer JWS to satisfy

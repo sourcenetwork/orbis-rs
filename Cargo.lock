@@ -7781,6 +7781,7 @@ dependencies = [
  "vera-crypto",
  "vera-domain",
  "vera-harness",
+ "vera-modules",
 ]
 
 [[package]]
@@ -11223,15 +11224,19 @@ dependencies = [
 name = "test-support"
 version = "0.0.2"
 dependencies = [
+ "alloy-primitives",
  "async-trait",
+ "base64 0.22.1",
  "bs58",
  "bulletin",
  "common",
  "commonware-codec",
  "cosmrs",
  "hex",
+ "k256 0.14.0",
  "prost 0.14.4",
  "proto",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "serial_test",
@@ -11240,6 +11245,8 @@ dependencies = [
  "tokio",
  "tonic",
  "vera-client",
+ "vera-crypto",
+ "vera-domain",
  "vera-harness",
  "vera-node",
 ]
