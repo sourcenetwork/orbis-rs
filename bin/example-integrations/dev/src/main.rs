@@ -611,10 +611,13 @@ fn print_summary(
         );
         println!("  2) Save a fresh request (needs jq; a used operation_id can't be reused):");
         println!(
-            "       op_id=$(trust-api-client --api-url {trust_endpoint} native new-operation-id | jq -r .operation_id)\n\
-       jq -n --arg id \"$op_id\" '{{operation_id: $id, object: {{kind: \"key_derivation\", payload: {{\n\
-         ring_id: \"{ring_id}\", derivation: \"my-new-derivation\",\n\
-         policy_id: \"{policy_id}\", resource: \"key\", permission: \"sign\"}}}}}}' > store-derivation.json"
+            "       op_id=$(trust-api-client --api-url {trust_endpoint} native new-operation-id | jq -r .operation_id)"
+        );
+        println!(
+            "       jq -n --arg id \"$op_id\" '{{operation_id: $id, object: {{kind: \"key_derivation\", \
+             payload: {{ring_id: \"{ring_id}\", derivation: \"my-new-derivation\", \
+             policy_id: \"{policy_id}\", resource: \"key\", permission: \"sign\"}}}}}}' \
+             > store-derivation.json"
         );
         println!(
             "  3) trust-api-client --api-url {trust_endpoint} native orbis objects store-derivation.json"
