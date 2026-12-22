@@ -40,6 +40,16 @@ k256 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 alloy-primitives = { version = "1", optional = true }
+# Only for `trust_network.rs`'s `TrustGateway::orbis_relay_did` -- same
+# fixed-seed `JwtSigner::from_seed` convention `vera_trust_gateway/mod.rs`
+# (bin/orbis-node) already uses for this kind of test-fixture relay
+# identity.
+authn = { path = "../authn", optional = true }
+# Only for `trust_network.rs`'s `TrustGateway::orbis_relay_did` -- mirrors
+# the SHA-256-then-seed step Trust's own `ed25519Algo.Generate`
+# (`internal/keys/manager.go`) applies to any ed25519 key it imports or
+# generates; see that function's own doc comment.
+sha2 = { workspace = true, optional = true }
 
 [features]
 default = ["cosmos"]
@@ -59,6 +69,8 @@ vera = [
     "dep:base64",
     "dep:reqwest",
     "dep:alloy-primitives",
+    "dep:authn",
+    "dep:sha2",
 ]
 
 [[test]]

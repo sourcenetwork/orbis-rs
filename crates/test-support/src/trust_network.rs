@@ -21,17 +21,18 @@
 //! fixture, which proves this same shape end-to-end without a human in the
 //! loop.
 //!
-//! Brought up as three more Compose services (`trust-keys-init`,
-//! `trust-native-workers-init`, `trust`) on the *same* project a caller's
-//! own [`VeraTestNetwork`] already created -- joining its bridge network,
-//! replaying its env var set (see [`VeraTestNetwork::bring_up_services`]'s
-//! own doc comment for why that replay matters), torn down by that same
-//! project's `Drop` impl. No new low-level Compose plumbing:
-//! [`VeraTestNetwork`]'s already-generic `build_service`/
-//! `bring_up_services`/`discover_endpoint` cover it. All three containers
-//! are still required even with no admin traffic: trust-api's native
-//! server unconditionally opens its relay key from the keyring and its
-//! worker-pool journals at startup, before any request ever arrives.
+//! Brought up as four more Compose services (`trust-keys-init`,
+//! `trust-orbis-relay-key-init`, `trust-native-workers-init`, `trust`) on
+//! the *same* project a caller's own [`VeraTestNetwork`] already created --
+//! joining its bridge network, replaying its env var set (see
+//! [`VeraTestNetwork::bring_up_services`]'s own doc comment for why that
+//! replay matters), torn down by that same project's `Drop` impl. No new
+//! low-level Compose plumbing: [`VeraTestNetwork`]'s already-generic
+//! `build_service`/`bring_up_services`/`discover_endpoint` cover it. All
+//! four containers are still required even with no admin traffic:
+//! trust-api's native server unconditionally opens both relay keys from
+//! the keyring and its worker-pool journals at startup, before any
+//! request ever arrives.
 //!
 //! This driver's HTTP bearer-auth identity is a fixed, dedicated secp256k1
 //! keypair of its own, unrelated to a caller's own delegation identity --
@@ -69,6 +70,7 @@ use crate::VeraTestNetwork;
 use alloy_primitives::B256;
 use base64::Engine as _;
 use k256::ecdsa::{signature::Signer, Signature, SigningKey as Secp256k1SigningKey};
+use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -79,6 +81,18 @@ use vera_domain::ConsensusPublicKey;
 /// Test-only key material, never used anywhere real material is kept.
 const RELAY_PRIVATE_KEY_BYTE: u8 = 0x2a;
 const RELAY_KEY_NAME: &str = "relay";
+/// Fixed seed for Trust's *other* relay identity -- Ed25519, provisioned at
+/// `instance.OrbisRelayKey` and used by `internal/orbis/client.go`'s
+/// `Client.authorize` to mint the relay JWT backing native mode's
+/// `/vera/v1/orbis/sign` (`internal/service/native_orbis_sign.go` in
+/// trust-api) -- the same mechanism the legacy gateway profile's
+/// `TrustService.StartOrbisSign` has always used, entirely separate from
+/// the secp256k1 admin relay above. A distinct byte from
+/// `RELAY_PRIVATE_KEY_BYTE`, matching
+/// `vera_trust_gateway/mod.rs`'s own `[43; 32]` convention for this same
+/// kind of test-fixture identity. Test-only key material, never used
+/// anywhere real material is kept.
+const ORBIS_RELAY_PRIVATE_KEY_BYTE: u8 = 0x2b;
 /// openpubkey's own published demo Google OAuth client -- not a secret
 /// (its client secret is public too; see `providers::GetDefaultGoogleOpOptions`
 /// in `github.com/openpubkey/openpubkey@v0.28.0/providers/google.go`), and
@@ -169,6 +183,11 @@ impl TrustGateway {
             &relay_key_path,
             hex::encode([RELAY_PRIVATE_KEY_BYTE; 32]).as_bytes(),
         );
+        let orbis_relay_key_path = root.path().join("orbis-relay-key-hex");
+        write_owner_only(
+            &orbis_relay_key_path,
+            hex::encode([ORBIS_RELAY_PRIVATE_KEY_BYTE; 32]).as_bytes(),
+        );
 
         let validator_endpoint = format!(
             "http://{}:{}",
@@ -213,9 +232,18 @@ impl TrustGateway {
                 "ORBIS_TRUST_RELAY_KEY_FILE".to_string(),
                 relay_key_path.display().to_string(),
             ),
+            (
+                "ORBIS_TRUST_ORBIS_RELAY_KEY_FILE".to_string(),
+                orbis_relay_key_path.display().to_string(),
+            ),
         ];
         cluster.bring_up_services(
-            &["trust-keys-init", "trust-native-workers-init", "trust"],
+            &[
+                "trust-keys-init",
+                "trust-orbis-relay-key-init",
+                "trust-native-workers-init",
+                "trust",
+            ],
             &extra_env,
         );
 
@@ -277,6 +305,30 @@ impl TrustGateway {
             key.verifying_key().to_sec1_bytes().as_ref(),
         )
         .unwrap()
+    }
+
+    /// Canonical DID of Trust's *other* fixed relay signing key -- the
+    /// Ed25519 identity native mode's `/vera/v1/orbis/sign` signs with
+    /// (see this module's const doc comment on
+    /// `ORBIS_RELAY_PRIVATE_KEY_BYTE`). Callable before
+    /// `start` for the same reason `relay_did` is: this key is fixed, not
+    /// chain-derived. A ring must list this DID in its own
+    /// `trusted_auth_relay_dids` before the node will accept a token Trust
+    /// mints with it.
+    ///
+    /// Trust's `keys import ... ed25519` (and its own auto-generate path)
+    /// both go through Cosmos SDK's `ed25519Algo.Generate`
+    /// (`internal/keys/manager.go`), which is `GenPrivKeyFromSecret`:
+    /// SHA-256 the given bytes, *then* use that as the Ed25519 seed -- it
+    /// never treats an imported hex string as a literal seed. This SHA-256
+    /// step has to be replayed here too, or this predicts the DID of a key
+    /// Trust never actually has (confirmed by a live `/vera/v1/orbis/sign`
+    /// call: without it, the node correctly rejects the relay JWT as an
+    /// untrusted issuer, since the ring's `trusted_auth_relay_dids` then
+    /// names a DID nothing signs with).
+    pub fn orbis_relay_did() -> String {
+        let seed = Sha256::digest([ORBIS_RELAY_PRIVATE_KEY_BYTE; 32]).into();
+        authn::jwt_builder::JwtSigner::from_seed(seed).did_uri
     }
 
     /// A fresh short-lived bearer JWS, minted fresh per call (10-minute

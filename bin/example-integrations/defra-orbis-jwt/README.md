@@ -82,6 +82,38 @@ immediately, even though the JWT itself is still unexpired. That's the
 whole point: Orbis authorizes minting the credential; defra decides, live,
 every time, what it's actually allowed to do.
 
+## Running against a live network through Trust
+
+Add `--trust-endpoint <url>` to route [`sign`] through a real
+[trust-api](https://github.com/sourcenetwork/trust-api) native gateway
+instead of connecting to `--orbis-endpoint` directly:
+
+```sh
+cargo run -p defra-orbis-jwt -- \
+  --rpc-url <chain RPC URL> --policy-id <policy id> --ring-id <ring id> \
+  --ring-pk <ring pk> --trust-endpoint http://127.0.0.1:8080
+```
+
+See [`../trust/README.md`](../trust/README.md) for what you need to stand
+one up and point it at the live ring. `--orbis-endpoint` is unused once
+`--trust-endpoint` is set.
+
+Unlike `passkey-sign`/`email-decrypt`/`zk-ticket-jwt`, this app carries no
+WebAuthn/email/ticket assertion for Trust's own Sign/PRE passthrough to
+forward — it just has an agent key with an ordinary ACP grant, the same
+shape any direct-to-node caller uses. So instead of that passthrough, it
+calls Trust's existing, general-purpose `/vera/v1/orbis/sign`: [`sign`]
+mints a short-lived bearer (see [`trust_bearer`], signed by the same
+`InMemoryEd25519Signer` [`grant`] gave ACP `signer` access to) just to
+authenticate to Trust, and Trust resolves that bearer's `iss` as the actor
+and mints the relay JWT the node's ACP check actually sees — via
+`internal/orbis/client.go`'s `Client.authorize`, the same mechanism the
+legacy (non-native) gateway profile's `StartOrbisSign` has always used.
+This needs the live ring's own `trusted_auth_relay_dids` to list this
+gateway's Ed25519 relay DID (`trust-api orbis relay-did` prints it;
+`orbis-dev-cluster --with-trust` sets this automatically for its own local
+ring) — without it, the node rejects the relay-minted token outright.
+
 ## Revocation: two levers, not one
 
 `/api/revoke` and `/api/defra/revoke` both exist, and they do *not* do the

@@ -82,6 +82,12 @@ orbis:
   # FILL IN: the live deployment's own Orbis node gRPC address (host:port,
   # no scheme) -- this is what the Sign/PRE passthrough forwards to.
   grpc_addr: "FILL IN host:port"
+  # No further flag needed: setting `orbis.enabled` also provisions Trust's
+  # relay key and mounts `/vera/v1/orbis/sign` -- the route
+  # `defra-orbis-jwt --trust-endpoint` uses. See docs/native-deployment.md's
+  # "Route scope" for the full mechanism, including the per-ring
+  # `trusted_auth_relay_dids` entry this relay key's DID must be added to
+  # before the node will honor a token Trust mints with it.
 
 store:
   mode: "embedded"

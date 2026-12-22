@@ -390,9 +390,15 @@ async fn up(
             .await?;
 
     println!("Authorizing nodes and creating the ring (threshold {threshold})...");
-    let ring_id =
-        native_admin::register_and_create_ring(&client, &keys, &policy_id, &nodes, threshold)
-            .await?;
+    let ring_id = native_admin::register_and_create_ring(
+        &client,
+        &keys,
+        &policy_id,
+        &nodes,
+        threshold,
+        with_trust.then(|| vec![TrustGateway::orbis_relay_did()]),
+    )
+    .await?;
 
     println!("Triggering DKG...");
     let mut dkg_client = DkgServiceClient::connect(nodes[0].grpc_endpoint.clone())
@@ -532,19 +538,12 @@ fn print_summary(
         // section. `--rpc-url`/`--policy-id`/`--ring-id`/`--ring-pk` stay:
         // admin calls (creating a derivation, registering ticket auth,
         // granting ACP) always go straight through `--rpc-url`'s
-        // `VeraClient`, never through Trust. `defra-orbis-jwt` never gets
-        // `--trust-endpoint` at all: its Sign call uses the plain-bearer-
-        // JWT shape trust-api's native passthrough rejects outright -- see
-        // `../trust/README.md`.
+        // `VeraClient`, never through Trust.
         println!("  cargo run -p passkey-sign -- --chain-id {chain_id} --trust-endpoint {trust_endpoint}");
         println!("  cargo run -p email-decrypt -- --chain-id {chain_id} --trust-endpoint {trust_endpoint}");
         println!(
-            "  cargo run -p defra-orbis-jwt -- --orbis-endpoint {} --rpc-url {rpc_url} \
-             --policy-id {policy_id} --ring-id {ring_id} --ring-pk {ring_pk}",
-            nodes[0].grpc_endpoint
-        );
-        println!(
-            "    (defra-orbis-jwt has no --trust-endpoint of its own -- see ../trust/README.md)"
+            "  cargo run -p defra-orbis-jwt -- --rpc-url {rpc_url} --policy-id {policy_id} \
+             --ring-id {ring_id} --ring-pk {ring_pk} --trust-endpoint {trust_endpoint}"
         );
         println!(
             "  cargo run -p zk-ticket-jwt -- --rpc-url {rpc_url} --policy-id {policy_id} \

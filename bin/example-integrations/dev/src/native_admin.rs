@@ -254,6 +254,12 @@ pub use test_support::NodeInfo;
 /// Registers `policy_id` as a `ring_policy` ACP object, grants `creator` to
 /// the admin actor, authorizes every node in `nodes` for that policy, then
 /// creates the ring. Returns the new ring's id.
+///
+/// `trusted_auth_relay_dids` is the ring's own on-chain allowlist for a
+/// zero-assertion Sign/PRE relay-delegated actor JWT (`authn::resolve_actor_id`
+/// in `crates/authn`); passing `Some(vec![TrustGateway::orbis_relay_did()])`
+/// here, rather than after the fact, is required -- this field has no
+/// `_by_acp` update message, so it can only ever be set at creation time.
 #[allow(clippy::too_many_arguments)]
 pub async fn register_and_create_ring(
     client: &VeraClient,
@@ -261,6 +267,7 @@ pub async fn register_and_create_ring(
     policy_id: &str,
     nodes: &[NodeInfo],
     threshold: u32,
+    trusted_auth_relay_dids: Option<Vec<String>>,
 ) -> Result<String> {
     let policy = policy_bytes(policy_id)?;
     let registered = client
@@ -343,7 +350,7 @@ pub async fn register_and_create_ring(
         current_version: 0,
         requires_pet: false,
         nonce: [2; 32],
-        trusted_auth_relay_dids: None,
+        trusted_auth_relay_dids,
         reporting: ReportingConfig::default(),
         pre_share_endpoints: Vec::new(),
     };

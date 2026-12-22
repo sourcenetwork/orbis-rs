@@ -2,9 +2,9 @@
 
 Stands up a real [trust-api](https://github.com/sourcenetwork/trust-api)
 native gateway in front of a **live** Vera ring and Orbis node (not
-`orbis-dev-cluster`'s local one), so `zk-ticket-jwt`, `passkey-sign`, and
-`email-decrypt` can reach `--trust-endpoint` instead of needing a direct
-gRPC endpoint to the node — see trust-api's
+`orbis-dev-cluster`'s local one), so `zk-ticket-jwt`, `passkey-sign`,
+`email-decrypt`, and `defra-orbis-jwt` can reach `--trust-endpoint` instead
+of needing a direct gRPC endpoint to the node — see trust-api's
 [`docs/native-deployment.md`](https://github.com/sourcenetwork/trust-api/blob/main/docs/native-deployment.md)
 ("Route scope") for the Sign/PRE passthrough this relies on, and each
 app's own README for the exact flag.
@@ -21,15 +21,19 @@ self-signed bearer each app mints itself — see its own `src/trust_bearer.rs`)
 on every request, used only for Trust's audit/rate-limiting, never for the
 on-chain/node-side decision.
 
-**`defra-orbis-jwt` is deliberately not wired for this.** Its Sign call
-(`orbis_sdk::OrbisClient::submit_sign_with_jwt`) authenticates by sending a
-*plain* bearer JWT with none of `webauthn_assertion`/`email_assertion`/
-`zk_ticket_assertion` set — exactly the "relay-JWT path" trust-api's native
-passthrough explicitly rejects
-(`internal/service/native_orbis_evidence.go`'s `requireValidAssertionCombination`
-returns an error when none of the three is present). Routing that flow
-through Trust would need trust-api to grow a new relay-JWT-forwarding mode;
-it doesn't have one today.
+**`defra-orbis-jwt` works too, but through a different, pre-existing
+route.** It has no WebAuthn/email/ticket assertion to carry at all — just
+an agent key with an ordinary ACP grant — so it calls Trust's existing
+`/vera/v1/orbis/sign` instead: it authenticates to Trust with a
+short-lived bearer signed by that same agent key, and Trust (via
+`internal/orbis/client.go`'s `Client.authorize`) mints the relay JWT the
+node's ACP check actually sees — the same mechanism the legacy (non-native)
+gateway profile's `StartOrbisSign` has always used, just reachable here
+through a small native-mode-only route since that full service isn't
+mounted in native mode. This needs the live ring's own
+`trusted_auth_relay_dids` to list this gateway's Ed25519 relay DID
+(`trust-api orbis relay-did` prints it) — see
+docs/native-deployment.md's "Route scope" for the full mechanism.
 
 ## Setup
 
@@ -108,12 +112,14 @@ it doesn't have one today.
    `--trust-endpoint` is set, so it's safe to leave out entirely here.)
 
    Same `--trust-endpoint http://127.0.0.1:8080` flag works for
-   `passkey-sign`/`email-decrypt`. Admin operations in every app (creating
-   a derivation, registering ticket auth, granting/revoking ACP) are
-   unaffected — they keep going directly through `--rpc-url`'s `VeraClient`
-   regardless of `--trust-endpoint`, since Trust's native passthrough has
-   no relay-asserted path for those (see "What this does, and doesn't,
-   give you" above).
+   `passkey-sign`/`email-decrypt`/`defra-orbis-jwt` (the latter needs the
+   live ring's `trusted_auth_relay_dids` to list this gateway's relay DID
+   too — see "What this does, and doesn't, give you" above). Admin
+   operations in every app
+   (creating a derivation, registering ticket auth, granting/revoking ACP)
+   are unaffected — they keep going directly through `--rpc-url`'s
+   `VeraClient` regardless of `--trust-endpoint`, since Trust's native
+   passthrough has no relay-asserted path for those.
 
 ## Tearing down
 
