@@ -494,17 +494,29 @@ pub async fn register_document(
 /// `KeyDerivation`'s or `Document`'s own id, already `register_object`'d.
 /// Same submit-then-confirm shape as [`register_key_derivation`]; the
 /// native module's own authority check requires the caller to be either
-/// that object's registered ACP owner (whoever's DID issued its
-/// `register_object` call, here always `keys.actor`) or an actor the
-/// object's policy separately grants `update_zk_ticket_auth` on (see
-/// [`grant_relationship`] and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater`
-/// relation) — not a bare creator-field comparison. This call always signs
-/// as `keys.worker`/`keys.actor`, the owner, so it works either way.
-/// `expected_revision` is a compare-and-swap precondition (0 to install
-/// fresh, else the revision the caller believes is current) — same
-/// convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth` uses,
-/// confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
-/// implementation directly.
+/// that object's registered ACP owner or an actor the object's policy
+/// separately grants `update_zk_ticket_auth` on (see [`grant_relationship`]
+/// and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater` relation) — not a
+/// bare creator-field comparison.
+///
+/// This call is never the owner path in practice: `register_object` (which
+/// signs the raw native tx directly, with no delegation at all) registers
+/// the owner as *whoever's BLS key submitted it* — `keys.worker.did()` —
+/// but a delegation token's checked "actor" (`JwtClaims::actor()` in
+/// vera.rs) is `iss` for a plain, non-relay token, which this call signs
+/// with `keys.controller`, i.e. `keys.actor` (a *different*, secp256k1
+/// identity from the BLS `keys.worker` that registered the object).
+/// `keys.worker.did()` as the token's `sub` only binds the token to the
+/// submitting worker for replay purposes; it is not what gets checked
+/// against the owner record. So this call only ever succeeds through the
+/// permission-grant fallback, never as the literal owner — the caller
+/// *must* have already granted `keys.actor` (or whichever secp256k1 actor
+/// signs this token) `update_zk_ticket_auth` via [`grant_relationship`],
+/// even for the very first call on a fresh object. `expected_revision` is
+/// a compare-and-swap precondition (0 to install fresh, else the revision
+/// the caller believes is current) — same convention `crates/bulletin`'s
+/// own `Bulletin::set_zk_ticket_auth` uses, confirmed by reading
+/// `crates/bulletin/src/vera/backend.rs`'s own implementation directly.
 pub async fn set_zk_ticket_auth(
     client: &VeraClient,
     keys: &AdminKeys,

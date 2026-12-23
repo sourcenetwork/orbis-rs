@@ -480,6 +480,7 @@ impl CosmosNetworkBuilder {
                 "ORBIS_EMAIL_EVIDENCE_ENABLED",
                 "ORBIS_EMAIL_DKIM_KEYS_FILE",
                 "ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE",
+                "ORBIS_EMAIL_DNS_INSECURE_LIVE",
             ] {
                 if let Some(value) = std::env::var_os(var) {
                     command.env(var, value);

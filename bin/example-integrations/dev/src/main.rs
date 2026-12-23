@@ -120,6 +120,16 @@ enum Command {
         /// cluster's own genesis/trusted key/endpoint are used instead).
         #[arg(long)]
         with_trust: bool,
+        /// Resolve DKIM keys for email-authorized requests from this fixed
+        /// file instead of live DNS (see orbis-node's own
+        /// `--email-dkim-keys-file`/`orbis_email::PinnedDnsCache`). Email
+        /// evidence is always on for this cluster, and live resolution
+        /// always accepts a sender domain with no DNSSEC at all (see
+        /// `up`'s own comment on both) -- pin a domain's real key here
+        /// instead only to test pinned mode specifically, not because
+        /// live mode would otherwise reject it.
+        #[arg(long)]
+        email_dkim_keys_file: Option<String>,
     },
     /// Registers `object_id` under `resource` in `policy_id` — required
     /// before `grant` can set a relation on it. `up` already does this for
@@ -203,6 +213,7 @@ async fn main() -> Result<()> {
             webauthn_rp_id,
             webauthn_origin,
             with_trust,
+            email_dkim_keys_file,
         } => {
             up(
                 nodes,
@@ -210,6 +221,7 @@ async fn main() -> Result<()> {
                 webauthn_rp_id,
                 webauthn_origin,
                 with_trust,
+                email_dkim_keys_file,
             )
             .await
         }
@@ -346,6 +358,7 @@ async fn up(
     webauthn_rp_id: String,
     webauthn_origin: String,
     with_trust: bool,
+    email_dkim_keys_file: Option<String>,
 ) -> Result<()> {
     println!("Starting a local native Vera cluster ({node_count} nodes)...");
     // Opt-in pass-through `test_support::network::vera` forwards into every
@@ -353,14 +366,34 @@ async fn up(
     // the same pattern. Must be set before `start_configured` reads it.
     std::env::set_var("ORBIS_WEBAUTHN_RP_ID", &webauthn_rp_id);
     std::env::set_var("ORBIS_WEBAUTHN_ORIGIN", &webauthn_origin);
-    // Unconditional, no corresponding CLI flag: purely additive (a node
-    // that also accepts email evidence doesn't change what passkey-sign/
-    // yubikey-sign already do against this same shared cluster), and no
-    // `ORBIS_EMAIL_DKIM_KEYS_FILE` is set, so nodes resolve DKIM keys over
-    // live DNS — correct here since `email-decrypt` talks to real mail
-    // providers (Gmail included), unlike the Docker e2e tests' synthetic
-    // domains, which need the pinned-key file instead.
+    // Both unconditional, no corresponding CLI flag to turn either off:
+    // purely additive (a node that also accepts email evidence doesn't
+    // change what passkey-sign/yubikey-sign already do against this same
+    // shared cluster), and this is a throwaway local dev cluster, not a
+    // production deployment, so defaulting live resolution to also accept
+    // a sender domain with no DNSSEC at all (`ORBIS_EMAIL_DNS_INSECURE_LIVE`
+    // — see orbis-node's own `--email-dns-insecure-live` doc comment for
+    // what this actually relaxes, in a real deployment) is the convenient
+    // choice here, not the safe-by-default one `orbis-node` itself makes.
+    // Confirmed live against `source.network`, which `email-decrypt`
+    // otherwise rejects with "did not resolve with a secure DNSSEC chain"
+    // even though its mail is Gmail-hosted.
     std::env::set_var("ORBIS_EMAIL_EVIDENCE_ENABLED", "true");
+    std::env::set_var("ORBIS_EMAIL_DNS_INSECURE_LIVE", "true");
+    if let Some(path) = &email_dkim_keys_file {
+        // `ORBIS_EMAIL_DKIM_KEYS_FILE` is the *container* path the node's
+        // own flag reads, fixed by the Compose file's own bind mount
+        // (`/etc/orbis/email-dkim-keys.json`) — `_SOURCE` is the host path
+        // `network/vera.rs`'s own doc comment on this pair describes.
+        // Pinned mode never touches live DNS at all, so it wins over the
+        // insecure-live default above regardless -- only useful here to
+        // test pinned mode itself, not to work around DNSSEC.
+        std::env::set_var(
+            "ORBIS_EMAIL_DKIM_KEYS_FILE",
+            "/etc/orbis/email-dkim-keys.json",
+        );
+        std::env::set_var("ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE", path);
+    }
     // `.operators(..)` seeds genesis-level administrative authority (see
     // `native_admin::operator_policy`'s own doc comment) -- without it,
     // `with_trust`'s relay grant below would fail with "operator authority

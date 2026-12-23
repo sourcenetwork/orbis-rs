@@ -164,6 +164,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -226,6 +227,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -288,6 +290,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -351,6 +354,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.

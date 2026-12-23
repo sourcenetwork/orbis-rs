@@ -558,17 +558,13 @@ async fn register_ticket_auth(
         proving_artifacts_digest: None,
         require_acp: req.require_acp,
     };
-    native_admin::set_zk_ticket_auth(&client, &keys, &req.derivation_id, 0, payload)
-        .await
-        .map_err(ApiError::from_anyhow)?;
-    // Pre-sets a `zk_ticket_auth_updater` delegate for this derivation, so a
-    // future rotation doesn't need to re-authenticate as the object's ACP
-    // owner specifically — see `native_admin::set_zk_ticket_auth`'s own doc
-    // comment and `COMBINED_POLICY_YAML`'s `key` resource. Granted here to
-    // `keys.actor` itself (this demo's only admin identity, already the
-    // owner, so this has no actual effect in isolation) purely as the
-    // reference call shape: a real integrator with a separate
-    // rotation/operator identity would pass *that* DID instead.
+    // Must run *before* `set_zk_ticket_auth` below, not after: that call's
+    // delegation token is never the object's literal owner (see
+    // `native_admin::set_zk_ticket_auth`'s own doc comment) — `keys.actor`
+    // only passes its authority check because this grant already put it
+    // there. Signed directly by `keys.worker`, the object's actual
+    // registered owner from `create_derivation`'s own `register_object`
+    // call, so no delegation token — or prior permission — is needed here.
     native_admin::grant_relationship(
         &client,
         &keys,
@@ -580,6 +576,9 @@ async fn register_ticket_auth(
     )
     .await
     .map_err(ApiError::from_anyhow)?;
+    native_admin::set_zk_ticket_auth(&client, &keys, &req.derivation_id, 0, payload)
+        .await
+        .map_err(ApiError::from_anyhow)?;
     Ok(Json(RegisterTicketAuthResponse {
         object_id: req.derivation_id,
         revision: 1,
@@ -752,11 +751,9 @@ async fn register_document_ticket_auth(
         proving_artifacts_digest: None,
         require_acp: req.require_acp,
     };
-    native_admin::set_zk_ticket_auth(&client, &keys, &req.object_id, 0, payload)
-        .await
-        .map_err(ApiError::from_anyhow)?;
-    // See `register_ticket_auth`'s identical step, just under the
-    // `document` resource instead of `RESOURCE` ("key").
+    // See `register_ticket_auth`'s identical step (and its own doc
+    // comment on why this must run first), just under the `document`
+    // resource instead of `RESOURCE` ("key").
     native_admin::grant_relationship(
         &client,
         &keys,
@@ -768,6 +765,9 @@ async fn register_document_ticket_auth(
     )
     .await
     .map_err(ApiError::from_anyhow)?;
+    native_admin::set_zk_ticket_auth(&client, &keys, &req.object_id, 0, payload)
+        .await
+        .map_err(ApiError::from_anyhow)?;
     Ok(Json(RegisterTicketAuthResponse {
         object_id: req.object_id,
         revision: 1,
