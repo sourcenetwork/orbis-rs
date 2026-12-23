@@ -183,7 +183,7 @@ pub struct ZkTicketAuth {
     #[prost(string, tag = "7")]
     pub proving_artifacts_digest: String,
     #[prost(bool, tag = "8")]
-    pub require_acp: bool,
+    pub require_ticket_and_acp: bool,
 }
 
 /// Node info stored in x/orbis.
@@ -652,7 +652,7 @@ pub struct MsgSetZkTicketAuth {
     #[prost(string, tag = "8")]
     pub proving_artifacts_digest: String,
     #[prost(bool, tag = "9")]
-    pub require_acp: bool,
+    pub require_ticket_and_acp: bool,
 }
 
 impl MsgSetZkTicketAuth {

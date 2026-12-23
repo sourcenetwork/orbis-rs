@@ -4,8 +4,8 @@ use crate::helpers::auth::request_actor;
 use crate::pre::v0::error::{PreError, Result};
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
-    verify_encryption_binding,
+    decode_ring_pk, deserialize_secret, pre_target_requires_ticket,
+    resolve_document_and_ring_payloads, resolve_pre_zk_ticket, verify_encryption_binding,
 };
 use crate::pre::v0::messages::{PreMessage, PreRequestContext, ReencryptRequest};
 use crate::reporting::v0::types::{
@@ -203,7 +203,8 @@ where
         } else {
             None
         };
-        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let require_ticket_and_acp =
+            matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_ticket_and_acp);
         let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
         let token: BearerToken<PreClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
@@ -300,19 +301,38 @@ where
         .map_err(|e| PreError::AuthZ(format!("Error formatting access request: {}", e)))?;
 
         // Ticket-authenticated requests whose registered `ZkTicketAuth` leaves
-        // `require_acp` at its default `false` never run ACP at all
+        // `require_ticket_and_acp` at its default `false` never run ACP at all
         // (deliberate design choice) — the verified ZK proof plus the target's
         // registered `ZkTicketAuth` plus the ticket-possession signature
-        // already *is* the complete authorization. A `require_acp=true`
+        // already *is* the complete authorization. A `require_ticket_and_acp=true`
         // ticket additionally needs a second, independently resolved real
         // identity — never trusting the leader's resolution of it either —
         // checked against ACP exactly like the no-ticket branch here, just
         // substituting that secondary identity for the primary one (see
-        // `ZkTicketAuth::require_acp`'s doc comment). The PET-required check
+        // `ZkTicketAuth::require_ticket_and_acp`'s doc comment). The PET-required check
         // and reader-authorization signature check further down are
         // unaffected either way.
         let mut secondary_actor_id: Option<String> = None;
         if ctx.zk_ticket_assertion.is_none() {
+            // `require_ticket_and_acp=true` must make a ticket mandatory for this
+            // object, not merely an extra check on redemptions that
+            // already carry one -- checked here too (never trusting that
+            // the leader already rejected a ticket-less request), same
+            // reasoning as the service layer's identical guard in
+            // `authenticate_pre_request`.
+            if pre_target_requires_ticket(
+                self.app_state.zk_ticket_enabled,
+                &*self.app_state.bulletin,
+                &ctx.object_id,
+            )
+            .await?
+            {
+                return Err(PreError::Unauthorized(
+                    "this object's registered zk_ticket_auth requires a ticket for every \
+                     request (require_ticket_and_acp=true)"
+                        .to_string(),
+                ));
+            }
             if let Err(error) = check_policy_access(
                 &*self.app_state.authz,
                 &document_payload,
@@ -337,7 +357,7 @@ where
                 }
                 return Err(error);
             }
-        } else if require_acp {
+        } else if require_ticket_and_acp {
             let secondary_token: BearerToken<PreClaims> =
                 crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                     &fields,
@@ -545,6 +565,8 @@ where
         }
         crate::pre::v0::helpers::check_share_access(
             &*self.app_state.authz,
+            self.app_state.zk_ticket_enabled,
+            &*self.app_state.bulletin,
             &ring_payload,
             &document_payload,
             &ctx,

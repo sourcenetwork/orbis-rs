@@ -240,8 +240,8 @@ impl OrbisClient {
     }
 
     /// Calls `SignService.StartSign` carrying *both* a ZK ticket and a
-    /// bearer JWT at once — exercises the `require_acp` opt-in mode (see
-    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment):
+    /// bearer JWT at once — exercises the `require_ticket_and_acp` opt-in mode (see
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_ticket_and_acp`'s doc comment):
     /// `derivation_id`'s registered config demands a second, real identity
     /// alongside the ticket, and `bob_jwt` is a complete, already-signed
     /// JWT for that identity (already ACP-granted independently of the

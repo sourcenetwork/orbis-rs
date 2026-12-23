@@ -502,7 +502,7 @@ mod tests {
         let registered = ZkTicketAuth {
             revision: 1,
             owner_secret_commitment: hex::decode(&owner_secret_commitment_hex).unwrap(),
-            require_acp: false,
+            require_ticket_and_acp: false,
             verifier: ZkVerifierConfig {
                 suite_id: ZkSuiteId::Groth16Bls12381V1,
                 circuit_version: 1,
@@ -582,7 +582,7 @@ mod tests {
         let registered = ZkTicketAuth {
             revision: 1,
             owner_secret_commitment: hex::decode(&owner_secret_commitment_hex).unwrap(),
-            require_acp: false,
+            require_ticket_and_acp: false,
             verifier: ZkVerifierConfig {
                 suite_id: ZkSuiteId::Groth16Bls12381V1,
                 circuit_version: 1,

@@ -275,7 +275,7 @@ async fn test_zk_ticket_authorized_signing() {
     // Routed through a Trust gateway, not a direct node connection, when
     // `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set -- see
     // `super::trust_gateway`'s module doc comment and
-    // `TicketSignClient` below. `test_zk_ticket_require_acp_signing`
+    // `TicketSignClient` below. `test_zk_ticket_require_ticket_and_acp_signing`
     // deliberately keeps a direct connection always: its own
     // `submit_sign_with_ticket_and_jwt` calls carry Bob's/an ungranted
     // actor's *own* identity JWT, a second, unrelated auth mechanism that
@@ -331,7 +331,7 @@ async fn test_zk_ticket_authorized_signing() {
     // identity `set_zk_ticket_auth`'s own delegation attributes the call
     // to (`delegation_actor()`) -- see that method's doc comment. Granting
     // it `manager` (-> `update_zk_ticket_auth` in `POLICY_YAML`) closes
-    // that gap the same way the `require_acp` variant below grants Bob
+    // that gap the same way the `require_ticket_and_acp` variant below grants Bob
     // `signer` for his own, unrelated reason. No ticket-evidence Sign
     // request ever needs this grant itself -- it only lets this *admin*
     // call succeed.
@@ -569,24 +569,26 @@ async fn test_zk_ticket_authorized_signing() {
     );
 }
 
-/// `require_acp=true`: a redemption must carry *both* the ticket (still
+/// `require_ticket_and_acp=true`: a redemption must carry *both* the ticket (still
 /// anonymous, still just Alice's delegation) *and* a second, real identity
 /// (Bob's own JWT here) ACP already separately recognizes — see
-/// `docs/zk-ticket-authorization.md`'s own `require_acp` section. Ticket
+/// `docs/zk-ticket-authorization.md`'s own `require_ticket_and_acp` section. Ticket
 /// alone, or the JWT for an ungranted actor alongside it, must both fail;
 /// only the two together succeed. Runs against its own derivation/ring so
 /// this never interacts with `test_zk_ticket_authorized_signing`'s own
-/// `require_acp=false` (default) coverage above.
+/// `require_ticket_and_acp=false` (default) coverage above.
 #[tokio::test]
 #[serial_test::serial]
-async fn test_zk_ticket_require_acp_signing() {
+async fn test_zk_ticket_require_ticket_and_acp_signing() {
     const RELATION: &str = "signer";
-    const REQUIRE_ACP_DERIVATION: &str = "zk-ticket-require-acp-sign-derivation";
-    const REQUIRE_ACP_MESSAGE: &[u8] = b"zk-ticket require_acp authorized threshold signing";
+    const REQUIRE_TICKET_AND_ACP_DERIVATION: &str =
+        "zk-ticket-require-ticket-and-acp-sign-derivation";
+    const REQUIRE_TICKET_AND_ACP_MESSAGE: &[u8] =
+        b"zk-ticket require_ticket_and_acp authorized threshold signing";
 
-    let ring_policy = FixtureId::new("zk-ticket-require-acp-sign-ring-policy");
-    let key_policy = FixtureId::new("zk-ticket-require-acp-sign-key-policy");
-    let ring = FixtureId::new("zk-ticket-require-acp-sign-ring");
+    let ring_policy = FixtureId::new("zk-ticket-require-ticket-and-acp-sign-ring-policy");
+    let key_policy = FixtureId::new("zk-ticket-require-ticket-and-acp-sign-key-policy");
+    let ring = FixtureId::new("zk-ticket-require-ticket-and-acp-sign-ring");
     let fixture = ScenarioFixture {
         requires_unsafe_testing: true,
         nodes: (0..3)
@@ -632,7 +634,7 @@ async fn test_zk_ticket_require_acp_signing() {
     let derivation_id = environment
         .register_key_derivation(
             &ring_id,
-            REQUIRE_ACP_DERIVATION,
+            REQUIRE_TICKET_AND_ACP_DERIVATION,
             &policy_id,
             RESOURCE,
             PERMISSION,
@@ -698,8 +700,12 @@ async fn test_zk_ticket_require_acp_signing() {
     // Bob's own, real, already-ACP-granted identity -- completely
     // separate from the ticket's own anonymous key pair below. Granted the
     // normal `signer` relation the exact same way a non-ticket Sign caller
-    // would be.
-    let bob = authn::JwtSigner::new();
+    // would be. Derived from a fixed seed (not `JwtSigner::new()`'s random
+    // one) so the ordinary-Sign check below can rebuild the identical
+    // identity as an `orbis_sdk::InMemoryEd25519Signer` -- same seed, same
+    // `did:key`, same underlying Ed25519 key either wrapper signs with.
+    let bob_seed: [u8; 32] = Sha256::digest(b"zk-ticket-require-ticket-and-acp-sign-bob").into();
+    let bob = authn::JwtSigner::from_seed(bob_seed);
     environment
         .grant(&policy_id, RESOURCE, &derivation_id, RELATION, &bob.did_uri)
         .await;
@@ -720,14 +726,38 @@ async fn test_zk_ticket_require_acp_signing() {
 
     let client = orbis_sdk::OrbisClient::connect(endpoint.clone())
         .await
-        .expect("connect to node for require_acp zk-ticket Sign");
+        .expect("connect to node for require_ticket_and_acp zk-ticket Sign");
+
+    // Fourth case, orthogonal to the three ticket-centric ones below:
+    // `require_ticket_and_acp=true` must make a ticket *mandatory* for this key
+    // derivation, not merely an extra check layered onto redemptions
+    // that already carry one. Bob's ordinary, ticket-free Sign request
+    // (`zk_ticket_assertion: None`) must be rejected even though his own
+    // `signer` grant is perfectly valid -- an ACP-authorized identity
+    // alone must not be able to bypass this derivation's ticket
+    // requirement just by never presenting a ticket.
+    let bob_signer = orbis_sdk::InMemoryEd25519Signer::from_seed(bob_seed);
+    let ordinary_without_ticket = client
+        .submit_sign_with_jwt(
+            REQUIRE_TICKET_AND_ACP_MESSAGE.to_vec(),
+            derivation_id.clone(),
+            &bob_signer,
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        ordinary_without_ticket.is_err(),
+        "a require_ticket_and_acp=true target must reject an ordinary, ticket-free request even from an \
+         ACP-granted identity: {ordinary_without_ticket:?}"
+    );
 
     // Negative: the ticket alone, exactly as `test_zk_ticket_authorized_
-    // signing` proves succeeds for a `require_acp=false` target, must now
+    // signing` proves succeeds for a `require_ticket_and_acp=false` target, must now
     // fail -- this target demands a second identity too.
     let ticket_alone = client
         .submit_sign_with_ticket(
-            REQUIRE_ACP_MESSAGE.to_vec(),
+            REQUIRE_TICKET_AND_ACP_MESSAGE.to_vec(),
             derivation_id.clone(),
             None,
             None,
@@ -737,17 +767,17 @@ async fn test_zk_ticket_require_acp_signing() {
         .await;
     assert!(
         ticket_alone.is_err(),
-        "a require_acp=true target must reject a ticket with no secondary identity: \
+        "a require_ticket_and_acp=true target must reject a ticket with no secondary identity: \
          {ticket_alone:?}"
     );
 
     // Negative: ticket + a real JWT, but for an actor ACP never granted.
     let ungranted_jwt = ungranted
-        .create_sign_jwt(&derivation_id, REQUIRE_ACP_MESSAGE)
+        .create_sign_jwt(&derivation_id, REQUIRE_TICKET_AND_ACP_MESSAGE)
         .expect("create Sign JWT for ungranted actor");
     let ticket_with_ungranted_jwt = client
         .submit_sign_with_ticket_and_jwt(
-            REQUIRE_ACP_MESSAGE.to_vec(),
+            REQUIRE_TICKET_AND_ACP_MESSAGE.to_vec(),
             derivation_id.clone(),
             None,
             None,
@@ -758,7 +788,7 @@ async fn test_zk_ticket_require_acp_signing() {
         .await;
     assert!(
         ticket_with_ungranted_jwt.is_err(),
-        "a require_acp=true target must reject a ticket paired with an ungranted secondary \
+        "a require_ticket_and_acp=true target must reject a ticket paired with an ungranted secondary \
          identity: {ticket_with_ungranted_jwt:?}"
     );
 
@@ -769,11 +799,11 @@ async fn test_zk_ticket_require_acp_signing() {
     // `handle_nonce_request`/`authorize_policy_sign_request`), not only
     // the node the client's own request first reached.
     let bob_jwt = bob
-        .create_sign_jwt(&derivation_id, REQUIRE_ACP_MESSAGE)
+        .create_sign_jwt(&derivation_id, REQUIRE_TICKET_AND_ACP_MESSAGE)
         .expect("create Bob's Sign JWT");
     let signed = client
         .submit_sign_with_ticket_and_jwt(
-            REQUIRE_ACP_MESSAGE.to_vec(),
+            REQUIRE_TICKET_AND_ACP_MESSAGE.to_vec(),
             derivation_id.clone(),
             None,
             None,
@@ -782,20 +812,25 @@ async fn test_zk_ticket_require_acp_signing() {
             &bob_jwt,
         )
         .await
-        .expect("ticket + Bob's granted JWT together must succeed under require_acp=true");
+        .expect(
+            "ticket + Bob's granted JWT together must succeed under require_ticket_and_acp=true",
+        );
 
     let ring_pk = GroupAffine::from_bytes(&hex::decode(&keys.main).expect("ring key is hex"))
         .expect("ring key must decode");
     let metadata = SignImpl::encode_metadata(&policy_id.0, RESOURCE, PERMISSION);
-    let derived_pk =
-        SignImpl::derive_public_key(&ring_pk, REQUIRE_ACP_DERIVATION.as_bytes(), Some(&metadata))
-            .expect("derive require_acp zk-ticket Sign public key");
+    let derived_pk = SignImpl::derive_public_key(
+        &ring_pk,
+        REQUIRE_TICKET_AND_ACP_DERIVATION.as_bytes(),
+        Some(&metadata),
+    )
+    .expect("derive require_ticket_and_acp zk-ticket Sign public key");
     let signature = <SignImpl as ThresholdSigner>::Signature::from_bytes(
         &hex::decode(&signed.signature).expect("Sign signature is hex"),
     )
     .expect("Sign signature must decode");
     SignImpl::new()
-        .verify(&derived_pk, REQUIRE_ACP_MESSAGE, &signature)
+        .verify(&derived_pk, REQUIRE_TICKET_AND_ACP_MESSAGE, &signature)
         .expect("signature must verify against the derived public key");
 }
 

@@ -37,6 +37,7 @@ use super::standard_dkg_pre::POLICY_YAML;
 use super::{pre_scenario, TestEnvironmentImpl};
 use crypto::r#trait::EncryptionProof;
 use orbis_zk_ticket_core::{PreTicketRestrictions, ZkTicket};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use test_support::fixture::{
@@ -299,7 +300,7 @@ async fn test_zk_ticket_authorized_pre() {
     // entirely at redemption time, so there is no reader relationship to
     // grant in the first place -- only the registration above, which
     // `set_zk_ticket_auth`'s own authority check needs regardless of
-    // require_acp.
+    // require_ticket_and_acp.
     let prepared =
         pre_scenario::prepare(PLAINTEXT, &keys.main, &policy_id.0, None, None, None, None);
     let object_id = register_prepared_document(&environment, &ring_id, &prepared, &policy_id).await;
@@ -396,7 +397,7 @@ async fn test_zk_ticket_authorized_pre() {
     // Routed through a Trust gateway, not a direct node connection, when
     // `ORBIS_ZK_TICKET_AUTH_VIA_TRUST` is set -- see
     // `super::trust_gateway`'s module doc comment and `TicketPreClient`
-    // below. `test_zk_ticket_require_acp_pre` deliberately keeps a direct
+    // below. `test_zk_ticket_require_ticket_and_acp_pre` deliberately keeps a direct
     // connection always: its own `submit_pre_with_ticket_and_jwt` calls
     // carry an actor's *own* identity JWT, a second, unrelated auth
     // mechanism that doesn't compose with a gateway's own bearer auth.
@@ -667,8 +668,8 @@ async fn test_zk_ticket_authorized_pre() {
     );
 }
 
-/// PRE's counterpart to `zk_ticket_sign_scenario.rs::test_zk_ticket_require_acp_signing`
-/// -- `require_acp=true`: a redemption must carry both the ticket and a
+/// PRE's counterpart to `zk_ticket_sign_scenario.rs::test_zk_ticket_require_ticket_and_acp_signing`
+/// -- `require_ticket_and_acp=true`: a redemption must carry both the ticket and a
 /// second, real identity (Bob's own JWT) ACP already separately
 /// recognizes as a `reader`. Unlike every other PRE JWT in this file's
 /// siblings, this one has to commit to the exact ephemeral `rdr_pk` this
@@ -681,12 +682,12 @@ async fn test_zk_ticket_authorized_pre() {
 /// JWT inside the SDK call itself either.
 #[tokio::test]
 #[serial_test::serial]
-async fn test_zk_ticket_require_acp_pre() {
+async fn test_zk_ticket_require_ticket_and_acp_pre() {
     const RELATION: &str = "reader";
 
-    let ring_policy = FixtureId::new("zk-ticket-require-acp-pre-ring-policy");
-    let document_policy = FixtureId::new("zk-ticket-require-acp-pre-document-policy");
-    let ring = FixtureId::new("zk-ticket-require-acp-pre-ring");
+    let ring_policy = FixtureId::new("zk-ticket-require-ticket-and-acp-pre-ring-policy");
+    let document_policy = FixtureId::new("zk-ticket-require-ticket-and-acp-pre-document-policy");
+    let ring = FixtureId::new("zk-ticket-require-ticket-and-acp-pre-ring");
     let fixture = ScenarioFixture {
         requires_unsafe_testing: true,
         nodes: (0..3)
@@ -729,7 +730,7 @@ async fn test_zk_ticket_require_acp_pre() {
     let (keys, _local_state) = pre_scenario::run_dkg(&environment, &ring_id).await;
 
     let prepared = pre_scenario::prepare(
-        b"zk-ticket require_acp authorized PRE",
+        b"zk-ticket require_ticket_and_acp authorized PRE",
         &keys.main,
         &policy_id.0,
         None,
@@ -802,8 +803,12 @@ async fn test_zk_ticket_require_acp_pre() {
     // Bob's own, real, already-ACP-granted identity -- completely separate
     // from the ticket's own anonymous key pair below. Granted the normal
     // `reader` relation the exact same way a non-ticket PRE caller would
-    // be.
-    let bob = authn::JwtSigner::new();
+    // be. Derived from a fixed seed (not `JwtSigner::new()`'s random one)
+    // so the ordinary-PRE check below can rebuild the identical identity
+    // as an `orbis_sdk::InMemoryEd25519Signer` -- same seed, same
+    // `did:key`, same underlying Ed25519 key either wrapper signs with.
+    let bob_seed: [u8; 32] = Sha256::digest(b"zk-ticket-require-ticket-and-acp-pre-bob").into();
+    let bob = authn::JwtSigner::from_seed(bob_seed);
     environment
         .grant(
             &policy_id,
@@ -831,10 +836,39 @@ async fn test_zk_ticket_require_acp_pre() {
 
     let client = orbis_sdk::OrbisClient::connect(environment.nodes()[0].grpc_endpoint.clone())
         .await
-        .expect("connect to node for require_acp zk-ticket PRE");
+        .expect("connect to node for require_ticket_and_acp zk-ticket PRE");
+
+    // Fourth case, orthogonal to the three ticket-centric ones below:
+    // `require_ticket_and_acp=true` must make a ticket *mandatory* for this object,
+    // not merely an extra check layered onto redemptions that already
+    // carry one. Bob's ordinary, ticket-free PRE request
+    // (`zk_ticket_assertion: None`) must be rejected even though his own
+    // `reader` grant is perfectly valid -- an ACP-authorized identity
+    // alone must not be able to bypass this object's ticket requirement
+    // just by never presenting a ticket.
+    let bob_signer = orbis_sdk::InMemoryEd25519Signer::from_seed(bob_seed);
+    let ordinary_without_ticket = client
+        .submit_pre_with_jwt(
+            network_id.clone(),
+            keys.main.clone(),
+            object_id.clone(),
+            &bob_signer,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        ordinary_without_ticket.is_err(),
+        "a require_ticket_and_acp=true target must reject an ordinary, ticket-free request even from an \
+         ACP-granted identity: {ordinary_without_ticket:?}"
+    );
 
     // Negative: the ticket alone, exactly as `test_zk_ticket_authorized_pre`
-    // proves succeeds for a `require_acp=false` target, must now fail --
+    // proves succeeds for a `require_ticket_and_acp=false` target, must now fail --
     // this target demands a second identity too.
     let ticket_alone = client
         .submit_pre_with_ticket(
@@ -851,7 +885,7 @@ async fn test_zk_ticket_require_acp_pre() {
         .await;
     assert!(
         ticket_alone.is_err(),
-        "a require_acp=true target must reject a ticket with no secondary identity: \
+        "a require_ticket_and_acp=true target must reject a ticket with no secondary identity: \
          {ticket_alone:?}"
     );
 
@@ -882,7 +916,7 @@ async fn test_zk_ticket_require_acp_pre() {
         .await;
     assert!(
         ticket_with_ungranted_jwt.is_err(),
-        "a require_acp=true target must reject a ticket paired with an ungranted secondary \
+        "a require_ticket_and_acp=true target must reject a ticket paired with an ungranted secondary \
          identity: {ticket_with_ungranted_jwt:?}"
     );
 
@@ -890,7 +924,7 @@ async fn test_zk_ticket_require_acp_pre() {
     // together. Exercised against a 3-node ring with threshold 2, so this
     // necessarily also exercises the two non-coordinator peers'
     // independent re-verification (`coordinator::handlers::handle_reencrypt_request`'s
-    // `require_acp` branch), not only the node the client's own request
+    // `require_ticket_and_acp` branch), not only the node the client's own request
     // first reached.
     let (bob_reader_sk, bob_reader_pk) =
         crypto::helpers::generate_keypair().expect("generate reader keypair for Bob");
@@ -914,10 +948,12 @@ async fn test_zk_ticket_require_acp_pre() {
             Some((bob_reader_sk, bob_reader_pk)),
         )
         .await
-        .expect("ticket + Bob's granted JWT together must succeed under require_acp=true");
+        .expect(
+            "ticket + Bob's granted JWT together must succeed under require_ticket_and_acp=true",
+        );
     assert_eq!(
-        decrypted, b"zk-ticket require_acp authorized PRE",
-        "require_acp=true PRE must recover the original plaintext"
+        decrypted, b"zk-ticket require_ticket_and_acp authorized PRE",
+        "require_ticket_and_acp=true PRE must recover the original plaintext"
     );
 }
 

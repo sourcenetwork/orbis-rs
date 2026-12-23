@@ -19,9 +19,9 @@ use crate::sign::v0::helpers::{
     check_policy_access, decode_ring_pk_bytes, deserialize_commitments,
     fetch_bulletin_payloads_for_version, load_dist_key_share, refresh_health_check_context_key,
     reserve_sign_ticket_spend, resolve_sign_zk_ticket, ring_reshare_update_context_key,
-    ring_state_update_context_key, validate_refresh_health_check_statement,
-    validate_ring_reshare_update_statement, validate_ring_state_update_statement,
-    verify_message_and_get_info_for_version,
+    ring_state_update_context_key, sign_target_requires_ticket,
+    validate_refresh_health_check_statement, validate_ring_reshare_update_statement,
+    validate_ring_state_update_statement, verify_message_and_get_info_for_version,
 };
 use crate::sign::v0::messages::{
     NonceRequest, PolicyContext, RefreshHealthCheckContext, RingReshareUpdateContext,
@@ -299,7 +299,8 @@ where
                 } else {
                     None
                 };
-                let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+                let require_ticket_and_acp =
+                    matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_ticket_and_acp);
                 let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
                 let token: BearerToken<SignClaims> = crate::helpers::auth::resolve_request_auth::<
                     authn::endpoints::sign::SignEndpoint,
@@ -322,19 +323,39 @@ where
                 .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
                 // Ticket-authenticated requests whose registered `ZkTicketAuth`
-                // leaves `require_acp` at its default `false` never run ACP at
+                // leaves `require_ticket_and_acp` at its default `false` never run ACP at
                 // all (deliberate design choice) — the verified proof plus the
                 // target's registered `ZkTicketAuth` plus the ticket-possession
                 // signature already *is* the complete authorization — and their
                 // single-use enforcement is the separate `TicketSpendCache`
                 // (reserved in the service layer's `authenticate_sign_request`),
-                // not this JWT-specific JTI guard. A `require_acp=true` ticket
+                // not this JWT-specific JTI guard. A `require_ticket_and_acp=true` ticket
                 // additionally needs a second, independently resolved real
                 // identity — never trusting the leader's resolution of it either
                 // — checked against ACP exactly like the no-ticket branch below,
                 // just substituting that secondary identity for the primary one
-                // throughout (see `ZkTicketAuth::require_acp`'s doc comment).
+                // throughout (see `ZkTicketAuth::require_ticket_and_acp`'s doc comment).
                 if ctx.zk_ticket_assertion.is_none() {
+                    // `require_ticket_and_acp=true` must make a ticket mandatory for
+                    // this derivation, not merely an extra check on
+                    // redemptions that already carry one -- checked here
+                    // too (never trusting that the leader already rejected
+                    // a ticket-less request), same reasoning as the
+                    // service layer's identical guard in
+                    // `authenticate_sign_request`.
+                    if sign_target_requires_ticket(
+                        self.app_state.zk_ticket_enabled,
+                        &*self.app_state.bulletin,
+                        derivation_id,
+                    )
+                    .await?
+                    {
+                        return Err(SignError::Unauthorized(
+                            "this key derivation's registered zk_ticket_auth requires a ticket \
+                             for every request (require_ticket_and_acp=true)"
+                                .to_string(),
+                        ));
+                    }
                     let actor_id =
                         request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
                             .map_err(SignError::Unauthorized)?;
@@ -437,7 +458,7 @@ where
                         )
                         .await
                         .map_err(|e| SignError::Unauthorized(e.to_string()))?;
-                } else if require_acp {
+                } else if require_ticket_and_acp {
                     let secondary_token: BearerToken<SignClaims> =
                         crate::helpers::auth::resolve_request_auth::<
                             authn::endpoints::sign::SignEndpoint,
@@ -526,7 +547,7 @@ where
                                         tracing::warn!(
                                             request_id = %request_id,
                                             %error,
-                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign nonce request (require_acp secondary identity)"
+                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign nonce request (require_ticket_and_acp secondary identity)"
                                         );
                                     }
                                 }
@@ -806,7 +827,8 @@ where
         } else {
             None
         };
-        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let require_ticket_and_acp =
+            matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_ticket_and_acp);
         let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
         let token: BearerToken<SignClaims> =
             crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
@@ -834,6 +856,22 @@ where
         // choice), same reasoning as Round 1's identical skip.
         match &ctx.zk_ticket_assertion {
             None => {
+                // Same reasoning as Round 1's identical guard: never trust
+                // that an earlier stage already rejected a ticket-less
+                // request against a `require_ticket_and_acp=true` target.
+                if sign_target_requires_ticket(
+                    self.app_state.zk_ticket_enabled,
+                    &*self.app_state.bulletin,
+                    derivation_id,
+                )
+                .await?
+                {
+                    return Err(SignError::Unauthorized(
+                        "this key derivation's registered zk_ticket_auth requires a ticket for \
+                         every request (require_ticket_and_acp=true)"
+                            .to_string(),
+                    ));
+                }
                 let actor_id =
                     request_actor(&token, ring_payload.trusted_auth_relay_dids.as_deref())
                         .map_err(SignError::Unauthorized)?;
@@ -940,7 +978,7 @@ where
                 )
                 .await?;
 
-                // `require_acp`: the ticket alone is not enough — a second,
+                // `require_ticket_and_acp`: the ticket alone is not enough — a second,
                 // independently resolved real identity must also hold the
                 // normal ACP grant. Never trust the leader's resolution of
                 // it either: re-derive it here from `ctx`'s own
@@ -949,7 +987,7 @@ where
                 // Same ACP-check-then-relay-attribution-then-JTI shape as
                 // the `None` branch above, substituting this secondary
                 // identity for the primary one throughout.
-                if require_acp {
+                if require_ticket_and_acp {
                     let secondary_token: BearerToken<SignClaims> =
                         crate::helpers::auth::resolve_request_auth::<
                             authn::endpoints::sign::SignEndpoint,
@@ -1036,7 +1074,7 @@ where
                                         tracing::warn!(
                                             request_id = %request_id,
                                             %error,
-                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign request (require_acp secondary identity)"
+                                            "Skipping unauthorized_request report: relay statement is not bound to failed Sign request (require_ticket_and_acp secondary identity)"
                                         );
                                     }
                                 }

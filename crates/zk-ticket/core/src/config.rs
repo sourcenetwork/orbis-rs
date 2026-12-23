@@ -195,7 +195,7 @@ pub struct ZkTicketAuth {
     /// which is completely unaffected by this field either way. `false`
     /// (the default) is today's unchanged "ticket alone suffices"
     /// behavior.
-    pub require_acp: bool,
+    pub require_ticket_and_acp: bool,
     pub verifier: ZkVerifierConfig,
 }
 

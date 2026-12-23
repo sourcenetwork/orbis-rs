@@ -142,7 +142,7 @@ ticket auth, granting ACP — always go straight through `--rpc-url`'s
 This app mints its own throwaway secp256k1 identity at startup
 (`src/trust_bearer.rs`) and self-signs a short-lived bearer JWS to satisfy
 Trust's own request auth — no separate credential to provision on Trust's
-side for this app specifically. The `require_acp` demo's `bob_jwt` (see
+side for this app specifically. The `require_ticket_and_acp` demo's `bob_jwt` (see
 `RedeemSignRequest::bob_jwt`'s own doc comment) is used as that bearer
 instead when present, since it's already the shape Trust's own
 `forwardSecondIdentity` re-forwards to the node unmodified.

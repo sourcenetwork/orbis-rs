@@ -37,8 +37,8 @@ use crate::pre::v0::coordinator::{PreCoordinator, PreReportBinding};
 use crate::pre::v0::email_auth;
 use crate::pre::v0::helpers::{
     build_ciphertext_context, build_reader_authorization_context, check_policy_access,
-    decode_ring_pk, deserialize_secret, resolve_document_and_ring_payloads, resolve_pre_zk_ticket,
-    verify_encryption_binding,
+    decode_ring_pk, deserialize_secret, pre_target_requires_ticket,
+    resolve_document_and_ring_payloads, resolve_pre_zk_ticket, verify_encryption_binding,
 };
 use crate::pre::v0::messages::PreRequestContext;
 use crate::pre::v0::webauthn_auth;
@@ -61,7 +61,7 @@ pub(super) struct AuthenticatedPreRequest {
     email_assertion: Option<EmailEvidence>,
     zk_ticket_assertion: Option<orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence>,
     /// Independently resolved, real identity `zk_ticket_assertion`'s own
-    /// registered `ZkTicketAuth::require_acp` demands alongside it — see
+    /// registered `ZkTicketAuth::require_ticket_and_acp` demands alongside it — see
     /// that field's own doc comment for the full design. Mirrors Sign's
     /// identical field of the same name.
     pub(super) secondary_token: Option<BearerToken<PreClaims>>,
@@ -139,7 +139,7 @@ pub(super) struct PreRelaySetup {
     /// transcript) for the leader-local path's own `check_share_access`
     /// call, which doesn't independently re-resolve anything — it reuses
     /// this already-authorized context. See
-    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment.
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_ticket_and_acp`'s doc comment.
     secondary_actor_id: Option<String>,
 }
 
@@ -324,11 +324,30 @@ where
                 .await,
             )
         } else {
+            // `require_ticket_and_acp=true` must make a ticket mandatory for this
+            // object, not merely an extra check on redemptions that
+            // already carry one -- see Sign's identical guard in
+            // `authenticate_sign_request` and
+            // `pre_target_requires_ticket`'s own doc comment.
+            if pre_target_requires_ticket(
+                self.state.zk_ticket_enabled,
+                &*self.state.bulletin,
+                &req.object_id,
+            )
+            .await?
+            {
+                return Err(PreError::Unauthorized(
+                    "this object's registered zk_ticket_auth requires a ticket for every \
+                     request (require_ticket_and_acp=true)"
+                        .to_string(),
+                ));
+            }
             None
         };
         // Split off before feeding into `resolve_request_auth` below:
         // that function only ever needs the bare token, never this flag.
-        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let require_ticket_and_acp =
+            matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_ticket_and_acp);
         let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
 
         let token =
@@ -350,11 +369,11 @@ where
             .await
             .map_err(|e| PreError::Unauthorized(e.to_string()))?;
 
-        // Resolves the *second*, real identity `require_acp` demands,
+        // Resolves the *second*, real identity `require_ticket_and_acp` demands,
         // alongside the ticket itself — see Sign's identical block in
         // `sign::v0::service::stages::authenticate_sign_request` for the
         // full rationale.
-        let secondary_token = if require_acp {
+        let secondary_token = if require_ticket_and_acp {
             Some(
                 crate::helpers::auth::resolve_request_auth::<authn::endpoints::pre::PreEndpoint>(
                     &fields,
@@ -374,7 +393,7 @@ where
                 .await
                 .map_err(|e| {
                     PreError::Unauthorized(format!(
-                        "require_acp ticket needs a second, independently verified identity: {e}"
+                        "require_ticket_and_acp ticket needs a second, independently verified identity: {e}"
                     ))
                 })?,
             )
@@ -475,12 +494,12 @@ where
         bulletin_state: PreBulletinState,
     ) -> Result<AuthorizedPreRequest, PreError> {
         // Which identity, if any, ACP must check against: `None` for a
-        // `require_acp=false` (today's default) ticket, which skips ACP
+        // `require_ticket_and_acp=false` (today's default) ticket, which skips ACP
         // entirely as before — the verified ZK proof plus the target's
         // registered `ZkTicketAuth` plus the ticket-possession signature
         // already *is* the complete authorization; the independently
-        // resolved secondary identity for a `require_acp=true` one (never
-        // the ticket's own pseudonym — see `ZkTicketAuth::require_acp`'s
+        // resolved secondary identity for a `require_ticket_and_acp=true` one (never
+        // the ticket's own pseudonym — see `ZkTicketAuth::require_ticket_and_acp`'s
         // doc comment); the primary identity, unchanged, when there's no
         // ticket at all. The reader-authorization signature check right
         // below is unaffected either way: it proves possession of the reader private
@@ -552,7 +571,7 @@ where
 
         // Single-use JWT enforcement, for whichever identity ACP just ran against
         // above (`acp_identity`) — see `record_client_jti_after_acp`'s docs for why
-        // this must come after the ACP check. Skipped for a `require_acp=false`
+        // this must come after the ACP check. Skipped for a `require_ticket_and_acp=false`
         // (today's default) ticket-authenticated request: its single-use
         // enforcement is the separate `TicketSpendCache` mechanism (wired into
         // `check_share_access`), not this JWT-specific one — same reasoning as the
@@ -764,11 +783,11 @@ where
         // their wire-level default) is safe: `pre::v0::coordinator::handlers`'
         // `report_relay_if_bound` already treats a missing statement as best-effort
         // "nothing to attribute", not an error.
-        // A `require_acp=false` (today's default) ticket never ran ACP, so
+        // A `require_ticket_and_acp=false` (today's default) ticket never ran ACP, so
         // it has no actor_id/ACP timestamp for this statement to attribute
         // and nothing for a peer's `unauthorized_request` attribution to
         // react to either — skipped for the same reason a non-ring-member
-        // relay already skips it below. A `require_acp=true` ticket *did*
+        // relay already skips it below. A `require_ticket_and_acp=true` ticket *did*
         // just run ACP, against its independently resolved secondary
         // identity, so it gets a statement like any non-ticket request —
         // just attributed to that secondary identity instead of the

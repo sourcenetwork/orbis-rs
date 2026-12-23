@@ -33,7 +33,7 @@ use crate::sign::v0::coordinator::{SignCoordinator, SigningOptions};
 use crate::sign::v0::email_auth;
 use crate::sign::v0::helpers::{
     check_policy_access_at, fetch_bulletin_payloads_for_version, policy_access_timestamp,
-    reserve_sign_ticket_spend, resolve_sign_zk_ticket,
+    reserve_sign_ticket_spend, resolve_sign_zk_ticket, sign_target_requires_ticket,
 };
 use crate::sign::v0::messages::{PolicyContext, SignContext};
 use crate::sign::v0::webauthn_auth;
@@ -52,10 +52,10 @@ pub(super) struct AuthenticatedSignRequest {
     email_assertion: Option<EmailEvidence>,
     zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,
     /// Independently resolved, real identity `zk_ticket_assertion`'s own
-    /// registered `ZkTicketAuth::require_acp` demands alongside it — see
+    /// registered `ZkTicketAuth::require_ticket_and_acp` demands alongside it — see
     /// that field's own doc comment for the full design. `None` whenever
     /// `zk_ticket_assertion` is `None`, or when it's `Some` but its
-    /// registered config leaves `require_acp` at its default `false`
+    /// registered config leaves `require_ticket_and_acp` at its default `false`
     /// (today's unchanged "ticket alone suffices" behavior).
     pub(super) secondary_token: Option<BearerToken<SignClaims>>,
     /// Computed once here (needed either way: the WebAuthn branch requires
@@ -176,7 +176,7 @@ where
         // read, so it can never end up on the wire to peers alongside the
         // evidence that actually authenticates it. A ticket's presence no
         // longer belongs in this OR: when its registered config sets
-        // `require_acp`, the bearer token (or WebAuthn/email evidence,
+        // `require_ticket_and_acp`, the bearer token (or WebAuthn/email evidence,
         // whichever is present) is this request's *secondary* identity,
         // resolved further down — not a competing primary mechanism this
         // gate should suppress.
@@ -238,11 +238,31 @@ where
                 .await,
             )
         } else {
+            // `require_ticket_and_acp=true` must make a ticket mandatory for this
+            // derivation, not merely an extra check on redemptions that
+            // already carry one -- otherwise an ordinary ACP-granted
+            // caller could bypass the ticket requirement entirely just
+            // by never presenting one. See
+            // `sign_target_requires_ticket`'s own doc comment.
+            if sign_target_requires_ticket(
+                self.state.zk_ticket_enabled,
+                &*self.state.bulletin,
+                &req.derivation_id,
+            )
+            .await?
+            {
+                return Err(SignError::Unauthorized(
+                    "this key derivation's registered zk_ticket_auth requires a ticket for \
+                     every request (require_ticket_and_acp=true)"
+                        .to_string(),
+                ));
+            }
             None
         };
         // Split off before feeding into `resolve_request_auth` below:
         // that function only ever needs the bare token, never this flag.
-        let require_acp = matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_acp);
+        let require_ticket_and_acp =
+            matches!(&zk_ticket_resolution, Some(Ok(r)) if r.require_ticket_and_acp);
         let zk_ticket_result = zk_ticket_resolution.map(|r| r.map(|r| r.token));
 
         let token =
@@ -264,15 +284,15 @@ where
             .await
             .map_err(|e| SignError::Unauthorized(e.to_string()))?;
 
-        // Resolves the *second*, real identity `require_acp` demands,
+        // Resolves the *second*, real identity `require_ticket_and_acp` demands,
         // alongside the ticket itself — via the exact same webauthn/
         // email/JWT dispatch the non-ticket path above already uses
         // (`None` in the `zk_ticket` slot here, so it falls through to
         // that, unchanged). Both must succeed, or the whole request
-        // fails — see `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s
+        // fails — see `orbis_zk_ticket_core::ZkTicketAuth::require_ticket_and_acp`'s
         // own doc comment for why this is never checked against the
         // ticket's own non-ACP-resolvable pseudonym.
-        let secondary_token = if require_acp {
+        let secondary_token = if require_ticket_and_acp {
             Some(
                 crate::helpers::auth::resolve_request_auth::<authn::endpoints::sign::SignEndpoint>(
                     &fields,
@@ -292,7 +312,7 @@ where
                 .await
                 .map_err(|e| {
                     SignError::Unauthorized(format!(
-                        "require_acp ticket needs a second, independently verified identity: {e}"
+                        "require_ticket_and_acp ticket needs a second, independently verified identity: {e}"
                     ))
                 })?,
             )
@@ -388,10 +408,10 @@ where
         bulletin_state: SignBulletinState,
     ) -> Result<AuthorizedSignRequest, SignError> {
         // Which identity, if any, ACP must check against: `None` for a
-        // `require_acp=false` (today's default) ticket, which skips ACP
+        // `require_ticket_and_acp=false` (today's default) ticket, which skips ACP
         // entirely as before; the independently resolved secondary
-        // identity for a `require_acp=true` one (never the ticket's own
-        // pseudonym — see `ZkTicketAuth::require_acp`'s doc comment); the
+        // identity for a `require_ticket_and_acp=true` one (never the ticket's own
+        // pseudonym — see `ZkTicketAuth::require_ticket_and_acp`'s doc comment); the
         // primary identity, unchanged, when there's no ticket at all.
         let acp_identity: Option<(&str, &BearerToken<SignClaims>)> = match (
             &authenticated.zk_ticket_assertion,
@@ -523,11 +543,11 @@ where
         // `sign::v0::coordinator::handlers`' `ctx.relay_statement` checks) -- so skipping
         // it here only means this relay can't later be blamed through this one
         // mechanism, never that the relayed request itself is blocked.
-        // A `require_acp=false` (today's default) ticket never ran ACP, so
+        // A `require_ticket_and_acp=false` (today's default) ticket never ran ACP, so
         // it has no actor_id/acp_timestamp for this statement to attribute
         // and nothing for a peer's `unauthorized_request` attribution to
         // react to either — skipped for the same reason a non-ring-member
-        // relay already skips it below. A `require_acp=true` ticket *did*
+        // relay already skips it below. A `require_ticket_and_acp=true` ticket *did*
         // just run ACP, against its independently resolved secondary
         // identity, so it gets a statement like any non-ticket request —
         // just attributed to that secondary identity instead of the

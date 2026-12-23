@@ -178,6 +178,27 @@ pub async fn resolve_pre_zk_ticket(
     .await
 }
 
+/// Whether `object_id`'s registered `ZkTicketAuth` demands a ticket on
+/// *every* request, not just ones that happen to present one -- see
+/// `ZkTicketAuth::require_ticket_and_acp`'s own doc comment. Called at every call
+/// site that also runs the ordinary (no-ticket) ACP check
+/// (`authenticate_pre_request`, `handle_reencrypt_request`,
+/// `check_share_access`), so `require_ticket_and_acp=true` can't be bypassed by a
+/// request that simply omits `zk_ticket_assertion`. Mirrors Sign's
+/// identical `sign_target_requires_ticket`.
+pub async fn pre_target_requires_ticket(
+    zk_ticket_enabled: bool,
+    bulletin: &(dyn Bulletin + Send + Sync),
+    object_id: &str,
+) -> Result<bool> {
+    if !zk_ticket_enabled {
+        return Ok(false);
+    }
+    orbis_zk_ticket_core::target_requires_ticket(bulletin, object_id)
+        .await
+        .map_err(PreError::Storage)
+}
+
 /// Hex-decodes and deserializes the ring public key.
 ///
 /// Returns both the raw bytes (for forwarding to peers) and the deserialized key.
@@ -416,7 +437,7 @@ pub(crate) async fn requires_pet(
 /// Ticket-authenticated requests normally never run ACP at all -- same
 /// skip as `authorize_pre_request`'s and `handle_reencrypt_request`'s own
 /// identical guards around their `check_policy_access` calls, unless the
-/// ticket's own registered `ZkTicketAuth.require_acp` is set, in which
+/// ticket's own registered `ZkTicketAuth.require_ticket_and_acp` is set, in which
 /// case `secondary_actor` is `Some` and this function additionally checks
 /// ACP against that second, real identity -- see `secondary_actor`'s own
 /// doc comment below. This is a fourth, independent call site the other
@@ -441,12 +462,14 @@ pub(crate) async fn requires_pet(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
+    zk_ticket_enabled: bool,
+    bulletin: &(dyn Bulletin + Send + Sync),
     ring: &RingPayload,
     document: &DocumentPayload,
     ctx: &super::messages::PreRequestContext,
     actor: &str,
     ticket_spend_cache: &orbis_zk_ticket_core::TicketSpendCache,
-    // `Some` only for a `require_acp=true` ticket whose secondary identity
+    // `Some` only for a `require_ticket_and_acp=true` ticket whose secondary identity
     // was already independently resolved and verified by the caller — see
     // this function's own doc comment above. `None` for every other case,
     // ticketed or not.
@@ -484,6 +507,17 @@ pub(super) async fn check_share_access(
     }
     match &ctx.zk_ticket_assertion {
         None => {
+            // Independently re-verified here too, same reasoning as the
+            // other two call sites' identical guard: `require_ticket_and_acp=true`
+            // must make a ticket mandatory for this object, not merely an
+            // extra check on redemptions that already carry one.
+            if pre_target_requires_ticket(zk_ticket_enabled, bulletin, &ctx.object_id).await? {
+                return Err(PreError::Unauthorized(
+                    "this object's registered zk_ticket_auth requires a ticket for every \
+                     request (require_ticket_and_acp=true)"
+                        .to_string(),
+                ));
+            }
             check_policy_access(
                 authz,
                 document,
@@ -495,7 +529,7 @@ pub(super) async fn check_share_access(
         }
         Some(ticket) => {
             // When the registered `ZkTicketAuth` demands it (see
-            // `ZkTicketAuth::require_acp`'s doc comment), the ticket alone
+            // `ZkTicketAuth::require_ticket_and_acp`'s doc comment), the ticket alone
             // no longer suffices: a second, independently resolved real
             // identity must also hold the normal ACP grant, checked here
             // exactly as the no-ticket branch above checks the primary

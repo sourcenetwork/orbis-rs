@@ -873,6 +873,32 @@ pub async fn resolve_sign_zk_ticket(
     .await
 }
 
+/// Whether `derivation_id`'s registered `ZkTicketAuth` demands a ticket
+/// on *every* request, not just ones that happen to present one -- see
+/// `ZkTicketAuth::require_ticket_and_acp`'s own doc comment. Called at every call
+/// site that also runs the ordinary (no-ticket) ACP check
+/// (`authenticate_sign_request`, `handle_nonce_request`,
+/// `authorize_policy_sign_request`), so `require_ticket_and_acp=true` can't be
+/// bypassed by a request that simply omits `zk_ticket_assertion`.
+///
+/// Gated on `zk_ticket_enabled` like every other ticket-aware check
+/// here: a node with zk-ticket disabled can never accept a ticket at
+/// all, so treating a registered `require_ticket_and_acp=true` as binding there
+/// would permanently lock the target out rather than degrade
+/// gracefully.
+pub async fn sign_target_requires_ticket(
+    zk_ticket_enabled: bool,
+    bulletin: &(dyn Bulletin + Send + Sync),
+    derivation_id: &str,
+) -> Result<bool> {
+    if !zk_ticket_enabled {
+        return Ok(false);
+    }
+    orbis_zk_ticket_core::target_requires_ticket(bulletin, derivation_id)
+        .await
+        .map_err(SignError::Storage)
+}
+
 /// Reserves `evidence`'s ticket against this node's `TicketSpendCache`,
 /// keyed by the message being signed — see `TicketSpendCache::reserve`'s
 /// own doc comment. Shared by both of Sign's two independent reservation
