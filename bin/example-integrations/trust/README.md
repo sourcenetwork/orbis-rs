@@ -37,22 +37,43 @@ docs/native-deployment.md's "Route scope" for the full mechanism.
 
 ## Setup
 
-1. **Build (or pull) a trust-api native image.** trust-api is a private
-   repo, so there's no `build:` block in `docker-compose.yml` here — build
-   it yourself:
+1. **Build a trust-api native image.** trust-api
+   (https://github.com/sourcenetwork/trust-api) is currently a **private**
+   repo, so there's no public image to pull and no `build:` block in
+   `docker-compose.yml` here that could fetch it on your behalf — build one
+   yourself, either of two ways. Either way, `<pinned revision>` is the ref
+   your deployment's operator tells you to use — the same `docker/TRUST_REF`
+   convention this repo's own `bin/orbis-node/src/tests/e2e/trust_gateway.rs`
+   and `crates/test-support/src/trust_network.rs` follow for test fixtures.
+
+   **From a local checkout (recommended).** This is the path to use if
+   you have (or can `git clone`) your own `trust-api` checkout — it needs
+   no GitHub token or git credential helper of any kind, because Docker
+   reads the build context straight from your filesystem here rather than
+   fetching the repo over the network. (`Dockerfile.native` does do one
+   git fetch of its own mid-build, for `vera.rs` — but that repo is
+   public, so it needs no credential either.)
 
    ```sh
+   git clone git@github.com:sourcenetwork/trust-api.git   # skip if you already have a checkout
+   cd trust-api && git checkout <pinned revision>
+   docker build -f Dockerfile.native -t orbis-trust:local .
+   ```
+
+   ```sh
+   export ORBIS_TRUST_IMAGE=orbis-trust:local
+   ```
+
+   **From the remote repo directly, with no local checkout** — useful for
+   scripting this on a machine that only holds a short-lived credential.
+   Needs a GitHub token with read access to `sourcenetwork/trust-api`:
+
+   ```sh
+   export GITHUB_TOKEN=<a token with read access to sourcenetwork/trust-api>
    docker build -f Dockerfile.native -t orbis-trust:live \
      --secret id=GIT_AUTH_TOKEN,env=GITHUB_TOKEN \
      https://github.com/sourcenetwork/trust-api.git#<pinned revision>
    ```
-
-   (`--secret` only if trust-api is private to you; omit it if you have an
-   SSH-agent-forwarded git context or trust-api is public for your
-   account.) `<pinned revision>` is the ref your deployment's operator
-   tells you to use — the same `docker/TRUST_REF` convention this repo's
-   own `bin/orbis-node/src/tests/e2e/trust_gateway.rs` follows for test
-   fixtures. Export the result:
 
    ```sh
    export ORBIS_TRUST_IMAGE=orbis-trust:live
