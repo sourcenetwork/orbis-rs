@@ -32,10 +32,14 @@
 //!
 //! A key that resolves but isn't `Secure` (most of the internet today:
 //! plenty of legitimate senders simply don't sign their zone) is rejected
-//! the same as one that doesn't resolve at all — this cache has no
-//! "insecure but allowed" mode. [`crate::PinnedDnsCache`] is the escape
+//! the same as one that doesn't resolve at all, by default
+//! ([`LiveDnssecCache::new`]). [`crate::PinnedDnsCache`] is the escape
 //! hatch for operators who need to accept such senders, by vetting their
-//! key out of band instead of trusting live DNS for it.
+//! key out of band instead of trusting live DNS for it;
+//! [`LiveDnssecCache::new_insecure`] is the other one, trading away DNSSEC
+//! validation for this resolver entirely instead — see that constructor's
+//! own doc comment for why it goes that far rather than only relaxing the
+//! acceptance check.
 
 use crate::dns_map_cache::{domain_key_fqdn, MapCache};
 use hickory_resolver::proto::dnssec::Proof;
@@ -57,6 +61,9 @@ pub struct LiveDnssecCache {
     resolver: TokioResolver,
     max_signatures_per_message: usize,
     resolution_budget: Duration,
+    /// `false` only for [`Self::new_insecure`] — see that constructor's
+    /// own doc comment for the security trade-off this relaxes.
+    require_dnssec: bool,
 }
 
 // `TokioResolver` has no `Debug` impl (confirmed: `Resolver<P>` only
@@ -99,19 +106,28 @@ enum DnssecLookupError {
 
 /// The pure half of a DKIM key lookup: given a TXT answer's records,
 /// requires every one of them to have proven `Secure` (RFC 4035 §4.3 — see
-/// this module's own doc comment), then concatenates each record's own
-/// character-strings exactly the way `mail-auth`'s own `query_txt` does
-/// (confirmed against its source), so [`DomainKey::parse_records`] sees the
-/// identical shape it would from a live `mail-auth` lookup. Takes
+/// this module's own doc comment) whenever `require_dnssec` is set
+/// (`LiveDnssecCache::new`'s mode; always `true` there), then concatenates
+/// each record's own character-strings exactly the way `mail-auth`'s own
+/// `query_txt` does (confirmed against its source), so
+/// [`DomainKey::parse_records`] sees the identical shape it would from a
+/// live `mail-auth` lookup. `require_dnssec: false`
+/// (`LiveDnssecCache::new_insecure`'s mode) accepts every record
+/// regardless of `.proof` — the resolver that produced it never attempted
+/// validation in the first place (see that constructor's own doc comment
+/// for why this isn't instead a per-record `Proof::Insecure` check). Takes
 /// already-fetched records rather than doing the lookup itself so it can be
 /// tested against hand-built `Record`s with no network involved.
-fn proven_secure_txt(records: &[Record]) -> Result<Vec<Vec<u8>>, DnssecLookupError> {
+fn proven_secure_txt(
+    records: &[Record],
+    require_dnssec: bool,
+) -> Result<Vec<Vec<u8>>, DnssecLookupError> {
     if records.is_empty() {
         return Err(DnssecLookupError::NoAnswer);
     }
     let mut entries = Vec::with_capacity(records.len());
     for record in records {
-        if record.proof != Proof::Secure {
+        if require_dnssec && record.proof != Proof::Secure {
             return Err(DnssecLookupError::NotSecure);
         }
         let RData::TXT(txt) = &record.data else {
@@ -154,12 +170,82 @@ impl LiveDnssecCache {
         max_signatures_per_message: usize,
         resolution_budget: Duration,
     ) -> Result<Self, hickory_resolver::net::NetError> {
+        Self::build(max_signatures_per_message, resolution_budget, true)
+    }
+
+    /// Same as [`Self::new`], except DNSSEC validation is off entirely —
+    /// this resolver accepts whatever its upstream nameserver returns,
+    /// the same as ordinary non-DNSSEC-aware software always has.
+    ///
+    /// Started out, in an earlier version of this constructor, instead
+    /// trying to keep validation *on* and only relax the acceptance
+    /// check to also allow `Proof::Insecure` (a zone that genuinely never
+    /// deployed DNSSEC) while still rejecting `Proof::Bogus`/
+    /// `Indeterminate`. Confirmed against a real domain
+    /// (`source.network`, which has no DNSSEC and whose parent zone
+    /// `.network` *is* properly signed and correctly proves that
+    /// absence with a valid NSEC3 denial — independently confirmed via
+    /// `dig` against `8.8.8.8`, which validates the same chain and sets
+    /// the `ad` flag) that this doesn't work reliably: this crate's own
+    /// resolver's internal validator reported `Proof::Bogus` for that
+    /// zone and, worse, failed the whole lookup outright
+    /// (`DnssecLookupError::NoAnswer`, from `resolve_dkim_key`'s own
+    /// `.map_err`) before a single record with a `Proof` on it was ever
+    /// returned for `proven_secure_txt` to even inspect — so there was
+    /// no real record-level Bogus/Insecure distinction left to make by
+    /// the time this code runs, for at least this real case. Rather than
+    /// have this flag's actual behavior depend on which of two
+    /// validator-internal outcomes a given zone happens to hit, this
+    /// constructor turns validation off outright, same as `validate =
+    /// false` produces for the identical lookup, confirmed directly:
+    /// every answer record comes back `Proof::Indeterminate`
+    /// unconditionally once validation itself never ran.
+    ///
+    /// This is a real, threshold-dependent security reduction for any
+    /// ring node that enables it, not a cosmetic flag: the DKIM key for
+    /// *any* domain, not just an insecure one, now comes from whatever
+    /// this node's own unauthenticated system resolver returns, which an
+    /// attacker positioned on that resolution path (a hostile network
+    /// this node runs on, a compromised upstream resolver, classic cache
+    /// poisoning) can forge outright — and because
+    /// `EmailEvidence.raw_message` is supplied directly in the Sign/PRE
+    /// request, never actually delivered through real mail
+    /// infrastructure, there is no SPF/DMARC or inbox-possession check
+    /// behind DKIM to catch a forged key. Every node in the ring's own
+    /// FROST Round 1 independently re-runs this exact check from its own
+    /// resolver (`sign/v0/coordinator/handlers.rs`'s
+    /// `handle_nonce_request`, which never trusts another node's word
+    /// that evidence already verified) — so a successful forgery needs
+    /// this flag *and* a DNS forgery against enough of the ring's nodes
+    /// to reach its signing threshold, not just one. That protection is
+    /// only as strong as how independent those nodes' actual DNS
+    /// resolution paths are; nodes sharing one upstream resolver are one
+    /// forgery away from being a single point of failure together, not
+    /// `T` independent ones. See `--email-dns-insecure-live`'s own doc
+    /// comment (`orbis-node`'s `launch.rs`) for the operator-facing
+    /// version of this trade-off.
+    pub fn new_insecure(
+        max_signatures_per_message: usize,
+        resolution_budget: Duration,
+    ) -> Result<Self, hickory_resolver::net::NetError> {
+        Self::build(max_signatures_per_message, resolution_budget, false)
+    }
+
+    fn build(
+        max_signatures_per_message: usize,
+        resolution_budget: Duration,
+        require_dnssec: bool,
+    ) -> Result<Self, hickory_resolver::net::NetError> {
         let mut builder = TokioResolver::builder_tokio()?;
-        builder.options_mut().validate = true;
+        // Off entirely in insecure mode, not just relaxed afterward — see
+        // `Self::new_insecure`'s own doc comment for why a record-level
+        // Proof check downstream of a still-on validator isn't reliable.
+        builder.options_mut().validate = require_dnssec;
         Ok(Self {
             resolver: builder.build()?,
             max_signatures_per_message,
             resolution_budget,
+            require_dnssec,
         })
     }
 
@@ -176,7 +262,7 @@ impl LiveDnssecCache {
             .await
             .map_err(|_| DnssecLookupError::NoAnswer)?;
         let valid_until = lookup.valid_until();
-        let entries = proven_secure_txt(lookup.answers())?;
+        let entries = proven_secure_txt(lookup.answers(), self.require_dnssec)?;
         let key =
             DomainKey::parse_records(&entries).map_err(|_| DnssecLookupError::InvalidRecord)?;
         scratch.insert(fqdn, TxtRecord::DomainKey(Arc::new(key)), valid_until);
@@ -367,20 +453,63 @@ mod tests {
 
     #[test]
     fn rejects_empty_answer() {
-        assert_eq!(proven_secure_txt(&[]), Err(DnssecLookupError::NoAnswer));
+        assert_eq!(
+            proven_secure_txt(&[], true),
+            Err(DnssecLookupError::NoAnswer)
+        );
     }
 
     #[test]
-    fn rejects_insecure_record() {
+    fn rejects_insecure_record_when_dnssec_required() {
         let record = txt_record(
             "s._domainkey.example.test.",
             &["v=DKIM1; p=abc"],
             Proof::Insecure,
         );
         assert_eq!(
-            proven_secure_txt(&[record]),
+            proven_secure_txt(&[record], true),
             Err(DnssecLookupError::NotSecure)
         );
+    }
+
+    #[test]
+    fn accepts_insecure_record_when_dnssec_not_required() {
+        let record = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Insecure,
+        );
+        let entries = proven_secure_txt(&[record], false)
+            .expect("insecure record must be accepted once DNSSEC is not required");
+        assert_eq!(entries, vec![b"v=DKIM1; p=abc".to_vec()]);
+    }
+
+    #[test]
+    fn accepts_bogus_record_when_dnssec_not_required() {
+        // Not a design goal in itself -- see `LiveDnssecCache::new_insecure`'s
+        // own doc comment for why `require_dnssec: false` means validation
+        // never ran at all, so a record's `.proof` (whatever a hand-built
+        // test record happens to carry) isn't meaningful to filter on here.
+        let record = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Bogus,
+        );
+        let entries = proven_secure_txt(&[record], false)
+            .expect("require_dnssec: false accepts every record regardless of .proof");
+        assert_eq!(entries, vec![b"v=DKIM1; p=abc".to_vec()]);
+    }
+
+    #[test]
+    fn accepts_indeterminate_record_when_dnssec_not_required() {
+        let record = txt_record(
+            "s._domainkey.example.test.",
+            &["v=DKIM1; p=abc"],
+            Proof::Indeterminate,
+        );
+        let entries = proven_secure_txt(&[record], false)
+            .expect("require_dnssec: false accepts every record regardless of .proof");
+        assert_eq!(entries, vec![b"v=DKIM1; p=abc".to_vec()]);
     }
 
     #[test]
@@ -391,7 +520,7 @@ mod tests {
             Proof::Bogus,
         );
         assert_eq!(
-            proven_secure_txt(&[record]),
+            proven_secure_txt(&[record], true),
             Err(DnssecLookupError::NotSecure)
         );
     }
@@ -404,7 +533,7 @@ mod tests {
             Proof::Indeterminate,
         );
         assert_eq!(
-            proven_secure_txt(&[record]),
+            proven_secure_txt(&[record], true),
             Err(DnssecLookupError::NotSecure)
         );
     }
@@ -416,7 +545,7 @@ mod tests {
             &["v=DKIM1; ", "p=abc"],
             Proof::Secure,
         );
-        let entries = proven_secure_txt(&[record]).expect("secure record must be accepted");
+        let entries = proven_secure_txt(&[record], true).expect("secure record must be accepted");
         assert_eq!(entries, vec![b"v=DKIM1; p=abc".to_vec()]);
     }
 
@@ -433,7 +562,7 @@ mod tests {
             Proof::Insecure,
         );
         assert_eq!(
-            proven_secure_txt(&[secure, insecure]),
+            proven_secure_txt(&[secure, insecure], true),
             Err(DnssecLookupError::NotSecure)
         );
     }

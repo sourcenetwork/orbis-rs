@@ -301,6 +301,39 @@ pub struct Args {
     /// key live instead.
     #[arg(long, env = "ORBIS_EMAIL_DKIM_KEYS_FILE")]
     pub email_dkim_keys_file: Option<String>,
+    /// Turn off DNSSEC validation entirely for live DKIM key resolution
+    /// (`orbis_email::LiveDnssecCache::new_insecure` instead of `::new` —
+    /// see that constructor's own doc comment for why it goes that far,
+    /// not just a relaxed per-record check). Ignored when
+    /// `--email-dkim-keys-file` is set, since pinned mode never touches
+    /// live DNS at all; only takes effect alongside
+    /// `--email-evidence-enabled`.
+    ///
+    /// This is a real, not cosmetic, security reduction, and a broad
+    /// one: with it set, *every* live DKIM key lookup — not just one for
+    /// a domain that genuinely has no DNSSEC — now trusts whatever this
+    /// node's own system resolver returns, unauthenticated, forgeable by
+    /// anyone positioned on that resolution path. (An earlier version of
+    /// this flag tried to only relax the no-DNSSEC-at-all case while
+    /// still catching an actively-invalid DNSSEC answer; confirmed
+    /// against a real domain that this doesn't work reliably — see
+    /// `LiveDnssecCache::new_insecure`'s own doc comment — so this flag
+    /// now honestly disables validation outright instead.) Every node in
+    /// a ring independently re-verifies email evidence during its own
+    /// FROST Round 1 (never trusting another node's word that it already
+    /// passed), so exploiting this still needs a forged DNS answer to
+    /// reach this ring's signing threshold's worth of nodes that *also*
+    /// run with this flag — not just one. That protection is only as
+    /// strong as how independent those nodes' actual DNS resolution
+    /// paths are: nodes sharing one upstream resolver are one forged
+    /// answer away from falling together, not failing independently.
+    ///
+    /// Deliberately not `env = "ORBIS_EMAIL_DNS_INSECURE_LIVE"` — see
+    /// `email_evidence_enabled`'s own doc comment for why a bare bool
+    /// flag here can't take one; resolved the same tolerant way in
+    /// `runtime::init_node`.
+    #[arg(long)]
+    pub email_dns_insecure_live: bool,
     /// Accept ZK ticket evidence (`zk_ticket_assertion`) in Sign/PRE
     /// requests. Off by default — the zk-ticket-auth mechanism is new, and
     /// a node that hasn't opted in rejects every such request, the same

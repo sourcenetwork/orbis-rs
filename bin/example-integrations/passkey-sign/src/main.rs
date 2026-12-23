@@ -24,6 +24,8 @@ use p256::pkcs8::DecodePublicKey;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod trust_bearer;
+
 #[derive(Parser, Debug, Clone)]
 #[command(name = "passkey-sign")]
 #[command(about = "Passkey signing reference application")]
@@ -50,10 +52,20 @@ struct Args {
     /// binds to — must match the ring's own chain.
     #[arg(long, env = "ORBIS_CHAIN_ID")]
     chain_id: String,
+    /// Optional trust-api native-gateway endpoint. When set, Sign/PRE
+    /// requests route through Trust's passthrough instead of connecting
+    /// to `--orbis-endpoint` directly -- see `trust_bearer.rs`'s own doc
+    /// comment and this crate's README "Running against a live network
+    /// through Trust" section.
+    #[arg(long, env = "ORBIS_TRUST_ENDPOINT")]
+    trust_endpoint: Option<String>,
 }
 
 struct AppState {
     orbis_endpoint: String,
+    /// See `Args::trust_endpoint`'s own doc comment.
+    trust_endpoint: Option<String>,
+    trust_identity: trust_bearer::TrustIdentity,
     rp_id: String,
     origin: String,
     chain_id: String,
@@ -75,6 +87,8 @@ async fn main() {
     let origin = args.origin.clone();
     let state = Arc::new(AppState {
         orbis_endpoint: args.orbis_endpoint,
+        trust_endpoint: args.trust_endpoint,
+        trust_identity: trust_bearer::TrustIdentity::generate(),
         rp_id: args.rp_id,
         origin: args.origin,
         chain_id: args.chain_id,
@@ -122,10 +136,12 @@ async fn app_js() -> Response {
 struct ConfigResponse {
     rp_id: String,
     origin: String,
+    trust_endpoint: Option<String>,
 }
 
 async fn config(State(state): State<Arc<AppState>>) -> Json<ConfigResponse> {
     Json(ConfigResponse {
+        trust_endpoint: state.trust_endpoint.clone(),
         rp_id: state.rp_id.clone(),
         origin: state.origin.clone(),
     })
@@ -237,13 +253,30 @@ async fn sign(
         .passkey_evidence(req.issuer_did, assertion)
         .map_err(ApiError::from_sdk_error)?;
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let client = OrbisClient::connect(endpoint)
         .await
         .map_err(ApiError::from_sdk_error)?;
-    let result = client
-        .submit_sign_with_evidence(pending, evidence)
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    // Routing through Trust needs a bearer attached to satisfy its
+    // `HTTPAuthMiddleware` -- see `trust_bearer.rs`'s own doc comment;
+    // the WebAuthn evidence itself remains the node's complete
+    // authorization either way.
+    let result = match &state.trust_endpoint {
+        Some(_) => {
+            client
+                .submit_sign_with_evidence_and_jwt(
+                    pending,
+                    evidence,
+                    &state.trust_identity.bearer_token(),
+                )
+                .await
+        }
+        None => client.submit_sign_with_evidence(pending, evidence).await,
+    }
+    .map_err(ApiError::from_sdk_error)?;
 
     Ok(Json(SignResponse {
         signature_hex: result.signature,
@@ -348,13 +381,26 @@ async fn pre_decrypt(
     )?;
     let evidence = pending.passkey_evidence(req.issuer_did, assertion);
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let client = OrbisClient::connect(endpoint)
         .await
         .map_err(ApiError::from_sdk_error)?;
-    let plaintext = client
-        .submit_pre_with_evidence(pending, evidence)
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    let plaintext = match &state.trust_endpoint {
+        Some(_) => {
+            client
+                .submit_pre_with_evidence_and_jwt(
+                    pending,
+                    evidence,
+                    &state.trust_identity.bearer_token(),
+                )
+                .await
+        }
+        None => client.submit_pre_with_evidence(pending, evidence).await,
+    }
+    .map_err(ApiError::from_sdk_error)?;
 
     match String::from_utf8(plaintext.clone()) {
         Ok(text) => Ok(Json(PreDecryptResponse {

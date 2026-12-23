@@ -3999,10 +3999,12 @@ dependencies = [
  "async-imap",
  "async-native-tls",
  "axum",
+ "base64 0.22.1",
  "clap",
  "dotenvy",
  "futures",
  "hex",
+ "k256 0.14.0",
  "lettre",
  "orbis-email",
  "orbis-sdk",
@@ -4011,6 +4013,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "vera-crypto",
 ]
 
 [[package]]
@@ -7778,6 +7781,7 @@ dependencies = [
  "vera-crypto",
  "vera-domain",
  "vera-harness",
+ "vera-modules",
 ]
 
 [[package]]
@@ -8201,6 +8205,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "hex",
+ "k256 0.14.0",
  "orbis-sdk",
  "orbis-webauthn",
  "p256",
@@ -8209,6 +8214,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tonic",
+ "vera-crypto",
 ]
 
 [[package]]
@@ -11218,23 +11224,31 @@ dependencies = [
 name = "test-support"
 version = "0.0.2"
 dependencies = [
+ "alloy-primitives",
  "async-trait",
+ "authn",
+ "base64 0.22.1",
  "bs58",
  "bulletin",
  "common",
  "commonware-codec",
  "cosmrs",
  "hex",
+ "k256 0.14.0",
  "prost 0.14.4",
  "proto",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "serial_test",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tonic",
  "vera-client",
+ "vera-crypto",
+ "vera-domain",
  "vera-harness",
  "vera-node",
 ]
@@ -13520,6 +13534,7 @@ dependencies = [
  "crypto 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
  "hex",
  "identity 0.5.0 (git+https://github.com/sourcenetwork/defradb.rs?rev=59825393f023773c47ff725f9069705a4f0639b6)",
+ "k256 0.14.0",
  "orbis-dev-cluster",
  "orbis-sdk",
  "orbis-zk-ticket-core",
@@ -13533,6 +13548,7 @@ dependencies = [
  "tonic",
  "tower-http",
  "vera-client",
+ "vera-crypto",
 ]
 
 [[package]]

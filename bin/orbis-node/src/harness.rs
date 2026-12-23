@@ -199,6 +199,7 @@ pub async fn spawn_harness_node(
         webauthn_origin: None,
         email_evidence_enabled: false,
         email_dkim_keys_file: None,
+        email_dns_insecure_live: false,
         enable_experimental_zk: false,
     };
 

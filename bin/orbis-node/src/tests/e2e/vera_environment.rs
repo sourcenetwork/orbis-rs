@@ -25,7 +25,7 @@ use test_support::fixture::{
     TestEnvironment,
 };
 use test_support::node_readiness::wait_for_nodes_ready;
-use test_support::{NodeInfo, VeraNetworkAdapter, VeraTestNetwork};
+use test_support::{NodeInfo, TrustGateway, VeraNetworkAdapter, VeraTestNetwork};
 use vera_client::{
     create_scoped_bearer_token,
     nodes::{
@@ -103,10 +103,11 @@ pub struct VeraTestEnvironment {
     worker: BlsSigner,
     fixture: ProvisionedFixture,
     /// A real trust-api native gateway standing in for a direct
-    /// `VeraClient` connection -- see `super::trust_gateway`'s module doc
-    /// comment. `None` unless `ORBIS_TICKET_REDEMPTION_VIA_TRUST` is set, in
-    /// which case every other test keeps behaving exactly as before.
-    trust: Option<super::trust_gateway::TrustGateway>,
+    /// `VeraClient` connection -- see `test_support::TrustGateway`'s module
+    /// doc comment. `None` unless `ORBIS_TICKET_REDEMPTION_VIA_TRUST` is
+    /// set, in which case every other test keeps behaving exactly as
+    /// before.
+    trust: Option<TrustGateway>,
 }
 
 /// Mirrors `crate::vera_network`'s own (crate-private) constant of the same
@@ -457,9 +458,9 @@ impl TestEnvironment for VeraTestEnvironment {
         // `operators`/`node_demerits` genesis seeding already relies on.
         // Opt-in toggle for routing Sign/PRE ticket redemption through a
         // real trust-api native gateway instead of straight to a node's own
-        // gRPC endpoint -- see `super::trust_gateway`'s module doc comment.
-        // Every admin call (including zk-ticket-auth) stays on the direct
-        // `VeraClient` path regardless.
+        // gRPC endpoint -- see `test_support::TrustGateway`'s module doc
+        // comment. Every admin call (including zk-ticket-auth) stays on the
+        // direct `VeraClient` path regardless.
         let ticket_redemption_via_trust =
             std::env::var_os("ORBIS_TICKET_REDEMPTION_VIA_TRUST").is_some();
         let mut genesis = GenesisBuilder::devnet();
@@ -836,7 +837,7 @@ impl TestEnvironment for VeraTestEnvironment {
         }
 
         let trust = if ticket_redemption_via_trust {
-            Some(super::trust_gateway::TrustGateway::start(network.cluster(), &trusted, root).await)
+            Some(TrustGateway::start(network.cluster(), &trusted, root).await)
         } else {
             None
         };

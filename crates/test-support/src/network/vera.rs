@@ -330,6 +330,7 @@ async fn bring_up_orbis_nodes(
         "ORBIS_EMAIL_EVIDENCE_ENABLED",
         "ORBIS_EMAIL_DKIM_KEYS_FILE",
         "ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE",
+        "ORBIS_EMAIL_DNS_INSECURE_LIVE",
     ] {
         if let Some(value) = std::env::var_os(var) {
             node_env.push((var.to_string(), value.to_string_lossy().into_owned()));

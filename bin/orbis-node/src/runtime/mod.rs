@@ -294,7 +294,7 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
     // safe default.
     //
     // DKIM key resolution for a live (non-pinned) request is DNSSEC-
-    // validated unconditionally — see `orbis_email::LiveDnssecCache`'s own
+    // validated by default — see `orbis_email::LiveDnssecCache`'s own
     // doc comment for why `check_verified_results` reading
     // `RecordSet::dnssec_status` (an earlier version of this comment's own
     // plan) turned out not to be implementable: that field doesn't exist
@@ -304,12 +304,15 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
     // modes — the DNSSEC-sensitive lookup happens entirely inside
     // `orbis_email::LiveDnssecCache`'s own resolver, never through
     // `mail-auth`'s.
-    // `--email-evidence-enabled` deliberately has no `env` attribute of
-    // its own (see that field's own doc comment) — resolved here instead,
-    // tolerating an empty `ORBIS_EMAIL_EVIDENCE_ENABLED` the same way
-    // `non_empty` already does for every other flag.
+    // `--email-evidence-enabled`/`--email-dns-insecure-live` deliberately
+    // have no `env` attribute of their own (see either field's own doc
+    // comment) — resolved here instead, tolerating an empty
+    // `ORBIS_EMAIL_EVIDENCE_ENABLED`/`ORBIS_EMAIL_DNS_INSECURE_LIVE` the
+    // same way `non_empty` already does for every other flag.
     let email_evidence_enabled = config.args.email_evidence_enabled
         || std::env::var_os("ORBIS_EMAIL_EVIDENCE_ENABLED").is_some_and(|value| value == "true");
+    let email_dns_insecure_live = config.args.email_dns_insecure_live
+        || std::env::var_os("ORBIS_EMAIL_DNS_INSECURE_LIVE").is_some_and(|value| value == "true");
     let email_dkim_keys_file_path = non_empty(config.args.email_dkim_keys_file.clone());
     let email_authenticator = email_evidence_enabled.then(|| {
         // A resolver with zero configured nameservers, so *every* lookup
@@ -341,24 +344,34 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
     // Chosen once at startup: an operator-curated file
     // (`orbis_email::PinnedDnsCache`'s own doc comment — the way to accept
     // senders that don't deploy DNSSEC, by vetting their key out of band),
-    // or, the default, live per-message DNSSEC-validated resolution
-    // (`orbis_email::LiveDnssecCache`'s own doc comment). Always `Some`
-    // alongside `email_authenticator` above — there is no third,
-    // unvalidated-live mode to fall back to (see `orbis_email::EmailDnsCache`'s
-    // own doc comment).
+    // or live per-message resolution, DNSSEC-validated by default
+    // (`orbis_email::LiveDnssecCache::new`) unless `--email-dns-insecure-
+    // live` opts into also accepting a domain with no DNSSEC at all
+    // (`::new_insecure` — see that constructor's own doc comment for the
+    // exact, threshold-dependent trade-off). Always `Some` alongside
+    // `email_authenticator` above.
     let email_dns_cache = email_evidence_enabled.then(|| {
         Arc::new(match email_dkim_keys_file_path {
             Some(path) => orbis_email::EmailDnsCache::Pinned(
                 orbis_email::PinnedDnsCache::load_from_file(std::path::Path::new(&path))
                     .expect("failed to load pinned DKIM keys file"),
             ),
-            None => orbis_email::EmailDnsCache::Live(Box::new(
-                orbis_email::LiveDnssecCache::new(
-                    constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
-                    constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
-                )
-                .expect("failed to initialize DNSSEC-validating DKIM resolver"),
-            )),
+            None => {
+                let live = if email_dns_insecure_live {
+                    orbis_email::LiveDnssecCache::new_insecure(
+                        constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                        constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+                    )
+                } else {
+                    orbis_email::LiveDnssecCache::new(
+                        constants::MAX_DKIM_SIGNATURES_PER_MESSAGE,
+                        constants::DKIM_DNSSEC_RESOLUTION_BUDGET,
+                    )
+                };
+                orbis_email::EmailDnsCache::Live(Box::new(
+                    live.expect("failed to initialize live DKIM resolver"),
+                ))
+            }
         })
     });
     let app_state = AppState::<DkgImpl>::new(

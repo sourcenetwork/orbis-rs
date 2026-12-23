@@ -20,6 +20,7 @@
 
 mod defra;
 mod provision;
+mod trust_bearer;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -31,7 +32,10 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use clap::Parser;
 use crypto::r#trait::ThresholdSigner;
 use crypto::{CryptoDeserialize, CryptoSerialize, GroupAffine, SignImpl};
@@ -57,9 +61,21 @@ struct Args {
     /// Address this server binds to.
     #[arg(long, default_value = "127.0.0.1:8788")]
     addr: String,
-    /// orbis-node gRPC endpoint to forward Sign requests to.
-    #[arg(long, env = "ORBIS_ENDPOINT")]
+    /// orbis-node gRPC endpoint to forward Sign requests to. Unused, and
+    /// safe to leave at its default, once `--trust-endpoint` is set --
+    /// see that flag's own doc comment.
+    #[arg(long, env = "ORBIS_ENDPOINT", default_value = "http://127.0.0.1:50051")]
     orbis_endpoint: String,
+    /// Optional trust-api native-gateway endpoint. When set, [`sign`] calls
+    /// Trust's own `/vera/v1/orbis/sign` instead of connecting to
+    /// `--orbis-endpoint` directly: the agent authenticates to Trust with a
+    /// short-lived bearer ([`trust_bearer`]) and Trust mints the relay JWT
+    /// the node actually checks ACP against -- see trust-api's
+    /// `docs/native-deployment.md` ("Route scope") and this crate's README.
+    /// This exercises Trust's existing, general-purpose Sign/PRE mechanism
+    /// as-is; nothing about it was added for this app.
+    #[arg(long, env = "ORBIS_TRUST_ENDPOINT")]
+    trust_endpoint: Option<String>,
     /// Chain RPC URL printed by `orbis-dev-cluster -- up`.
     #[arg(long, env = "ORBIS_RPC_URL")]
     rpc_url: String,
@@ -101,6 +117,8 @@ struct DerivationInfo {
 
 struct AppState {
     orbis_endpoint: String,
+    /// See `Args::trust_endpoint`'s own doc comment.
+    trust_endpoint: Option<String>,
     rpc_url: String,
     policy_id: String,
     ring_id: String,
@@ -204,6 +222,7 @@ async fn main() {
 
     let state = Arc::new(AppState {
         orbis_endpoint: args.orbis_endpoint,
+        trust_endpoint: args.trust_endpoint,
         rpc_url: args.rpc_url,
         policy_id: args.policy_id,
         ring_id: args.ring_id,
@@ -663,21 +682,29 @@ async fn sign(
     let signing_input = format!("{header_b64}.{claims_b64}");
 
     let signer = InMemoryEd25519Signer::from_seed_str(&req.agent_name);
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
-        .await
-        .map_err(ApiError::from_sdk_error)?;
-    let result = client
-        .submit_sign_with_jwt(
-            signing_input.clone().into_bytes(),
-            req.derivation_id,
-            &signer,
-            None,
-            None,
-        )
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    let signature_hex = match &state.trust_endpoint {
+        Some(trust_endpoint) => {
+            sign_via_trust(trust_endpoint, &signer, &signing_input, &req.derivation_id).await?
+        }
+        None => {
+            let client = OrbisClient::connect(state.orbis_endpoint.clone())
+                .await
+                .map_err(ApiError::from_sdk_error)?;
+            let result = client
+                .submit_sign_with_jwt(
+                    signing_input.clone().into_bytes(),
+                    req.derivation_id,
+                    &signer,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(ApiError::from_sdk_error)?;
+            result.signature
+        }
+    };
 
-    let signature = hex::decode(&result.signature)
+    let signature = hex::decode(&signature_hex)
         .map_err(|e| ApiError::internal(format!("invalid signature hex from Orbis: {e}")))?;
     let jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
     let defra_verification = verify_with_defra(&jwt, &state.audience);
@@ -687,6 +714,58 @@ async fn sign(
         claims,
         defra_verification,
     }))
+}
+
+/// Sends `signing_input`'s Sign request through trust-api's existing
+/// `/vera/v1/orbis/sign` instead of connecting to the node directly: an
+/// authenticated Trust caller may already start signing as itself with no
+/// node-facing assertion of its own -- see [`trust_bearer`] and
+/// `Args::trust_endpoint`'s doc comment. `signer` is the same agent
+/// identity [`grant`] gave ACP `signer` access to; Trust resolves that
+/// identity as the actor from the bearer and mints the relay JWT the node
+/// actually checks ACP against.
+async fn sign_via_trust(
+    trust_endpoint: &str,
+    signer: &InMemoryEd25519Signer,
+    signing_input: &str,
+    derivation_id: &str,
+) -> Result<String, ApiError> {
+    #[derive(Serialize)]
+    struct TrustSignRequest<'a> {
+        message: String,
+        derivation_id: &'a str,
+    }
+    #[derive(Deserialize)]
+    struct TrustSignResponse {
+        #[serde(default)]
+        signature: String,
+    }
+
+    let bearer = trust_bearer::bearer_token(signer);
+    let request = TrustSignRequest {
+        message: STANDARD.encode(signing_input.as_bytes()),
+        derivation_id,
+    };
+    let response = reqwest::Client::new()
+        .post(format!("{trust_endpoint}/vera/v1/orbis/sign"))
+        .bearer_auth(bearer)
+        .json(&request)
+        .send()
+        .await
+        .map_err(|e| ApiError::internal(format!("trust-api request failed: {e}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(ApiError {
+            status: StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            message: format!("trust-api rejected sign request: {body}"),
+        });
+    }
+    let parsed: TrustSignResponse = response
+        .json()
+        .await
+        .map_err(|e| ApiError::internal(format!("invalid trust-api response: {e}")))?;
+    Ok(parsed.signature)
 }
 
 /// Verifies `jwt` the exact way a real defradb node would on every

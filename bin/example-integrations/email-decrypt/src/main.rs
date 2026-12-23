@@ -28,6 +28,8 @@ use orbis_sdk::{OrbisClient, PendingPre, PendingSign, SdkError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod trust_bearer;
+
 #[derive(Parser, Debug, Clone)]
 #[command(name = "email-decrypt")]
 #[command(about = "Email document decryption reference application")]
@@ -51,6 +53,13 @@ struct Args {
     /// Gmail App Password for `gmail_address` (not the account password).
     #[arg(long, env = "GMAIL_APP_PASSWORD", hide_env_values = true)]
     gmail_app_password: String,
+    /// Optional trust-api native-gateway endpoint. When set, Sign/PRE
+    /// requests route through Trust's passthrough instead of connecting
+    /// to `--orbis-endpoint` directly -- see `trust_bearer.rs`'s own doc
+    /// comment and this crate's README "Running against a live network
+    /// through Trust" section.
+    #[arg(long, env = "ORBIS_TRUST_ENDPOINT")]
+    trust_endpoint: Option<String>,
 }
 
 /// A Sign challenge awaiting its DKIM-signed reply.
@@ -67,6 +76,9 @@ struct PendingEmailPre {
 
 struct AppState {
     orbis_endpoint: String,
+    /// See `Args::trust_endpoint`'s own doc comment.
+    trust_endpoint: Option<String>,
+    trust_identity: trust_bearer::TrustIdentity,
     chain_id: String,
     gmail_address: String,
     gmail_app_password: String,
@@ -93,6 +105,8 @@ async fn main() {
     let addr = args.addr.clone();
     let state = Arc::new(AppState {
         orbis_endpoint: args.orbis_endpoint,
+        trust_endpoint: args.trust_endpoint,
+        trust_identity: trust_bearer::TrustIdentity::generate(),
         chain_id: args.chain_id,
         gmail_address: args.gmail_address,
         gmail_app_password: args.gmail_app_password,
@@ -387,7 +401,11 @@ async fn sign_check_reply(
         ));
     }
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let client = OrbisClient::connect(endpoint)
         .await
         .map_err(ApiError::from_sdk_error)?;
 
@@ -413,10 +431,23 @@ async fn sign_check_reply(
         .email_evidence(claimed_address, raw_message)
         .map_err(ApiError::from_sdk_error)?;
 
-    let result = client
-        .submit_sign_with_evidence(pending, evidence)
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    // Routing through Trust needs a bearer attached to satisfy its
+    // `HTTPAuthMiddleware` -- see `trust_bearer.rs`'s own doc comment; the
+    // DKIM evidence itself remains the node's complete authorization
+    // either way.
+    let result = match &state.trust_endpoint {
+        Some(_) => {
+            client
+                .submit_sign_with_evidence_and_jwt(
+                    pending,
+                    evidence,
+                    &state.trust_identity.bearer_token(),
+                )
+                .await
+        }
+        None => client.submit_sign_with_evidence(pending, evidence).await,
+    }
+    .map_err(ApiError::from_sdk_error)?;
 
     Ok(Json(SignCheckReplyResponse {
         found: true,
@@ -529,7 +560,11 @@ async fn pre_check_reply(
         ));
     }
 
-    let client = OrbisClient::connect(state.orbis_endpoint.clone())
+    let endpoint = state
+        .trust_endpoint
+        .clone()
+        .unwrap_or_else(|| state.orbis_endpoint.clone());
+    let client = OrbisClient::connect(endpoint)
         .await
         .map_err(ApiError::from_sdk_error)?;
 
@@ -554,10 +589,19 @@ async fn pre_check_reply(
 
     let evidence = pending.email_evidence(claimed_address, raw_message);
 
-    let plaintext = client
-        .submit_pre_with_evidence(pending, evidence)
-        .await
-        .map_err(ApiError::from_sdk_error)?;
+    let plaintext = match &state.trust_endpoint {
+        Some(_) => {
+            client
+                .submit_pre_with_evidence_and_jwt(
+                    pending,
+                    evidence,
+                    &state.trust_identity.bearer_token(),
+                )
+                .await
+        }
+        None => client.submit_pre_with_evidence(pending, evidence).await,
+    }
+    .map_err(ApiError::from_sdk_error)?;
 
     match String::from_utf8(plaintext.clone()) {
         Ok(text) => Ok(Json(PreCheckReplyResponse {

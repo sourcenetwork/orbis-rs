@@ -1,40 +1,50 @@
 //! A real trust-api native gateway, standing in for a node's own gRPC
-//! endpoint for the final Sign/PRE ticket-redemption call. Opt-in via
-//! `ORBIS_TICKET_REDEMPTION_VIA_TRUST` (see `VeraTestEnvironment::
-//! provision`) -- every admin call (`register_object`/`grant`/
-//! `register_key_derivation`/`set_zk_ticket_auth`/retire) keeps going
-//! directly through `VeraClient`, unchanged, regardless of this toggle.
-//! Routing those admin, relay-asserted native commands through Trust too
-//! would need genuine OpenPubkey-verified identity (Trust's
-//! `validateProviderActor` hard-requires a `did:opk:...` actor for every
-//! one of them); that is deliberately out of scope here -- see
-//! `docs/vera-trust-ring-fixture.md` for the separate, dedicated fixture
-//! pattern that already exists for exercising that path (ring creation).
+//! endpoint for the final Sign/PRE ticket/evidence-redemption call. Two
+//! callers: `bin/orbis-node/src/tests/e2e/vera_environment.rs` (opt-in via
+//! `ORBIS_TICKET_REDEMPTION_VIA_TRUST`) and `orbis-dev-cluster`'s own `up
+//! --with-trust`. Either way, every admin call this driver's own caller
+//! makes (`register_object`/`grant`/`register_key_derivation`/
+//! `set_zk_ticket_auth`/retire) keeps going directly through `VeraClient`,
+//! unchanged -- that is still deliberately out of scope here, since
+//! automating it would need this driver itself to hold a verified
+//! OpenPubkey identity, not just configure one. A *human*, separately
+//! authenticating through `trust-api-client auth`'s real interactive
+//! Google sign-in against this driver's `redemption_endpoint()`, is a
+//! different matter: `openpubkey.trusted_issuers` below names openpubkey's
+//! own public default Google client (the one `trust-api-client` uses by
+//! default too) precisely so that works, and a caller holding this fixed
+//! relay's on-chain authority (`relay_did()` below, granted via
+//! `AdministrativeCommand::SetRelay` -- see `orbis-dev-cluster`'s own
+//! `main.rs` for the one caller that does this) can then route a relay-
+//! asserted native command for that human through Trust too. Still no
+//! substitute for `docs/vera-trust-ring-fixture.md`'s dedicated ring/DKG
+//! fixture, which proves this same shape end-to-end without a human in the
+//! loop.
 //!
-//! Brought up as three more Compose services (`trust-keys-init`,
-//! `trust-native-workers-init`, `trust`) on the *same* project
-//! `VeraTestEnvironment` already created -- joining its bridge network,
-//! replaying its env var set (see `VeraTestNetwork::bring_up_services`'s
-//! own doc comment for why that replay matters), torn down by that same
-//! project's `Drop` impl. No new low-level Compose plumbing:
-//! `VeraTestNetwork`'s already-generic `build_service`/
-//! `bring_up_services`/`discover_endpoint` cover it. All three containers
-//! are still required even with no admin traffic: trust-api's native
-//! server unconditionally opens its relay key from the keyring and its
-//! worker-pool journals at startup, before any request ever arrives.
+//! Brought up as four more Compose services (`trust-keys-init`,
+//! `trust-orbis-relay-key-init`, `trust-native-workers-init`, `trust`) on
+//! the *same* project a caller's own [`VeraTestNetwork`] already created --
+//! joining its bridge network, replaying its env var set (see
+//! [`VeraTestNetwork::bring_up_services`]'s own doc comment for why that
+//! replay matters), torn down by that same project's `Drop` impl. No new
+//! low-level Compose plumbing: [`VeraTestNetwork`]'s already-generic
+//! `build_service`/`bring_up_services`/`discover_endpoint` cover it. All
+//! four containers are still required even with no admin traffic:
+//! trust-api's native server unconditionally opens both relay keys from
+//! the keyring and its worker-pool journals at startup, before any
+//! request ever arrives.
 //!
 //! This driver's HTTP bearer-auth identity is a fixed, dedicated secp256k1
-//! keypair of its own, unrelated to `VeraTestEnvironment`'s own delegation
-//! identity -- Trust's bearer-signature check
-//! (`middleware.verifyBearerTokenSignature`) is a pure local signature
-//! verification against the DID's self-certifying public key, with no
-//! on-chain lookup and no OpenPubkey involvement, so any syntactically
-//! valid `did:key:`-style secp256k1 DID works. Trust's own relay key
-//! (fixed, `[42; 32]`, matching trust-api's own
-//! `native_gateway_ring_fixture_test.go`) is a separate identity again,
-//! used only internally by Trust's own server process; this driver never
-//! needs to grant it anything on-chain, since the Sign/PRE passthrough
-//! route asserts no actor and needs no RelayGrant.
+//! keypair of its own, unrelated to a caller's own delegation identity --
+//! Trust's bearer-signature check (`middleware.verifyBearerTokenSignature`)
+//! is a pure local signature verification against the DID's
+//! self-certifying public key, with no on-chain lookup and no OpenPubkey
+//! involvement, so any syntactically valid `did:key:`-style secp256k1 DID
+//! works. Trust's own relay key (fixed, `[42; 32]`, matching trust-api's
+//! own `native_gateway_ring_fixture_test.go`) is a separate identity
+//! again, used only internally by Trust's own server process; this driver
+//! never needs to grant it anything on-chain, since the Sign/PRE
+//! passthrough route asserts no actor and needs no RelayGrant.
 //!
 //! The bearer JWS itself is hand-rolled (ES256K, matching
 //! `internal/jws/bearer_token.go`'s `CreateSigningInput`/
@@ -56,13 +66,14 @@
 //! gRPC passthrough to the configured Orbis node, gated only by Trust's own
 //! HTTP auth on the call reaching it at all.
 
+use crate::VeraTestNetwork;
 use alloy_primitives::B256;
 use base64::Engine as _;
 use k256::ecdsa::{signature::Signer, Signature, SigningKey as Secp256k1SigningKey};
+use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use test_support::VeraTestNetwork;
 use vera_domain::ConsensusPublicKey;
 
 /// Fixed relay identity -- same convention as trust-api's own
@@ -70,9 +81,31 @@ use vera_domain::ConsensusPublicKey;
 /// Test-only key material, never used anywhere real material is kept.
 const RELAY_PRIVATE_KEY_BYTE: u8 = 0x2a;
 const RELAY_KEY_NAME: &str = "relay";
+/// Fixed seed for Trust's *other* relay identity -- Ed25519, provisioned at
+/// `instance.OrbisRelayKey` and used by `internal/orbis/client.go`'s
+/// `Client.authorize` to mint the relay JWT backing native mode's
+/// `/vera/v1/orbis/sign` (`internal/service/native_orbis_sign.go` in
+/// trust-api) -- the same mechanism the legacy gateway profile's
+/// `TrustService.StartOrbisSign` has always used, entirely separate from
+/// the secp256k1 admin relay above. A distinct byte from
+/// `RELAY_PRIVATE_KEY_BYTE`, matching
+/// `vera_trust_gateway/mod.rs`'s own `[43; 32]` convention for this same
+/// kind of test-fixture identity. Test-only key material, never used
+/// anywhere real material is kept.
+const ORBIS_RELAY_PRIVATE_KEY_BYTE: u8 = 0x2b;
+/// openpubkey's own published demo Google OAuth client -- not a secret
+/// (its client secret is public too; see `providers::GetDefaultGoogleOpOptions`
+/// in `github.com/openpubkey/openpubkey@v0.28.0/providers/google.go`), and
+/// what `trust-api-client auth`'s interactive Google sign-in uses by
+/// default. Configuring this driver's `openpubkey.trusted_issuers` to match
+/// lets a real human sign-in against this fixture's Trust instance verify,
+/// producing a genuine `did:opk:...` actor -- needed for any relay-asserted
+/// native command (`SetRelay`-granted or not) on top of this cluster.
+const OPENPUBKEY_DEFAULT_GOOGLE_CLIENT_ID: &str =
+    "206584157355-7cbe4s640tvm7naoludob4ut1emii7sf.apps.googleusercontent.com";
 /// This driver's own dedicated HTTP bearer-auth identity -- see this
 /// module's doc comment for why it need not be, and deliberately isn't,
-/// `VeraTestEnvironment`'s own delegation identity.
+/// a caller's own delegation identity.
 const BEARER_PRIVATE_KEY_BYTE: u8 = 0x77;
 const TRUST_HTTP_PORT: u16 = 8080;
 /// A plaintext test-only passphrase for trust-api's own file-backed
@@ -102,15 +135,14 @@ fn read_pinned_ref(file_name: &str) -> String {
         .to_string()
 }
 
-/// A running trust-api native gateway, for this project's Compose network.
+/// A running trust-api native gateway, for a caller's Compose network.
 pub struct TrustGateway {
     base_url: String,
     bearer_signing_key: Secp256k1SigningKey,
     bearer_issuer_did: String,
     /// Backs the config/keyring/relay-key files bind-mounted into
     /// `trust-keys-init`/`trust` -- kept alive for this driver's whole
-    /// lifetime (matching `vera_trust_gateway/mod.rs`'s own `GatewayNetwork
-    /// ::base` field), not dropped at the end of `start`, since those
+    /// lifetime, not dropped at the end of `start`, since those
     /// containers (and the keyring `trust-keys-init` wrote into it) outlive
     /// this constructor.
     _root: tempfile::TempDir,
@@ -151,6 +183,11 @@ impl TrustGateway {
             &relay_key_path,
             hex::encode([RELAY_PRIVATE_KEY_BYTE; 32]).as_bytes(),
         );
+        let orbis_relay_key_path = root.path().join("orbis-relay-key-hex");
+        write_owner_only(
+            &orbis_relay_key_path,
+            hex::encode([ORBIS_RELAY_PRIVATE_KEY_BYTE; 32]).as_bytes(),
+        );
 
         let validator_endpoint = format!(
             "http://{}:{}",
@@ -171,7 +208,7 @@ impl TrustGateway {
         .unwrap();
 
         let image = ensure_trust_image();
-        let owner = test_support::bind_mount_user(root.path()).expect("trust fixture owner");
+        let owner = crate::bind_mount_user(root.path()).expect("trust fixture owner");
         let extra_env = [
             ("ORBIS_TRUST_IMAGE".to_string(), image),
             ("ORBIS_TRUST_USER".to_string(), owner),
@@ -195,9 +232,18 @@ impl TrustGateway {
                 "ORBIS_TRUST_RELAY_KEY_FILE".to_string(),
                 relay_key_path.display().to_string(),
             ),
+            (
+                "ORBIS_TRUST_ORBIS_RELAY_KEY_FILE".to_string(),
+                orbis_relay_key_path.display().to_string(),
+            ),
         ];
         cluster.bring_up_services(
-            &["trust-keys-init", "trust-native-workers-init", "trust"],
+            &[
+                "trust-keys-init",
+                "trust-orbis-relay-key-init",
+                "trust-native-workers-init",
+                "trust",
+            ],
             &extra_env,
         );
 
@@ -240,17 +286,55 @@ impl TrustGateway {
         }
     }
 
-    /// gRPC endpoint a ticket-redemption Sign/PRE call should connect to
-    /// instead of a node's own endpoint -- Trust's own host-published HTTP
-    /// port, which also serves cleartext h2c gRPC on the same listener.
+    /// gRPC endpoint a ticket/evidence-redemption Sign/PRE call should
+    /// connect to instead of a node's own endpoint -- Trust's own
+    /// host-published HTTP port, which also serves cleartext h2c gRPC on
+    /// the same listener.
     pub fn redemption_endpoint(&self) -> String {
         self.base_url.clone()
     }
 
+    /// Canonical DID of Trust's own fixed relay signing key -- callable
+    /// before `start` (the key is fixed, not chain-derived), and what a
+    /// `RelayGrant.issuer` granting this driver's relay any on-chain scope
+    /// must name. See this module's doc comment for why no relay-asserted
+    /// native command works here without one.
+    pub fn relay_did() -> String {
+        let key = Secp256k1SigningKey::from_slice(&[RELAY_PRIVATE_KEY_BYTE; 32]).unwrap();
+        vera_crypto::secp256k1::did_from_secp256k1_pubkey(
+            key.verifying_key().to_sec1_bytes().as_ref(),
+        )
+        .unwrap()
+    }
+
+    /// Canonical DID of Trust's *other* fixed relay signing key -- the
+    /// Ed25519 identity native mode's `/vera/v1/orbis/sign` signs with
+    /// (see this module's const doc comment on
+    /// `ORBIS_RELAY_PRIVATE_KEY_BYTE`). Callable before
+    /// `start` for the same reason `relay_did` is: this key is fixed, not
+    /// chain-derived. A ring must list this DID in its own
+    /// `trusted_auth_relay_dids` before the node will accept a token Trust
+    /// mints with it.
+    ///
+    /// Trust's `keys import ... ed25519` (and its own auto-generate path)
+    /// both go through Cosmos SDK's `ed25519Algo.Generate`
+    /// (`internal/keys/manager.go`), which is `GenPrivKeyFromSecret`:
+    /// SHA-256 the given bytes, *then* use that as the Ed25519 seed -- it
+    /// never treats an imported hex string as a literal seed. This SHA-256
+    /// step has to be replayed here too, or this predicts the DID of a key
+    /// Trust never actually has (confirmed by a live `/vera/v1/orbis/sign`
+    /// call: without it, the node correctly rejects the relay JWT as an
+    /// untrusted issuer, since the ring's `trusted_auth_relay_dids` then
+    /// names a DID nothing signs with).
+    pub fn orbis_relay_did() -> String {
+        let seed = Sha256::digest([ORBIS_RELAY_PRIVATE_KEY_BYTE; 32]).into();
+        authn::jwt_builder::JwtSigner::from_seed(seed).did_uri
+    }
+
     /// A fresh short-lived bearer JWS, minted fresh per call (10-minute
     /// window, matching `jws.DefaultExpirationTime`) rather than cached --
-    /// these calls are infrequent in a test scenario, so there is no reason
-    /// to risk reusing a near-expired token.
+    /// these calls are infrequent, so there is no reason to risk reusing a
+    /// near-expired token.
     pub fn bearer_token(&self) -> String {
         mint_bearer_jws(&self.bearer_signing_key, &self.bearer_issuer_did, "")
     }
@@ -343,7 +427,7 @@ auth:
   openpubkey:
     trusted_issuers:
       - issuer: "https://accounts.google.com"
-        client_id: "orbis-trust-gateway-fixture-placeholder"
+        client_id: "{openpubkey_client_id}"
 orbis:
   enabled: true
   grpc_addr: "{orbis_grpc_addr}"
@@ -368,6 +452,7 @@ metrics:
         deployment = config.deployment,
         relay_key_name = RELAY_KEY_NAME,
         orbis_grpc_addr = config.orbis_grpc_addr,
+        openpubkey_client_id = OPENPUBKEY_DEFAULT_GOOGLE_CLIENT_ID,
     )
 }
 
@@ -381,7 +466,7 @@ fn write_owner_only(path: &Path, contents: &[u8]) {
 /// `docker-compose-vera-integration-test.yml`'s own comment on the `trust`
 /// service for why this happens here rather than in a `build:` block.
 /// Skipped entirely when `ORBIS_TRUST_IMAGE` is already set (mirrors
-/// `VeraTestNetwork`'s own `ORBIS_VERA_IMAGE` reuse convention) -- the
+/// `VeraNetworkAdapter`'s own `ORBIS_VERA_IMAGE` reuse convention) -- the
 /// normal path for local iteration against an uncommitted trust-api
 /// checkout: build it yourself and export `ORBIS_TRUST_IMAGE`.
 ///

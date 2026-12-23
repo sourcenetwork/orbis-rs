@@ -164,6 +164,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -226,6 +227,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -288,6 +290,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -351,6 +354,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
       # The ordinary fixture image compiles deterministic startup only. This
       # runtime switch has an effect only when the harness selects the separate
       # diagnostic image, which explicitly compiles `unsafe-testing`.
@@ -423,8 +427,8 @@ services:
   # calls (SetZkTicketAuth/RetireZkTicketAuth) and Sign/PRE ticket
   # redemption. Opt-in, same convention as `defra` above: never included
   # unless a scenario's driver explicitly names `trust-keys-init`/
-  # `trust-native-workers-init`/`trust` in its own `docker compose up -d`
-  # service list.
+  # `trust-orbis-relay-key-init`/`trust-native-workers-init`/`trust` in its
+  # own `docker compose up -d` service list.
   #
   # trust-api is privately hosted (unlike vera.rs/defradb.rs, both public),
   # so there's no `build:` section here the way the other services have one
@@ -458,6 +462,32 @@ services:
       - ${ORBIS_TRUST_CONFIG_FILE:-/dev/null}:/app/config/config.yaml:ro
       - ${ORBIS_TRUST_KEYS_DIR:-/dev/null}:/app/keys
       - ${ORBIS_TRUST_RELAY_KEY_FILE:-/dev/null}:/secrets/relay-key-hex:ro
+
+  # One-shot, parallel to `trust-keys-init` above but for Trust's *other*
+  # relay identity: the Ed25519 key native mode's `/vera/v1/orbis/sign`
+  # signs with (`internal/orbis/client.go`'s `Client.authorize`, wired in
+  # via `internal/service/native_orbis_sign.go` in trust-api -- the same
+  # mechanism the legacy gateway profile's `StartOrbisSign` has always
+  # used). A separate keyring entry from `trust-keys-init`'s
+  # secp256k1 admin relay -- deliberately not folded into that service,
+  # since the two keys serve unrelated purposes (on-chain admin authority
+  # vs. app-level actor delegation) and callers of this file may want one
+  # without the other some day. Pre-seeding this deterministically, rather
+  # than letting `trust` auto-generate a random key on first use, is
+  # required for correctness here: a caller needs this key's DID (`crates/
+  # test-support/src/trust_network.rs`'s `TrustGateway::orbis_relay_did`)
+  # before `trust` ever starts, to put it in a ring's own
+  # `trusted_auth_relay_dids` at ring-creation time.
+  trust-orbis-relay-key-init:
+    network_mode: "none"
+    user: "${ORBIS_TRUST_USER:-0:0}"
+    image: ${ORBIS_TRUST_IMAGE:-orbis-trust:local}
+    entrypoint: ["/app/trust-api"]
+    command: ["keys", "import", "${ORBIS_TRUST_ORBIS_RELAY_KEY_NAME:-orbis-auth-relay-0}", "/secrets/orbis-relay-key-hex", "ed25519"]
+    volumes:
+      - ${ORBIS_TRUST_CONFIG_FILE:-/dev/null}:/app/config/config.yaml:ro
+      - ${ORBIS_TRUST_KEYS_DIR:-/dev/null}:/app/keys
+      - ${ORBIS_TRUST_ORBIS_RELAY_KEY_FILE:-/dev/null}:/secrets/orbis-relay-key-hex:ro
 
   # One-shot: provisions this instance's own native BLS worker identities
   # (`trust-api init-native-workers`, distinct from `trust-keys-init`'s
@@ -511,6 +541,8 @@ services:
       - orbis-vera-integration-network
     depends_on:
       trust-keys-init:
+        condition: service_completed_successfully
+      trust-orbis-relay-key-init:
         condition: service_completed_successfully
       trust-native-workers-init:
         condition: service_completed_successfully

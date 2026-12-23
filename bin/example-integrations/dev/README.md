@@ -82,6 +82,47 @@ document --relation reader`).
 
 Press Ctrl-C on the `up` process to tear the cluster down.
 
+### `--with-trust`: also route through a local Trust gateway
+
+```sh
+cargo run -p orbis-dev-cluster -- up --with-trust
+```
+
+Also starts a real trust-api native gateway (`test_support::TrustGateway`)
+pointed at this same cluster — same mechanism
+[`bin/orbis-node/src/tests/e2e/vera_environment.rs`](../../orbis-node/src/tests/e2e/vera_environment.rs)
+uses for its own `ORBIS_TICKET_REDEMPTION_VIA_TRUST` tests, just reachable
+from a manual `cargo run`. Needs a trust-api native image — and since
+`trust-api` is currently a **private** repo, build one yourself first
+(see [`../trust/README.md`](../trust/README.md)'s setup step 1 — the
+recommended path there, building from a local `trust-api` checkout, needs
+no GitHub token at all) and export it before running `up --with-trust`:
+
+```sh
+export ORBIS_TRUST_IMAGE=orbis-trust:local   # or orbis-trust:live, whichever you built
+cargo run -p orbis-dev-cluster -- up --with-trust
+```
+
+Without `ORBIS_TRUST_IMAGE` set, `up --with-trust` instead tries to build
+the image itself on demand, fetching trust-api as a *remote* git build
+context — this needs a credential of its own: export
+`ORBIS_TRUST_GITHUB_TOKEN` (a GitHub token with read access to
+`sourcenetwork/trust-api`) first, or it fails with a `could not read
+Username for 'https://github.com'` git error. Prefer the local-checkout
+build above when you have one; this on-demand path exists mainly for
+automation that doesn't keep a checkout around.
+
+`up`'s printed summary includes the Trust endpoint, and every example
+command that supports `--trust-endpoint` (`passkey-sign`, `email-decrypt`,
+`zk-ticket-jwt`, `defra-orbis-jwt`) is printed with it already added —
+`defra-orbis-jwt` routes through a different, pre-existing passthrough
+than the other three (see `../trust/README.md`'s "What this does, and
+doesn't, give you" for the mechanism), but needs no different setup here.
+Unlike the live-network setup in `../trust/`, there's no `config.yaml` to
+fill in here — this cluster's own genesis/trusted key/endpoint are used
+automatically, the same way `native_admin::derive_admin_keys` already
+derives them for every other admin operation `up` performs.
+
 ## What it does
 
 Ported (not imported — that code is `#[cfg(test)]`-private to `orbis-node`)

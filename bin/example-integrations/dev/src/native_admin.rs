@@ -1,6 +1,9 @@
 //! Native (Vera) chain admin operations this tool needs: create a policy,
-//! register+authorize a ring, trigger DKG, and grant/revoke ACP
-//! relationships.
+//! register+authorize a ring, trigger DKG, grant/revoke ACP relationships,
+//! and (`operator_policy`/`grant_relay_scope`) grant a relay on-chain
+//! authority for a scope -- `up --with-trust` uses the latter to let a
+//! human, authenticated through `trust-api-client`'s real Google sign-in,
+//! route a relay-asserted native command through Trust's fixture relay.
 //!
 //! Ported from (not imported from — that code is `#[cfg(test)]`-private to
 //! `orbis-node`) `bin/orbis-node/src/tests/e2e/vera_environment.rs`'s native
@@ -19,6 +22,10 @@ use alloy_primitives::B256;
 use anyhow::{anyhow, Context, Result};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vera_client::{
+    administration::{
+        approve_administration, AdministrativeCommand, AdministrativeRequest, OperatorPolicy,
+        SignedAdministrativeRequest,
+    },
     create_scoped_bearer_token,
     nodes::{encode_node_request, sign_node_request, NodeCommand, NodeRequest, NodeTarget},
     rings::{
@@ -32,10 +39,36 @@ use vera_client::{
 };
 use vera_domain::ConsensusPublicKey;
 use vera_harness::cluster::KeySet;
+use vera_modules::vera::relay::RelayGrant;
 
 /// Matches `VeraNetworkAdapter::start`'s deployment id — fixed so the admin
 /// keys below (seeded from it) are reproducible.
 pub const DEPLOYMENT: u64 = 9000;
+
+/// Fixed secp256k1 operator key, distinct from `controller` (the ACP actor)
+/// — this one signs genesis-level `AdministrativeRequest`s
+/// (`AdministrativeCommand::SetRelay` included), not ACP or ring commands.
+/// Reproducible the same way `controller`/`worker` are: not derived from
+/// any genesis secret, just a fixed byte this tool and
+/// `operator_policy` below agree on.
+const OPERATOR_PRIVATE_KEY_BYTE: u8 = 36;
+
+/// A single-key, threshold-1 operator policy for this fixed key — pass to
+/// `GenesisBuilder::operators` *before* starting the cluster so
+/// `apply_administrative_request` has any authority configured at all
+/// (`administration()` otherwise returns `None` and every `Administrative-
+/// Command`, including `SetRelay`, is rejected with "operator authority is
+/// not configured"). Needs no network access: the key is fixed, not
+/// chain-derived.
+pub fn operator_policy() -> Result<OperatorPolicy> {
+    let operator = k256::ecdsa::SigningKey::from_slice(&[OPERATOR_PRIVATE_KEY_BYTE; 32])
+        .map_err(|e| anyhow!("derive operator key: {e}"))?;
+    let key_hex = hex::encode(operator.verifying_key().to_sec1_bytes());
+    Ok(OperatorPolicy {
+        threshold: 1,
+        keys: vec![key_hex],
+    })
+}
 
 pub struct AdminKeys {
     pub controller: k256::ecdsa::SigningKey,
@@ -221,6 +254,12 @@ pub use test_support::NodeInfo;
 /// Registers `policy_id` as a `ring_policy` ACP object, grants `creator` to
 /// the admin actor, authorizes every node in `nodes` for that policy, then
 /// creates the ring. Returns the new ring's id.
+///
+/// `trusted_auth_relay_dids` is the ring's own on-chain allowlist for a
+/// zero-assertion Sign/PRE relay-delegated actor JWT (`authn::resolve_actor_id`
+/// in `crates/authn`); passing `Some(vec![TrustGateway::orbis_relay_did()])`
+/// here, rather than after the fact, is required -- this field has no
+/// `_by_acp` update message, so it can only ever be set at creation time.
 #[allow(clippy::too_many_arguments)]
 pub async fn register_and_create_ring(
     client: &VeraClient,
@@ -228,6 +267,7 @@ pub async fn register_and_create_ring(
     policy_id: &str,
     nodes: &[NodeInfo],
     threshold: u32,
+    trusted_auth_relay_dids: Option<Vec<String>>,
 ) -> Result<String> {
     let policy = policy_bytes(policy_id)?;
     let registered = client
@@ -310,7 +350,7 @@ pub async fn register_and_create_ring(
         current_version: 0,
         requires_pet: false,
         nonce: [2; 32],
-        trusted_auth_relay_dids: None,
+        trusted_auth_relay_dids,
         reporting: ReportingConfig::default(),
         pre_share_endpoints: Vec::new(),
     };
@@ -454,17 +494,29 @@ pub async fn register_document(
 /// `KeyDerivation`'s or `Document`'s own id, already `register_object`'d.
 /// Same submit-then-confirm shape as [`register_key_derivation`]; the
 /// native module's own authority check requires the caller to be either
-/// that object's registered ACP owner (whoever's DID issued its
-/// `register_object` call, here always `keys.actor`) or an actor the
-/// object's policy separately grants `update_zk_ticket_auth` on (see
-/// [`grant_relationship`] and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater`
-/// relation) — not a bare creator-field comparison. This call always signs
-/// as `keys.worker`/`keys.actor`, the owner, so it works either way.
-/// `expected_revision` is a compare-and-swap precondition (0 to install
-/// fresh, else the revision the caller believes is current) — same
-/// convention `crates/bulletin`'s own `Bulletin::set_zk_ticket_auth` uses,
-/// confirmed by reading `crates/bulletin/src/vera/backend.rs`'s own
-/// implementation directly.
+/// that object's registered ACP owner or an actor the object's policy
+/// separately grants `update_zk_ticket_auth` on (see [`grant_relationship`]
+/// and `COMBINED_POLICY_YAML`'s `zk_ticket_auth_updater` relation) — not a
+/// bare creator-field comparison.
+///
+/// This call is never the owner path in practice: `register_object` (which
+/// signs the raw native tx directly, with no delegation at all) registers
+/// the owner as *whoever's BLS key submitted it* — `keys.worker.did()` —
+/// but a delegation token's checked "actor" (`JwtClaims::actor()` in
+/// vera.rs) is `iss` for a plain, non-relay token, which this call signs
+/// with `keys.controller`, i.e. `keys.actor` (a *different*, secp256k1
+/// identity from the BLS `keys.worker` that registered the object).
+/// `keys.worker.did()` as the token's `sub` only binds the token to the
+/// submitting worker for replay purposes; it is not what gets checked
+/// against the owner record. So this call only ever succeeds through the
+/// permission-grant fallback, never as the literal owner — the caller
+/// *must* have already granted `keys.actor` (or whichever secp256k1 actor
+/// signs this token) `update_zk_ticket_auth` via [`grant_relationship`],
+/// even for the very first call on a fresh object. `expected_revision` is
+/// a compare-and-swap precondition (0 to install fresh, else the revision
+/// the caller believes is current) — same convention `crates/bulletin`'s
+/// own `Bulletin::set_zk_ticket_auth` uses, confirmed by reading
+/// `crates/bulletin/src/vera/backend.rs`'s own implementation directly.
 pub async fn set_zk_ticket_auth(
     client: &VeraClient,
     keys: &AdminKeys,
@@ -562,6 +614,54 @@ pub async fn revoke_relationship(
         "revoke relationship",
     )
     .await
+}
+
+/// Grants `relay_did` authority, under this fixed devnet's operator policy
+/// (see `operator_policy`), to assert the given scope on a relay-signed
+/// native command -- e.g. Trust's own relay, so a human it authenticates
+/// (over a real OpenPubkey sign-in; Trust's own on-chain check hard-
+/// requires a `did:opk:...` actor for any relay-asserted command) can then
+/// have it submit one. One scope per call, matching this tool's one-grant-
+/// at-a-time needs; `RelayGrant.scopes` accepts up to four, so extend here
+/// if a caller ever needs more than one live at once.
+pub async fn grant_relay_scope(
+    client: &VeraClient,
+    keys: &AdminKeys,
+    relay_did: &str,
+    scope: DelegationScope,
+) -> Result<()> {
+    let operator = k256::ecdsa::SigningKey::from_slice(&[OPERATOR_PRIVATE_KEY_BYTE; 32])
+        .map_err(|e| anyhow!("derive operator key: {e}"))?;
+    let administration = client
+        .administration()
+        .await
+        .map_err(|e| anyhow!("read administration state: {e}"))?
+        .ok_or_else(|| anyhow!("operator authority is not configured on this devnet"))?;
+    let now = unix_now();
+    let request = AdministrativeRequest {
+        genesis_id: keys.root.0,
+        sequence: administration.sequence,
+        expires_at: now + 300,
+        command: AdministrativeCommand::SetRelay(RelayGrant {
+            issuer: relay_did.to_string(),
+            scopes: vec![scope],
+            // A full day: long enough for one interactive `up` session
+            // without the grant expiring mid-use; this is a throwaway
+            // devnet torn down on Ctrl-C, not a durable credential.
+            expires_at: now + 86_400,
+        }),
+    };
+    let approval = approve_administration(&request, 0, &operator)
+        .map_err(|e| anyhow!("approve relay grant: {e}"))?;
+    let signed = SignedAdministrativeRequest {
+        request,
+        approvals: vec![approval],
+    };
+    client
+        .native_apply_administration(&keys.worker, &signed)
+        .await
+        .map_err(|e| anyhow!("submit relay grant: {e}"))?;
+    Ok(())
 }
 
 /// Polls until `ring_id`'s key is finalized (its `RingState` becomes

@@ -12,6 +12,18 @@ of the root Cargo workspace.
 | [defra-orbis-jwt](defra-orbis-jwt/README.md) | Implemented | Create a key derivation, sign a JWT with it, grant/revoke who may do that via a separate master key — then present it to a real, auto-provisioned defradb node and watch it verify and enforce access itself, no Orbis round trip per request |
 | [zk-ticket-jwt](zk-ticket-jwt/README.md) | Implemented (Sign + PRE) | The same defra-verified-JWT scenario as `defra-orbis-jwt`, but authorized by a single-use, anonymous ZK ticket instead of a plain Orbis-signed JWT — no ACP grant/revoke, no agent identity; issuance and redemption both run as real cryptography in your browser via `crates/zk-ticket/wasm` and snarkjs. Also demonstrates a second, self-contained PRE flow (encrypt a secret, issue a ticket, redeem for the decrypted plaintext — no defradb involved) |
 | [dev](dev/README.md) (`orbis-dev-cluster`) | Implemented | Local Docker native-Vera ring the examples share |
+| [trust](trust/README.md) | Implemented | Not an app — a `docker-compose` setup standing up a real trust-api native gateway in front of a *live* (not local-dev-cluster) Vera ring/Orbis node, so `zk-ticket-jwt`/`passkey-sign`/`email-decrypt`/`defra-orbis-jwt` can route their Sign/PRE redemption through `--trust-endpoint` instead of a direct node endpoint |
+
+`zk-ticket-jwt`, `passkey-sign`, `email-decrypt`, and `defra-orbis-jwt` each
+accept an optional `--trust-endpoint` for this. The first three carry a
+WebAuthn/email/ticket assertion in the request itself, so Trust's native
+Sign/PRE passthrough forwards them unmodified. `defra-orbis-jwt` instead
+calls Trust's existing, general-purpose `/vera/v1/orbis/sign`: it
+authenticates to Trust with a short-lived bearer and Trust mints the relay
+JWT the node checks ACP against, the same mechanism the legacy (non-native)
+gateway profile's `StartOrbisSign` has always used — no extra configuration
+beyond the Orbis endpoint Trust already needs; see
+[`trust/README.md`](trust/README.md) for the full picture.
 
 Each example owns its Rust application in `src/`, browser assets in `web/`, and
 ACP setup in `policies/`. YubiKey's `src/`, `web/`, and `policies/` are still

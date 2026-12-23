@@ -46,6 +46,29 @@ Sign.
 Then open <http://localhost:8788>, grant your email identity permission per
 `policies/README.md`, type in your own address, and sign or decrypt.
 
+## Running against a live network through Trust
+
+Add `--trust-endpoint <url>` to route the Sign/PRE "check for reply" calls
+through a real [trust-api](https://github.com/sourcenetwork/trust-api)
+native gateway's Sign/PRE passthrough instead of connecting to
+`--orbis-endpoint` directly:
+
+```sh
+cargo run -p email-decrypt -- \
+  --orbis-endpoint http://127.0.0.1:50051 --chain-id <RING_CHAIN_ID> \
+  --trust-endpoint http://127.0.0.1:8080
+```
+
+See [`../trust/README.md`](../trust/README.md) for what you need to stand
+one up and point it at the live ring. `--orbis-endpoint` is unused once
+`--trust-endpoint` is set (it keeps its default, so you don't need to pass
+it at all in that mode). This app mints its own throwaway secp256k1
+identity at startup
+(`src/trust_bearer.rs`) and self-signs a short-lived bearer JWS to satisfy
+Trust's own request auth — no separate credential to provision on Trust's
+side for this app; the DKIM evidence itself remains the node's complete
+authorization either way.
+
 ## Implementation boundary
 
 The actual DKIM verification (`orbis_email::verify_email_message`), the

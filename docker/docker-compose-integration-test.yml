@@ -91,6 +91,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
     # `--network-private-routes-only` was tried here (same pairing native's
     # own node commands use) to remove DKG's dependency on iroh's public
     # relay infrastructure, but reverted: confirmed empirically it breaks
@@ -148,6 +149,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
     command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
@@ -196,6 +198,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
     command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro
@@ -245,6 +248,7 @@ services:
       - ORBIS_WEBAUTHN_ORIGIN=${ORBIS_WEBAUTHN_ORIGIN:-}
       - ORBIS_EMAIL_EVIDENCE_ENABLED=${ORBIS_EMAIL_EVIDENCE_ENABLED:-}
       - ORBIS_EMAIL_DKIM_KEYS_FILE=${ORBIS_EMAIL_DKIM_KEYS_FILE:-}
+      - ORBIS_EMAIL_DNS_INSECURE_LIVE=${ORBIS_EMAIL_DNS_INSECURE_LIVE:-}
     command: ["--services-config", "/etc/orbis/services.json", "--addr", "0.0.0.0:50051", "--log-level", "debug", "--metrics-addr", "0.0.0.0:9090", "--reshare-interval-secs", "5", "--node-controller-key", "024f4e2ad99c34d60b9ba6283c9431a8418af8673212961f97a77b6377fcd05b62", "--enable-experimental-zk"]
     volumes:
       - ./services-config-vera-go.json:/etc/orbis/services.json:ro

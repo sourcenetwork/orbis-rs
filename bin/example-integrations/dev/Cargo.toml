@@ -16,6 +16,7 @@ vera-client = { workspace = true }
 vera-domain = { workspace = true }
 vera-harness = { workspace = true }
 vera-crypto = { workspace = true }
+vera-modules = { workspace = true }
 proto = { path = "../../../crates/proto" }
 k256 = { version = "0.14", features = ["ecdsa"] }
 alloy-primitives = "1"

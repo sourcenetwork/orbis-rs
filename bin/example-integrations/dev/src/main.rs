@@ -23,8 +23,8 @@ use orbis_dev_cluster::native_admin::DEPLOYMENT;
 use proto::v0::dkg::{dkg_service_client::DkgServiceClient, StartDkgRequest};
 use std::time::Duration;
 use test_support::node_readiness::wait_for_nodes_ready;
-use test_support::{NodeInfo, VeraNetworkAdapter};
-use vera_client::VeraClient;
+use test_support::{NodeInfo, TrustGateway, VeraNetworkAdapter};
+use vera_client::{DelegationScope, VeraClient};
 
 /// The one ready-to-use Sign key derivation `up` creates on the seeded
 /// ring, so there's something to grant/sign against immediately.
@@ -109,6 +109,27 @@ enum Command {
         /// default, reused here, is `http://localhost:8787`).
         #[arg(long, default_value = "http://localhost:8787")]
         webauthn_origin: String,
+        /// Also starts a local trust-api native gateway
+        /// (`test_support::TrustGateway`) pointed at this cluster, and
+        /// prints every example command that supports it with
+        /// `--trust-endpoint` added so Sign/PRE redemption routes through
+        /// it instead of talking to a node directly. Needs a trust-api
+        /// native image, built on demand unless `ORBIS_TRUST_IMAGE` is
+        /// already set -- see `../trust/README.md`'s "Setup" step 1 (same
+        /// build, just no live-deployment config to fill in here: this
+        /// cluster's own genesis/trusted key/endpoint are used instead).
+        #[arg(long)]
+        with_trust: bool,
+        /// Resolve DKIM keys for email-authorized requests from this fixed
+        /// file instead of live DNS (see orbis-node's own
+        /// `--email-dkim-keys-file`/`orbis_email::PinnedDnsCache`). Email
+        /// evidence is always on for this cluster, and live resolution
+        /// always accepts a sender domain with no DNSSEC at all (see
+        /// `up`'s own comment on both) -- pin a domain's real key here
+        /// instead only to test pinned mode specifically, not because
+        /// live mode would otherwise reject it.
+        #[arg(long)]
+        email_dkim_keys_file: Option<String>,
     },
     /// Registers `object_id` under `resource` in `policy_id` — required
     /// before `grant` can set a relation on it. `up` already does this for
@@ -191,7 +212,19 @@ async fn main() -> Result<()> {
             threshold,
             webauthn_rp_id,
             webauthn_origin,
-        } => up(nodes, threshold, webauthn_rp_id, webauthn_origin).await,
+            with_trust,
+            email_dkim_keys_file,
+        } => {
+            up(
+                nodes,
+                threshold,
+                webauthn_rp_id,
+                webauthn_origin,
+                with_trust,
+                email_dkim_keys_file,
+            )
+            .await
+        }
         Command::RegisterObject(args) => {
             let client = VeraClient::new(args.rpc_url.clone());
             let keys = native_admin::derive_admin_keys(&client).await?;
@@ -324,6 +357,8 @@ async fn up(
     threshold: u32,
     webauthn_rp_id: String,
     webauthn_origin: String,
+    with_trust: bool,
+    email_dkim_keys_file: Option<String>,
 ) -> Result<()> {
     println!("Starting a local native Vera cluster ({node_count} nodes)...");
     // Opt-in pass-through `test_support::network::vera` forwards into every
@@ -331,21 +366,46 @@ async fn up(
     // the same pattern. Must be set before `start_configured` reads it.
     std::env::set_var("ORBIS_WEBAUTHN_RP_ID", &webauthn_rp_id);
     std::env::set_var("ORBIS_WEBAUTHN_ORIGIN", &webauthn_origin);
-    // Unconditional, no corresponding CLI flag: purely additive (a node
-    // that also accepts email evidence doesn't change what passkey-sign/
-    // yubikey-sign already do against this same shared cluster), and no
-    // `ORBIS_EMAIL_DKIM_KEYS_FILE` is set, so nodes resolve DKIM keys over
-    // live DNS — correct here since `email-decrypt` talks to real mail
-    // providers (Gmail included), unlike the Docker e2e tests' synthetic
-    // domains, which need the pinned-key file instead.
+    // Both unconditional, no corresponding CLI flag to turn either off:
+    // purely additive (a node that also accepts email evidence doesn't
+    // change what passkey-sign/yubikey-sign already do against this same
+    // shared cluster), and this is a throwaway local dev cluster, not a
+    // production deployment, so defaulting live resolution to also accept
+    // a sender domain with no DNSSEC at all (`ORBIS_EMAIL_DNS_INSECURE_LIVE`
+    // — see orbis-node's own `--email-dns-insecure-live` doc comment for
+    // what this actually relaxes, in a real deployment) is the convenient
+    // choice here, not the safe-by-default one `orbis-node` itself makes.
+    // Confirmed live against `source.network`, which `email-decrypt`
+    // otherwise rejects with "did not resolve with a secure DNSSEC chain"
+    // even though its mail is Gmail-hosted.
     std::env::set_var("ORBIS_EMAIL_EVIDENCE_ENABLED", "true");
+    std::env::set_var("ORBIS_EMAIL_DNS_INSECURE_LIVE", "true");
+    if let Some(path) = &email_dkim_keys_file {
+        // `ORBIS_EMAIL_DKIM_KEYS_FILE` is the *container* path the node's
+        // own flag reads, fixed by the Compose file's own bind mount
+        // (`/etc/orbis/email-dkim-keys.json`) — `_SOURCE` is the host path
+        // `network/vera.rs`'s own doc comment on this pair describes.
+        // Pinned mode never touches live DNS at all, so it wins over the
+        // insecure-live default above regardless -- only useful here to
+        // test pinned mode itself, not to work around DNSSEC.
+        std::env::set_var(
+            "ORBIS_EMAIL_DKIM_KEYS_FILE",
+            "/etc/orbis/email-dkim-keys.json",
+        );
+        std::env::set_var("ORBIS_EMAIL_DKIM_KEYS_FILE_SOURCE", path);
+    }
+    // `.operators(..)` seeds genesis-level administrative authority (see
+    // `native_admin::operator_policy`'s own doc comment) -- without it,
+    // `with_trust`'s relay grant below would fail with "operator authority
+    // is not configured", the same wall every other admin-level
+    // `AdministrativeCommand` hits on an uncustomized devnet.
     let network = VeraNetworkAdapter::start_configured(
         DEPLOYMENT,
         node_count,
         false,
         false,
         false,
-        vera_harness::cluster::GenesisBuilder::devnet(),
+        vera_harness::cluster::GenesisBuilder::devnet().operators(native_admin::operator_policy()?),
     )
     .await;
 
@@ -363,9 +423,15 @@ async fn up(
             .await?;
 
     println!("Authorizing nodes and creating the ring (threshold {threshold})...");
-    let ring_id =
-        native_admin::register_and_create_ring(&client, &keys, &policy_id, &nodes, threshold)
-            .await?;
+    let ring_id = native_admin::register_and_create_ring(
+        &client,
+        &keys,
+        &policy_id,
+        &nodes,
+        threshold,
+        with_trust.then(|| vec![TrustGateway::orbis_relay_did()]),
+    )
+    .await?;
 
     println!("Triggering DKG...");
     let mut dkg_client = DkgServiceClient::connect(nodes[0].grpc_endpoint.clone())
@@ -413,6 +479,22 @@ async fn up(
     .await?;
     native_admin::register_object(&client, &keys, &policy_id, "document", &document_id).await?;
 
+    let trust = if with_trust {
+        println!("Starting a local Trust gateway...");
+        let gateway = TrustGateway::start(network.cluster(), &keys.trusted, keys.root).await;
+        println!("Granting Trust's relay on-chain authority for orbis:object:store...");
+        native_admin::grant_relay_scope(
+            &client,
+            &keys,
+            &TrustGateway::relay_did(),
+            DelegationScope::StoreThresholdObject,
+        )
+        .await?;
+        Some(gateway)
+    } else {
+        None
+    };
+
     print_summary(
         &nodes,
         &rpc_url,
@@ -422,6 +504,7 @@ async fn up(
         &derivation_id,
         &document_id,
         &native_admin::chain_id(&keys),
+        trust.as_ref().map(TrustGateway::redemption_endpoint),
     );
 
     println!("\nPress Ctrl-C to tear down the cluster.");
@@ -442,63 +525,141 @@ fn print_summary(
     derivation_id: &str,
     document_id: &str,
     chain_id: &str,
+    trust_endpoint: Option<String>,
 ) {
-    println!("\n==================== Cluster ready ====================");
-    println!("Node endpoints:");
+    let banner = format!("{:=^70}", "");
+    println!("\n{:=^70}", " Cluster ready ");
+    println!();
+    println!("Chain");
+    println!("  RPC:            {rpc_url}");
+    println!("  Policy id:      {policy_id}");
+    println!("  Ring id:        {ring_id}");
+    println!("  Ring pk:        {ring_pk}");
+    println!(
+        "  Chain id:       {chain_id}\n                  \
+         (PRE's reader-key proof-of-possession transcript binds this exactly — it is \
+         *not* the bare deployment number {DEPLOYMENT}; Sign doesn't care, PRE does)"
+    );
+    if let Some(trust_endpoint) = &trust_endpoint {
+        println!(
+            "  Trust endpoint: {trust_endpoint}\n                  \
+             (--with-trust: a local trust-api native gateway, already pointed at this cluster)"
+        );
+    }
+    println!();
+    println!("Seeded objects");
+    println!(
+        "  Derivation id:  {derivation_id}\n                  \
+         (Sign's own object id — grant against this, not the ring id)"
+    );
+    println!(
+        "  Document id:    {document_id}\n                  \
+         (a sample PRE document already stored and registered — plaintext {DEFAULT_PLAINTEXT:?})"
+    );
+    println!();
+    println!("Node endpoints");
     for (i, node) in nodes.iter().enumerate() {
         println!("  node{i}: {}", node.grpc_endpoint);
     }
-    println!("Chain RPC:     {rpc_url}");
-    println!("Policy id:     {policy_id}");
-    println!("Ring id:       {ring_id}");
-    println!("Ring pk:       {ring_pk}");
-    println!("Derivation id: {derivation_id}  (Sign's own object id — grant against this, not the ring id)");
-    println!(
-        "Document id:   {document_id}  (a sample PRE document already stored and registered — \
-         plaintext {DEFAULT_PLAINTEXT:?})"
-    );
-    println!(
-        "Chain id:      {chain_id}  (PRE's reader-key proof-of-possession transcript binds this \
-         exactly — it is *not* the bare deployment number {DEPLOYMENT}; Sign doesn't care, PRE does)"
-    );
     println!();
-    println!("Point an example app at this cluster, e.g.:");
-    println!(
-        "  cargo run -p passkey-sign -- --orbis-endpoint {} --chain-id {chain_id}",
-        nodes[0].grpc_endpoint
-    );
-    println!(
-        "  cargo run -p email-decrypt -- --orbis-endpoint {} --chain-id {chain_id}",
-        nodes[0].grpc_endpoint
-    );
-    println!(
-        "  cargo run -p defra-orbis-jwt -- \\\n    \
-         --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
-         --ring-id {ring_id} --ring-pk {ring_pk}",
-        nodes[0].grpc_endpoint
-    );
-    println!(
-        "  cargo run -p zk-ticket-jwt -- \\\n    \
-         --orbis-endpoint {} --rpc-url {rpc_url} --policy-id {policy_id} \\\n    \
-         --ring-id {ring_id} --ring-pk {ring_pk} --chain-id {chain_id}",
-        nodes[0].grpc_endpoint
-    );
+    println!("Run an example app");
+    if let Some(trust_endpoint) = &trust_endpoint {
+        // `--orbis-endpoint` is dropped below: once `--trust-endpoint` is
+        // set, Sign/PRE redemption goes there instead and the node address
+        // is never read (it keeps its own default, unused) -- see each
+        // app's own README "Running against a live network through Trust"
+        // section. `--rpc-url`/`--policy-id`/`--ring-id`/`--ring-pk` stay:
+        // admin calls (creating a derivation, registering ticket auth,
+        // granting ACP) always go straight through `--rpc-url`'s
+        // `VeraClient`, never through Trust.
+        println!("  cargo run -p passkey-sign -- --chain-id {chain_id} --trust-endpoint {trust_endpoint}");
+        println!("  cargo run -p email-decrypt -- --chain-id {chain_id} --trust-endpoint {trust_endpoint}");
+        println!(
+            "  cargo run -p defra-orbis-jwt -- --rpc-url {rpc_url} --policy-id {policy_id} \
+             --ring-id {ring_id} --ring-pk {ring_pk} --trust-endpoint {trust_endpoint}"
+        );
+        println!(
+            "  cargo run -p zk-ticket-jwt -- --rpc-url {rpc_url} --policy-id {policy_id} \
+             --ring-id {ring_id} --ring-pk {ring_pk} --chain-id {chain_id} \
+             --trust-endpoint {trust_endpoint}"
+        );
+    } else {
+        println!(
+            "  cargo run -p passkey-sign -- --orbis-endpoint {} --chain-id {chain_id}",
+            nodes[0].grpc_endpoint
+        );
+        println!(
+            "  cargo run -p email-decrypt -- --orbis-endpoint {} --chain-id {chain_id}",
+            nodes[0].grpc_endpoint
+        );
+        println!(
+            "  cargo run -p defra-orbis-jwt -- --orbis-endpoint {} --rpc-url {rpc_url} \
+             --policy-id {policy_id} --ring-id {ring_id} --ring-pk {ring_pk}",
+            nodes[0].grpc_endpoint
+        );
+        println!(
+            "  cargo run -p zk-ticket-jwt -- --orbis-endpoint {} --rpc-url {rpc_url} \
+             --policy-id {policy_id} --ring-id {ring_id} --ring-pk {ring_pk} \
+             --chain-id {chain_id}",
+            nodes[0].grpc_endpoint
+        );
+    }
     println!();
-    println!("After registering a passkey in the browser, grant its DID access:");
+    println!("Try it: register a passkey, grant it access, then sign or decrypt");
+    println!("  1) Open the app above and register a passkey — note the DID it prints.");
+    println!("  2) Grant that DID access:");
     println!(
-        "  Sign:\n    cargo run -p orbis-dev-cluster -- grant --rpc-url {rpc_url} \\
-      --policy-id {policy_id} --resource key --object-id {derivation_id} \\
-      --relation signer --subject-did <PASSKEY_DID>"
+        "       Sign:\n         cargo run -p orbis-dev-cluster -- grant --rpc-url {rpc_url} \\
+           --policy-id {policy_id} --resource key --object-id {derivation_id} \\
+           --relation signer --subject-did <PASSKEY_DID>"
     );
     println!(
-        "  PRE decrypt (the sample document above):\n    cargo run -p orbis-dev-cluster -- grant --rpc-url {rpc_url} \\
-      --policy-id {policy_id} --resource document --object-id {document_id} \\
-      --relation reader --subject-did <PASSKEY_DID>"
+        "       PRE decrypt (the sample document above):\n         cargo run -p orbis-dev-cluster -- grant --rpc-url {rpc_url} \\
+           --policy-id {policy_id} --resource document --object-id {document_id} \\
+           --relation reader --subject-did <PASSKEY_DID>"
     );
-    println!();
     println!(
-        "Store more documents with `orbis-dev-cluster store-secret` (see --help) — each \
-         one needs its own `grant` afterward, same shape as above."
+        "  3) Back in the browser: the \"Derivation ID\" field takes the Derivation id \
+         above ({derivation_id}) — NOT the passkey's DID. The DID is already tracked \
+         from step 1 and sent automatically; typing it into \"Derivation ID\" instead \
+         looks up a nonexistent object and fails."
     );
-    println!("=========================================================");
+    println!(
+        "  Store more documents with `orbis-dev-cluster store-secret` (see --help) — \
+         each one needs its own `grant` afterward, same shape as above."
+    );
+    if let Some(trust_endpoint) = &trust_endpoint {
+        println!();
+        println!("Register an object via Trust, as a real human");
+        println!(
+            "  This devnet's Trust relay has on-chain authority for orbis:object:store \
+             (granted at startup), and Trust's own openpubkey config trusts the same \
+             public Google client trust-api-client uses by default — so a real human \
+             can register a document/key-derivation through Trust too, as themselves:"
+        );
+        println!(
+            "  1) trust-api-client --api-url {trust_endpoint} auth   \
+             (real interactive Google sign-in)"
+        );
+        println!("  2) Save a fresh request (needs jq; a used operation_id can't be reused):");
+        println!(
+            "       op_id=$(trust-api-client --api-url {trust_endpoint} native new-operation-id | jq -r .operation_id)"
+        );
+        println!(
+            "       jq -n --arg id \"$op_id\" '{{operation_id: $id, object: {{kind: \"key_derivation\", \
+             payload: {{ring_id: \"{ring_id}\", derivation: \"my-new-derivation\", \
+             policy_id: \"{policy_id}\", resource: \"key\", permission: \"sign\"}}}}}}' \
+             > store-derivation.json"
+        );
+        println!(
+            "  3) trust-api-client --api-url {trust_endpoint} native orbis objects store-derivation.json"
+        );
+        println!(
+            "     (grant the signed-in actor's own DID read/write on this exact \
+             resource/permission first, same as the Sign/PRE grant above — \
+             StoreThresholdObject itself needs no ACP grant to register, only to \
+             exercise it afterward)"
+        );
+    }
+    println!("\n{banner}");
 }
