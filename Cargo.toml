@@ -65,14 +65,14 @@ acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 # vera.rs crate here is taken directly from the same git commit, on the
 # in-progress `add-zk-ticket-auth` branch. Bump this rev once that branch
 # moves; every crate below must stay on the same one.
-vera-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-light-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a7ecc234ad76a7370a4a47b1084bc8025599408f" }
+vera-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-light-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }
