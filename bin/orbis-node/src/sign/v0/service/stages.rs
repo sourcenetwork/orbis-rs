@@ -225,7 +225,6 @@ where
             .await?;
             Some(
                 resolve_sign_zk_ticket(
-                    self.state.zk_ticket_enabled,
                     &*self.state.bulletin,
                     &*self.state.zk_ticket_verifier,
                     &req.derivation_id,
@@ -244,13 +243,7 @@ where
             // caller could bypass the ticket requirement entirely just
             // by never presenting one. See
             // `sign_target_requires_ticket`'s own doc comment.
-            if sign_target_requires_ticket(
-                self.state.zk_ticket_enabled,
-                &*self.state.bulletin,
-                &req.derivation_id,
-            )
-            .await?
-            {
+            if sign_target_requires_ticket(&*self.state.bulletin, &req.derivation_id).await? {
                 return Err(SignError::Unauthorized(
                     "this key derivation's registered zk_ticket_auth requires a ticket for \
                      every request (require_ticket_and_acp=true)"

@@ -436,7 +436,6 @@ pub async fn setup_live_node_network(node_count: usize, db_prefix: &str) -> Live
                 email_evidence_enabled: false,
                 email_dkim_keys_file: None,
                 email_dns_insecure_live: false,
-                enable_experimental_zk: false,
             },
             cors_policy: CorsPolicy::Disabled,
             identity: bulletin::startup::NodeIdentity {

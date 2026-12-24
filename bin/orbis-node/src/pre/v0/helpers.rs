@@ -149,10 +149,7 @@ pub async fn check_policy_access(
 /// straight into `crate::helpers::auth::resolve_request_auth`'s
 /// `zk_ticket` parameter, unchanged.
 ///
-/// `zk_ticket_enabled` is checked first, same as Sign's counterpart — see
-/// that function's own doc comment.
 pub async fn resolve_pre_zk_ticket(
-    zk_ticket_enabled: bool,
     bulletin: &(dyn Bulletin + Send + Sync),
     verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
     object_id: &str,
@@ -161,9 +158,6 @@ pub async fn resolve_pre_zk_ticket(
     assertion: &orbis_zk_ticket_core::pre_wire::PreTicketAssertionEvidence,
     current_time: u64,
 ) -> std::result::Result<orbis_zk_ticket_core::TicketAuthResolution<PreClaims>, String> {
-    if !zk_ticket_enabled {
-        return Err("zk ticket evidence is not enabled on this node".to_string());
-    }
     orbis_zk_ticket_core::check_reader_pubkey_restriction(&assertion.restrictions, &fields.rdr_pk)?;
     orbis_zk_ticket_core::verify_ticket_evidence::<authn::endpoints::pre::PreEndpoint>(
         bulletin,
@@ -187,13 +181,9 @@ pub async fn resolve_pre_zk_ticket(
 /// request that simply omits `zk_ticket_assertion`. Mirrors Sign's
 /// identical `sign_target_requires_ticket`.
 pub async fn pre_target_requires_ticket(
-    zk_ticket_enabled: bool,
     bulletin: &(dyn Bulletin + Send + Sync),
     object_id: &str,
 ) -> Result<bool> {
-    if !zk_ticket_enabled {
-        return Ok(false);
-    }
     orbis_zk_ticket_core::target_requires_ticket(bulletin, object_id)
         .await
         .map_err(PreError::Storage)
@@ -462,7 +452,6 @@ pub(crate) async fn requires_pet(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn check_share_access(
     authz: &(dyn Authz + Send + Sync),
-    zk_ticket_enabled: bool,
     bulletin: &(dyn Bulletin + Send + Sync),
     ring: &RingPayload,
     document: &DocumentPayload,
@@ -511,7 +500,7 @@ pub(super) async fn check_share_access(
             // other two call sites' identical guard: `require_ticket_and_acp=true`
             // must make a ticket mandatory for this object, not merely an
             // extra check on redemptions that already carry one.
-            if pre_target_requires_ticket(zk_ticket_enabled, bulletin, &ctx.object_id).await? {
+            if pre_target_requires_ticket(bulletin, &ctx.object_id).await? {
                 return Err(PreError::Unauthorized(
                     "this object's registered zk_ticket_auth requires a ticket for every \
                      request (require_ticket_and_acp=true)"

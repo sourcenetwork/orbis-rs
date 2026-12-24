@@ -284,7 +284,6 @@ where
                 let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
                     Some(
                         resolve_sign_zk_ticket(
-                            self.app_state.zk_ticket_enabled,
                             &*self.app_state.bulletin,
                             &*self.app_state.zk_ticket_verifier,
                             derivation_id,
@@ -343,12 +342,7 @@ where
                     // a ticket-less request), same reasoning as the
                     // service layer's identical guard in
                     // `authenticate_sign_request`.
-                    if sign_target_requires_ticket(
-                        self.app_state.zk_ticket_enabled,
-                        &*self.app_state.bulletin,
-                        derivation_id,
-                    )
-                    .await?
+                    if sign_target_requires_ticket(&*self.app_state.bulletin, derivation_id).await?
                     {
                         return Err(SignError::Unauthorized(
                             "this key derivation's registered zk_ticket_auth requires a ticket \
@@ -812,7 +806,6 @@ where
         let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
             Some(
                 resolve_sign_zk_ticket(
-                    self.app_state.zk_ticket_enabled,
                     &*self.app_state.bulletin,
                     &*self.app_state.zk_ticket_verifier,
                     derivation_id,
@@ -859,13 +852,7 @@ where
                 // Same reasoning as Round 1's identical guard: never trust
                 // that an earlier stage already rejected a ticket-less
                 // request against a `require_ticket_and_acp=true` target.
-                if sign_target_requires_ticket(
-                    self.app_state.zk_ticket_enabled,
-                    &*self.app_state.bulletin,
-                    derivation_id,
-                )
-                .await?
-                {
+                if sign_target_requires_ticket(&*self.app_state.bulletin, derivation_id).await? {
                     return Err(SignError::Unauthorized(
                         "this key derivation's registered zk_ticket_auth requires a ticket for \
                          every request (require_ticket_and_acp=true)"

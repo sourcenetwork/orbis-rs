@@ -373,15 +373,6 @@ where
     /// suite dispatch is explicit and closed rather than keyed off a
     /// caller-supplied `suite_id`.
     pub zk_ticket_verifier: Arc<dyn orbis_zk_ticket_core::ZkGrantVerifier>,
-    /// Accept ZK ticket evidence in Sign/PRE requests (see
-    /// `--enable-experimental-zk`). `false` — the safe default for a new,
-    /// opt-in mechanism — rejects every request carrying
-    /// `zk_ticket_assertion` on this node, checked in
-    /// `resolve_sign_zk_ticket`/`resolve_pre_zk_ticket` before either ever
-    /// touches the bulletin or a proof. Never gates `set_zk_ticket_auth`/
-    /// `retire_zk_ticket_auth` themselves — those are chain-level admin
-    /// txs this node never mediates.
-    pub zk_ticket_enabled: bool,
     /// Relying-party ID this node expects in a passkey-authorized Sign
     /// request's WebAuthn assertion (see `sign::v0::webauthn_auth`). `None`
     /// rejects every such request on this node — the safe default for a
@@ -421,7 +412,6 @@ where
         local_storage: LocalStorageImpl,
         authz: Arc<dyn Authz + Send + Sync>,
         bulletin: Arc<dyn Bulletin + Send + Sync>,
-        zk_ticket_enabled: bool,
         webauthn_rp_id: Option<String>,
         webauthn_origin: Option<String>,
         email_authenticator: Option<Arc<mail_auth::MessageAuthenticator>>,
@@ -450,7 +440,6 @@ where
                 Duration::from_secs(MAX_TICKET_SPEND_LIFETIME_SECS),
             )),
             zk_ticket_verifier: Arc::new(orbis_zk_groth16::Groth16Bls12381Verifier::new()),
-            zk_ticket_enabled,
             webauthn_rp_id,
             webauthn_origin,
             email_authenticator,

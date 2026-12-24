@@ -312,7 +312,6 @@ where
             .await?;
             Some(
                 resolve_pre_zk_ticket(
-                    self.state.zk_ticket_enabled,
                     &*self.state.bulletin,
                     &*self.state.zk_ticket_verifier,
                     &req.object_id,
@@ -329,13 +328,7 @@ where
             // already carry one -- see Sign's identical guard in
             // `authenticate_sign_request` and
             // `pre_target_requires_ticket`'s own doc comment.
-            if pre_target_requires_ticket(
-                self.state.zk_ticket_enabled,
-                &*self.state.bulletin,
-                &req.object_id,
-            )
-            .await?
-            {
+            if pre_target_requires_ticket(&*self.state.bulletin, &req.object_id).await? {
                 return Err(PreError::Unauthorized(
                     "this object's registered zk_ticket_auth requires a ticket for every \
                      request (require_ticket_and_acp=true)"

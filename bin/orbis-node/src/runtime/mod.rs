@@ -380,7 +380,6 @@ pub async fn init_node(config: NodeConfig) -> Result<InitializedNode, Box<dyn st
         config.local_storage,
         config.authz,
         config.bulletin,
-        config.args.enable_experimental_zk,
         non_empty(config.args.webauthn_rp_id.clone()),
         non_empty(config.args.webauthn_origin.clone()),
         email_authenticator,

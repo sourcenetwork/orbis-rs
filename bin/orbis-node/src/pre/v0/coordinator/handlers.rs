@@ -189,7 +189,6 @@ where
         let zk_ticket_resolution = if let Some(ticket) = &ctx.zk_ticket_assertion {
             Some(
                 resolve_pre_zk_ticket(
-                    self.app_state.zk_ticket_enabled,
                     &*self.app_state.bulletin,
                     &*self.app_state.zk_ticket_verifier,
                     &ctx.object_id,
@@ -320,13 +319,7 @@ where
             // the leader already rejected a ticket-less request), same
             // reasoning as the service layer's identical guard in
             // `authenticate_pre_request`.
-            if pre_target_requires_ticket(
-                self.app_state.zk_ticket_enabled,
-                &*self.app_state.bulletin,
-                &ctx.object_id,
-            )
-            .await?
-            {
+            if pre_target_requires_ticket(&*self.app_state.bulletin, &ctx.object_id).await? {
                 return Err(PreError::Unauthorized(
                     "this object's registered zk_ticket_auth requires a ticket for every \
                      request (require_ticket_and_acp=true)"
@@ -565,7 +558,6 @@ where
         }
         crate::pre::v0::helpers::check_share_access(
             &*self.app_state.authz,
-            self.app_state.zk_ticket_enabled,
             &*self.app_state.bulletin,
             &ring_payload,
             &document_payload,
