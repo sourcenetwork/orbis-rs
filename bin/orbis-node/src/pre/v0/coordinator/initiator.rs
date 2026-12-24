@@ -251,6 +251,7 @@ where
                 .await?;
             crate::pre::v0::helpers::check_share_access(
                 &*self.app_state.authz,
+                &*self.app_state.bulletin,
                 &ring_payload,
                 &document,
                 &ctx,

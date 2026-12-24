@@ -56,12 +56,12 @@ pub struct PreRequestContext {
     /// here. Normally this field's presence means ACP was never run for
     /// this request at all (see
     /// `crate::helpers::auth::resolve_request_auth`'s own doc comment) —
-    /// but when the ticket's own registered `ZkTicketAuth.require_acp` is
+    /// but when the ticket's own registered `ZkTicketAuth.require_ticket_and_acp` is
     /// set, one of those three fields is also required, carries a second,
     /// real identity, and ACP *does* run, against that identity — a peer
     /// resolves it the normal (non-ticket) way, from whichever of those
     /// three fields the caller sent alongside this one, exactly like
-    /// `coordinator::handlers`' own `require_acp` branch does.
+    /// `coordinator::handlers`' own `require_ticket_and_acp` branch does.
     /// `rdr_pk_signature`'s own independent check is unaffected either
     /// way — a ticket (or a secondary identity) proves who authorized the
     /// decryption, not reader-key possession. See

@@ -805,7 +805,7 @@ impl BulletinTestDriver for CosmosTestEnvironment {
         circuit_version: u32,
         verifying_key_hex: &str,
         expected_revision: u64,
-        require_acp: bool,
+        require_ticket_and_acp: bool,
     ) -> u64 {
         self.signed_bulletin()
             .await
@@ -817,7 +817,7 @@ impl BulletinTestDriver for CosmosTestEnvironment {
                     circuit_version,
                     verifying_key: verifying_key_hex.to_string(),
                     proving_artifacts_digest: None,
-                    require_acp,
+                    require_ticket_and_acp,
                 },
                 expected_revision,
             )
@@ -833,7 +833,7 @@ impl BulletinTestDriver for CosmosTestEnvironment {
         circuit_version: u32,
         verifying_key_hex: &str,
         expected_revision: u64,
-        require_acp: bool,
+        require_ticket_and_acp: bool,
     ) -> String {
         let result = self
             .signed_bulletin()
@@ -846,7 +846,7 @@ impl BulletinTestDriver for CosmosTestEnvironment {
                     circuit_version,
                     verifying_key: verifying_key_hex.to_string(),
                     proving_artifacts_digest: None,
-                    require_acp,
+                    require_ticket_and_acp,
                 },
                 expected_revision,
             )

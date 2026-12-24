@@ -556,12 +556,13 @@ type StartSignRequest struct {
 	// Ticket-authorized signing. Usually mutually exclusive with the other
 	// three fields the same way they're mutually exclusive with each other
 	// (see `webauthn_assertion`'s note) -- except when the ticket's own
-	// registered `ZkTicketAuth.require_acp` is set, in which case a request
-	// must legitimately carry this *and* one of the other three at once:
-	// the ticket proves delegation, the other field proves the caller's own,
-	// separate, already-ACP-granted identity. Still not enforced by the
-	// message shape itself either way -- see `resolve_request_auth`'s own
-	// doc comment in orbis-node for exactly how this is dispatched.
+	// registered `ZkTicketAuth.require_ticket_and_acp` is set, in which case
+	// a request must legitimately carry this *and* one of the other three
+	// at once: the ticket proves delegation, the other field proves the
+	// caller's own, separate, already-ACP-granted identity. Still not
+	// enforced by the message shape itself either way -- see
+	// `resolve_request_auth`'s own doc comment in orbis-node for exactly how
+	// this is dispatched.
 	ZkTicketAssertion *ZkTicketAssertion `protobuf:"bytes,6,opt,name=zk_ticket_assertion,json=zkTicketAssertion,proto3,oneof" json:"zk_ticket_assertion,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache

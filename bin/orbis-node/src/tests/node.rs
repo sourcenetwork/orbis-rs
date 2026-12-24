@@ -120,7 +120,6 @@ async fn make_test_node_config(
             email_evidence_enabled: false,
             email_dkim_keys_file: None,
             email_dns_insecure_live: false,
-            enable_experimental_zk: false,
         },
         cors_policy: CorsPolicy::Disabled,
         identity: bulletin::startup::NodeIdentity {
@@ -201,7 +200,6 @@ fn node_info_test_args(
         email_evidence_enabled: false,
         email_dkim_keys_file: None,
         email_dns_insecure_live: false,
-        enable_experimental_zk: false,
     }
 }
 
@@ -833,7 +831,6 @@ async fn test_bootstrap_info_server_hands_off_to_full_server_on_same_port() {
             email_evidence_enabled: false,
             email_dkim_keys_file: None,
             email_dns_insecure_live: false,
-            enable_experimental_zk: false,
         },
         cors_policy,
         identity: identity.clone(),

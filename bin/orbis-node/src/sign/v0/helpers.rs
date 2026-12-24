@@ -834,14 +834,7 @@ pub async fn fetch_bulletin_payloads_for_version(
 /// `crate::helpers::auth::resolve_request_auth`'s `zk_ticket` parameter,
 /// unchanged, at all 3 call sites (`authenticate_sign_request`,
 /// `handle_nonce_request`, `authorize_policy_sign_request`).
-///
-/// `zk_ticket_enabled` (`AppState::zk_ticket_enabled`, from
-/// `--enable-experimental-zk`) is checked first, before any bulletin read
-/// or proof verification runs: `false` rejects every ticket-bearing
-/// request on this node outright, the same way the webauthn/email
-/// mechanisms reject their own evidence when unconfigured.
 pub async fn resolve_sign_zk_ticket(
-    zk_ticket_enabled: bool,
     bulletin: &(dyn Bulletin + Send + Sync),
     verifier: &dyn orbis_zk_ticket_core::ZkGrantVerifier,
     derivation_id: &str,
@@ -854,9 +847,6 @@ pub async fn resolve_sign_zk_ticket(
     orbis_zk_ticket_core::TicketAuthResolution<authn::endpoints::sign::SignClaims>,
     String,
 > {
-    if !zk_ticket_enabled {
-        return Err("zk ticket evidence is not enabled on this node".to_string());
-    }
     if let Some(message) = restriction_subject {
         orbis_zk_ticket_core::enforce_sign_ticket_restrictions(&assertion.restrictions, message)?;
     }
@@ -871,6 +861,22 @@ pub async fn resolve_sign_zk_ticket(
         current_time,
     )
     .await
+}
+
+/// Whether `derivation_id`'s registered `ZkTicketAuth` demands a ticket
+/// on *every* request, not just ones that happen to present one -- see
+/// `ZkTicketAuth::require_ticket_and_acp`'s own doc comment. Called at every call
+/// site that also runs the ordinary (no-ticket) ACP check
+/// (`authenticate_sign_request`, `handle_nonce_request`,
+/// `authorize_policy_sign_request`), so `require_ticket_and_acp=true` can't be
+/// bypassed by a request that simply omits `zk_ticket_assertion`.
+pub async fn sign_target_requires_ticket(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    derivation_id: &str,
+) -> Result<bool> {
+    orbis_zk_ticket_core::target_requires_ticket(bulletin, derivation_id)
+        .await
+        .map_err(SignError::Storage)
 }
 
 /// Reserves `evidence`'s ticket against this node's `TicketSpendCache`,

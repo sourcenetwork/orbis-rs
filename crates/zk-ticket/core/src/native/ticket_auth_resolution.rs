@@ -48,7 +48,7 @@ pub fn zk_ticket_auth_from_record(
     Ok(ZkTicketAuth {
         revision: record.revision,
         owner_secret_commitment,
-        require_acp: record.payload.require_acp,
+        require_ticket_and_acp: record.payload.require_ticket_and_acp,
         verifier: ZkVerifierConfig {
             suite_id,
             circuit_version: record.payload.circuit_version,
@@ -61,14 +61,14 @@ pub fn zk_ticket_auth_from_record(
 /// Outcome of a successful [`verify_ticket_evidence`] call: the verified
 /// bearer token, plus whether the target's registered `ZkTicketAuth` this
 /// ticket was checked against additionally requires a second, real
-/// identity alongside it — see [`crate::ZkTicketAuth::require_acp`]'s own
+/// identity alongside it — see [`crate::ZkTicketAuth::require_ticket_and_acp`]'s own
 /// doc comment for the full design. A named struct, not a bare
 /// `(BearerToken<C>, bool)` tuple, so a caller forwarding this through two
 /// more hops (`resolve_sign_zk_ticket`/`resolve_pre_zk_ticket`, then each
 /// service's own dispatch) can't mix up which field means what.
 pub struct TicketAuthResolution<C> {
     pub token: BearerToken<C>,
-    pub require_acp: bool,
+    pub require_ticket_and_acp: bool,
 }
 
 /// Independently verifies a ticket-authenticated request's evidence
@@ -78,7 +78,7 @@ pub struct TicketAuthResolution<C> {
 /// coordinator call sites all route through; the returned token is handed
 /// to `orbis-node`'s own `resolve_request_auth` as that function's
 /// highest-priority, already-resolved `zk_ticket` branch, while
-/// `require_acp` tells the caller whether it additionally needs to
+/// `require_ticket_and_acp` tells the caller whether it additionally needs to
 /// resolve and verify a second identity before treating the request as
 /// authorized — see `TicketAuthResolution`'s own doc comment.
 ///
@@ -120,8 +120,35 @@ pub async fn verify_ticket_evidence<E: ZkTicketEndpoint>(
     .map_err(|e| e.to_string())?;
     Ok(TicketAuthResolution {
         token,
-        require_acp: registered.require_acp,
+        require_ticket_and_acp: registered.require_ticket_and_acp,
     })
+}
+
+/// Whether `target_object_id` has a registered `ZkTicketAuth` whose
+/// `require_ticket_and_acp` is set. `require_ticket_and_acp` is meant to make a ticket
+/// mandatory for *every* redemption against the target, not just an
+/// extra check layered onto redemptions that happen to already carry
+/// one -- so every call site that runs the ordinary (no-ticket) ACP
+/// check must call this first and reject outright if it returns `true`,
+/// exactly mirroring how [`verify_ticket_evidence`] independently
+/// re-reads this same record on the ticket branch. `Ok(false)` covers
+/// both "nothing registered for this target" and "something registered,
+/// but `require_ticket_and_acp` was left at its default `false`" -- callers never
+/// need to tell those two apart.
+pub async fn target_requires_ticket(
+    bulletin: &(dyn Bulletin + Send + Sync),
+    target_object_id: &str,
+) -> Result<bool, String> {
+    let Some(record) = bulletin
+        .zk_ticket_auth(target_object_id.to_string())
+        .await
+        .map_err(|e| format!("failed to read zk_ticket_auth for '{target_object_id}': {e}"))?
+    else {
+        return Ok(false);
+    };
+    Ok(zk_ticket_auth_from_record(record)
+        .map_err(|e| e.to_string())?
+        .require_ticket_and_acp)
 }
 
 #[cfg(test)]
@@ -138,7 +165,7 @@ mod tests {
                 circuit_version: 1,
                 verifying_key: hex::encode([2u8; 16]),
                 proving_artifacts_digest: Some(hex::encode([3u8; 8])),
-                require_acp: false,
+                require_ticket_and_acp: false,
             },
         }
     }
@@ -155,15 +182,15 @@ mod tests {
             converted.verifier.proving_artifacts_digest,
             Some(vec![3u8; 8])
         );
-        assert!(!converted.require_acp);
+        assert!(!converted.require_ticket_and_acp);
     }
 
     #[test]
-    fn converts_a_record_with_require_acp_true() {
+    fn converts_a_record_with_require_ticket_and_acp_true() {
         let mut record = sample_record();
-        record.payload.require_acp = true;
+        record.payload.require_ticket_and_acp = true;
         let converted = zk_ticket_auth_from_record(record).unwrap();
-        assert!(converted.require_acp);
+        assert!(converted.require_ticket_and_acp);
     }
 
     #[test]

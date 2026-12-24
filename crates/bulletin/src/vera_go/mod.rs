@@ -185,7 +185,7 @@ impl Bulletin for VeraGoBulletin {
                 payload.circuit_version as u64,
                 &payload.verifying_key,
                 payload.proving_artifacts_digest.as_deref().unwrap_or(""),
-                payload.require_acp,
+                payload.require_ticket_and_acp,
             )
             .await
             .map_err(|e| BulletinError::ChainError(e.to_string()))?;
@@ -225,7 +225,7 @@ impl Bulletin for VeraGoBulletin {
                 } else {
                     Some(record.proving_artifacts_digest)
                 },
-                require_acp: record.require_acp,
+                require_ticket_and_acp: record.require_ticket_and_acp,
             },
         }))
     }

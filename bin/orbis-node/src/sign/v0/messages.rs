@@ -45,13 +45,13 @@ pub struct PolicyContext {
     /// here. Normally this field's presence means ACP was never run for
     /// this request at all (see
     /// `crate::helpers::auth::resolve_request_auth`'s own doc comment) —
-    /// but when the ticket's own registered `ZkTicketAuth.require_acp` is
+    /// but when the ticket's own registered `ZkTicketAuth.require_ticket_and_acp` is
     /// set, one of those three fields is also required, carries a second,
     /// real identity, and ACP *does* run, against that identity — a peer
     /// resolves it the normal (non-ticket) way, from whichever of
     /// `token_string`/`webauthn_assertion`/`email_assertion` the caller
     /// sent alongside this field, exactly like `coordinator::handlers`'
-    /// own `require_acp` branches do. Every peer re-verifies the proof
+    /// own `require_ticket_and_acp` branches do. Every peer re-verifies the proof
     /// itself, not a trust claim that ACP already passed — same for the
     /// secondary identity when present. See `orbis_zk_ticket_core::sign_wire`.
     pub zk_ticket_assertion: Option<orbis_zk_ticket_core::sign_wire::SignTicketAssertionEvidence>,

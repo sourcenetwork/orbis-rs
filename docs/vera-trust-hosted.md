@@ -109,7 +109,7 @@ curves; changing these pins does not establish a passing deployment.
 Set `VERA_FINALITY_DIR` on the Orbis processes and on Trust to an absolute
 read-only directory provisioned by the deployment operator. Supply the
 same `anchor.json`, `mldsa65-activation.json` and `evidence/` files on
-each host. The [Vera client guide](https://github.com/sourcenetwork/vera.rs/blob/a7ecc234ad76a7370a4a47b1084bc8025599408f/crates/vera-client/README.md#managed-service-finality)
+each host. The [Vera client guide](https://github.com/sourcenetwork/vera.rs/blob/c4f33a0bdf2a41d1e765439783bfce6523f67585/crates/vera-client/README.md#managed-service-finality)
 describes the layout. Both the historical key and genesis must match
 Orbis configuration.
 

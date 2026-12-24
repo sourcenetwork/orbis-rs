@@ -179,13 +179,13 @@ struct AppState {
     /// Ephemeral PRE reader keypairs the browser has asked this backend to
     /// generate ahead of time (via `prepare_pre_reader_key`) but not yet
     /// redeemed, keyed by a random, single-use `reader_key_id`. Exists only
-    /// for `require_acp=true` PRE redemptions: the browser's own identity
+    /// for `require_ticket_and_acp=true` PRE redemptions: the browser's own identity
     /// JWT has to commit to `rdr_pk` in its claims (`PreClaims` binds the
     /// JWT to the exact reader key used), which means the reader keypair
     /// — normally generated fresh, silently, inside `redeem_pre` itself —
     /// has to be generated and handed to the browser *first*, so it can
     /// sign against a known `rdr_pk`, then handed back to `redeem_pre` by
-    /// this id. `require_acp=false` redemptions never touch this map.
+    /// this id. `require_ticket_and_acp=false` redemptions never touch this map.
     pre_reader_keys: Mutex<HashMap<String, (ScalarField, GroupAffine)>>,
 }
 
@@ -517,14 +517,14 @@ struct RegisterTicketAuthRequest {
     /// original behavior — every derivation registered against
     /// `state.verifying_key_hex`.
     verifying_key_hex: Option<String>,
-    /// Opts this derivation into the `require_acp` security mode: a
+    /// Opts this derivation into the `require_ticket_and_acp` security mode: a
     /// redemption against it must also carry and independently verify a
     /// second, ACP-resolvable identity alongside the ticket — see
-    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s own doc
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_ticket_and_acp`'s own doc
     /// comment. Defaults to `false` (today's "ticket alone suffices")
     /// when the request omits it.
     #[serde(default)]
-    require_acp: bool,
+    require_ticket_and_acp: bool,
 }
 
 #[derive(Serialize)]
@@ -556,7 +556,7 @@ async fn register_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
-        require_acp: req.require_acp,
+        require_ticket_and_acp: req.require_ticket_and_acp,
     };
     // Must run *before* `set_zk_ticket_auth` below, not after: that call's
     // delegation token is never the object's literal owner (see
@@ -719,9 +719,9 @@ struct RegisterDocumentTicketAuthRequest {
     /// Non-secret — see [`RegisterTicketAuthRequest`]'s identical field.
     owner_secret_commitment_hex: String,
     verifying_key_hex: Option<String>,
-    /// See [`RegisterTicketAuthRequest::require_acp`]'s identical field.
+    /// See [`RegisterTicketAuthRequest::require_ticket_and_acp`]'s identical field.
     #[serde(default)]
-    require_acp: bool,
+    require_ticket_and_acp: bool,
 }
 
 /// PRE's counterpart to [`register_ticket_auth`] — identical in every
@@ -749,7 +749,7 @@ async fn register_document_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
-        require_acp: req.require_acp,
+        require_ticket_and_acp: req.require_ticket_and_acp,
     };
     // See `register_ticket_auth`'s identical step (and its own doc
     // comment on why this must run first), just under the `document`
@@ -780,9 +780,9 @@ struct GrantBobAcpRequest {
     /// `did:key:z...` for a fresh Ed25519 keypair Bob's browser just
     /// generated for itself — see `app.js`'s `mintBobIdentity`. Entirely
     /// independent of the ticket's own one-time key `t`: this is the
-    /// "real, already-ACP-granted identity" `require_acp` demands
+    /// "real, already-ACP-granted identity" `require_ticket_and_acp` demands
     /// alongside the ticket (see
-    /// `orbis_zk_ticket_core::ZkTicketAuth::require_acp`'s doc comment),
+    /// `orbis_zk_ticket_core::ZkTicketAuth::require_ticket_and_acp`'s doc comment),
     /// never the ticket's own non-ACP-resolvable pseudonym.
     bob_did: String,
 }
@@ -796,7 +796,7 @@ struct GrantBobAcpResponse {
 /// Grants Bob's own did:key the `sign` relation on `object_id`'s `key`
 /// resource — the normal ACP permission `authorize_sign_request` checks
 /// for a non-ticket request, here granted to the *second* identity a
-/// `require_acp=true` ticket demands alongside itself. Uses the master
+/// `require_ticket_and_acp=true` ticket demands alongside itself. Uses the master
 /// key, same as every other admin operation in this app (this demo has
 /// no separate "resource owner" identity of its own — see this file's own
 /// `RESOURCE`/`PERMISSION` doc comment).
@@ -869,10 +869,10 @@ struct PrepareReaderKeyResponse {
     rdr_pk_hex: String,
 }
 
-/// First half of a `require_acp=true` PRE redemption — see
+/// First half of a `require_ticket_and_acp=true` PRE redemption — see
 /// `AppState::pre_reader_keys`'s own doc comment for why this round trip
 /// has to happen before the browser can sign its identity JWT. A
-/// `require_acp=false` redemption skips this entirely; `redeem_pre`
+/// `require_ticket_and_acp=false` redemption skips this entirely; `redeem_pre`
 /// generates its reader keypair the usual way (internally, on the single
 /// `submit_pre_with_ticket` call) in that case.
 async fn prepare_pre_reader_key(
@@ -903,7 +903,7 @@ struct RedeemPreRequest {
     /// `ZkTicket` itself has no field for restrictions at all).
     ticket: serde_json::Value,
     /// Same role as `RedeemSignRequest::bob_jwt` — present only when this
-    /// document's registered `ZkTicketAuth` has `require_acp: true`.
+    /// document's registered `ZkTicketAuth` has `require_ticket_and_acp: true`.
     #[serde(default)]
     bob_jwt: Option<String>,
     /// The id `prepare_pre_reader_key` returned — required alongside
@@ -928,7 +928,7 @@ struct RedeemPreResponse {
 /// `build_redemption`, per `crates/zk-ticket/wasm`'s own module doc
 /// comment). `bob_jwt` picks which SDK method: plain
 /// `submit_pre_with_ticket` when absent, `submit_pre_with_ticket_and_jwt`
-/// when present (`require_acp=true`) to additionally attach it as this
+/// when present (`require_ticket_and_acp=true`) to additionally attach it as this
 /// request's bearer header.
 async fn redeem_pre(
     State(state): State<Arc<AppState>>,
@@ -976,7 +976,7 @@ async fn redeem_pre(
                 )
                 .await
         }
-        // No `bob_jwt` (this demo's basic, non-`require_acp` redemption).
+        // No `bob_jwt` (this demo's basic, non-`require_ticket_and_acp` redemption).
         // Routing through Trust still needs *some* bearer to satisfy its
         // `HTTPAuthMiddleware` -- see `trust_bearer.rs`'s doc comment --
         // so a self-signed one stands in; `submit_pre_with_ticket` (no
@@ -1053,8 +1053,8 @@ struct RedeemSignRequest {
     assertion: ZkTicketAssertionRequest,
     /// A self-signed JWT for Bob's own identity (see `app.js`'s
     /// `mintBobIdentity`), present only when this derivation's registered
-    /// `ZkTicketAuth` has `require_acp: true` (see
-    /// `RegisterTicketAuthRequest::require_acp`). Attached as this
+    /// `ZkTicketAuth` has `require_ticket_and_acp: true` (see
+    /// `RegisterTicketAuthRequest::require_ticket_and_acp`). Attached as this
     /// request's bearer header alongside the ticket, exactly like a
     /// normal JWT-authenticated request would carry it — never folded
     /// into the ticket assertion itself.

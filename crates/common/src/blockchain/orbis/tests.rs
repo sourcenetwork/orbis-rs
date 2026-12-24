@@ -360,7 +360,7 @@ fn zk_ticket_auth_wire_fields_match_vera_proto() {
         circuit_version: 1,
         verifying_key: "k".to_string(),
         proving_artifacts_digest: String::new(),
-        require_acp: false,
+        require_ticket_and_acp: false,
     };
     assert_eq!(
         MsgSetZkTicketAuth::TYPE_URL,
@@ -399,7 +399,7 @@ fn zk_ticket_auth_wire_fields_match_vera_proto() {
             circuit_version: 1,
             verifying_key: "k".to_string(),
             proving_artifacts_digest: String::new(),
-            require_acp: false,
+            require_ticket_and_acp: false,
         }),
     };
     assert_eq!(
@@ -409,13 +409,13 @@ fn zk_ticket_auth_wire_fields_match_vera_proto() {
 }
 
 #[test]
-fn zk_ticket_auth_require_acp_true_adds_tag_9_without_disturbing_other_fields() {
+fn zk_ticket_auth_require_ticket_and_acp_true_adds_tag_9_without_disturbing_other_fields() {
     // proto3 omits a `false` bool from the wire entirely, so the `false`
     // case above produces byte-identical output to before this field
     // existed. This confirms the `true` case appends exactly one new
     // field (tag 9, wire type 0/varint, value 1 -- byte `48 01`) and
     // nothing else shifts, matching whatever tag the Go chain's own
-    // `tx.proto`/`zk_ticket_auth.proto` land on for `require_acp`.
+    // `tx.proto`/`zk_ticket_auth.proto` land on for `require_ticket_and_acp`.
     let msg = MsgSetZkTicketAuth {
         creator: "c".to_string(),
         object_id: "o".to_string(),
@@ -425,7 +425,7 @@ fn zk_ticket_auth_require_acp_true_adds_tag_9_without_disturbing_other_fields() 
         circuit_version: 1,
         verifying_key: "k".to_string(),
         proving_artifacts_digest: String::new(),
-        require_acp: true,
+        require_ticket_and_acp: true,
     };
     assert_eq!(
         hex::encode(msg.encode_to_vec()),
@@ -440,7 +440,7 @@ fn zk_ticket_auth_require_acp_true_adds_tag_9_without_disturbing_other_fields() 
         circuit_version: 1,
         verifying_key: "k".to_string(),
         proving_artifacts_digest: String::new(),
-        require_acp: true,
+        require_ticket_and_acp: true,
     };
     assert_eq!(
         hex::encode(record.encode_to_vec()),

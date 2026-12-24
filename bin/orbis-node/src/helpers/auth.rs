@@ -90,12 +90,12 @@ pub fn client_valid_window(range: Option<(u64, u64)>) -> Option<ValidWindow> {
 /// ticket-possession signature *is* the complete authorization, by
 /// explicit decision, not an oversight here.
 ///
-/// A target's `ZkTicketAuth.require_acp` opt-in doesn't change any of the
+/// A target's `ZkTicketAuth.require_ticket_and_acp` opt-in doesn't change any of the
 /// above — it's layered entirely on top, by calling this same function a
 /// *second* time with `zk_ticket: None`, so it falls through to whichever
 /// of the other three mechanisms the request also carries. Sign's and
 /// PRE's own call sites do this, not this function: it still only ever
-/// decides one winner per call, exactly as documented above: a `require_acp`
+/// decides one winner per call, exactly as documented above: a `require_ticket_and_acp`
 /// request just happens to need two independent calls (and so two
 /// independent winners) instead of one.
 #[allow(clippy::too_many_arguments)]
