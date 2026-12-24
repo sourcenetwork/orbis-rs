@@ -50,8 +50,8 @@ authors = ["Orbis Contributors"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
-commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-codec = "=2026.12.0"
+commonware-math = "=2026.12.0"
 orbis-integration-core = { path = "crates/integrations/core" }
 orbis-webauthn = { path = "crates/integrations/webauthn" }
 orbis-email = { path = "crates/integrations/email" }
@@ -63,16 +63,16 @@ orbis-sdk = { path = "bin/orbis-sdk", default-features = false }
 acp = { package = "sourcenetwork-acp", version = "=0.0.1" }
 # Vera's node and test harness aren't published to crates.io, so every
 # vera.rs crate here is taken directly from the same git commit, on the
-# in-progress `add-zk-ticket-auth` branch. Bump this rev once that branch
+# in-progress `rename-require-acp` branch. Bump this rev once that branch
 # moves; every crate below must stay on the same one.
-vera-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-light-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c4f33a0bdf2a41d1e765439783bfce6523f67585" }
+vera-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-light-client = { features = ["post-quantum"], git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "ea7aa098002b668eb654aec27d32cbbfafa9c5a7" }
 # Common dependencies across workspace
 tokio = { version = "1.0", features = ["full", "macros", "rt-multi-thread"] }
 serde = { version = "1.0", features = ["derive"] }

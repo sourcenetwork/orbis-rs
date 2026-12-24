@@ -556,7 +556,7 @@ async fn register_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
-        require_acp: req.require_ticket_and_acp,
+        require_ticket_and_acp: req.require_ticket_and_acp,
     };
     // Must run *before* `set_zk_ticket_auth` below, not after: that call's
     // delegation token is never the object's literal owner (see
@@ -749,7 +749,7 @@ async fn register_document_ticket_auth(
         circuit_version: ZK_CIRCUIT_VERSION,
         verifying_key,
         proving_artifacts_digest: None,
-        require_acp: req.require_ticket_and_acp,
+        require_ticket_and_acp: req.require_ticket_and_acp,
     };
     // See `register_ticket_auth`'s identical step (and its own doc
     // comment on why this must run first), just under the `document`

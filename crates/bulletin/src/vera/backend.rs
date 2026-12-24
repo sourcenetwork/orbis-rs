@@ -49,7 +49,7 @@ fn native_zk_ticket_auth_payload(
         circuit_version: payload.circuit_version as u64,
         verifying_key: payload.verifying_key.clone(),
         proving_artifacts_digest: payload.proving_artifacts_digest.clone(),
-        require_acp: payload.require_ticket_and_acp,
+        require_ticket_and_acp: payload.require_ticket_and_acp,
     }
 }
 
@@ -62,7 +62,7 @@ fn bulletin_zk_ticket_auth_payload(
         circuit_version: payload.circuit_version as u32,
         verifying_key: payload.verifying_key,
         proving_artifacts_digest: payload.proving_artifacts_digest,
-        require_ticket_and_acp: payload.require_acp,
+        require_ticket_and_acp: payload.require_ticket_and_acp,
     }
 }
 

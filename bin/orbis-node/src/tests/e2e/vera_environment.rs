@@ -1244,7 +1244,7 @@ impl BulletinTestDriver for VeraTestEnvironment {
                 circuit_version: circuit_version.into(),
                 verifying_key: verifying_key_hex.to_string(),
                 proving_artifacts_digest: None,
-                require_acp: require_ticket_and_acp,
+                require_ticket_and_acp,
             },
         };
         let now = unix_now();
@@ -1288,7 +1288,7 @@ impl BulletinTestDriver for VeraTestEnvironment {
                 circuit_version: circuit_version.into(),
                 verifying_key: verifying_key_hex.to_string(),
                 proving_artifacts_digest: None,
-                require_acp: require_ticket_and_acp,
+                require_ticket_and_acp,
             },
         };
         let now = unix_now();
