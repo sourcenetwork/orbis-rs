@@ -23,28 +23,38 @@ the axioms a public theorem depends on:
 ```sh
 lake env lean --stdin <<'LEAN'
 import PolynomialCommitment
-#print PolynomialCommitment.eval_commit
+import LagrangeAtZero
+import FreshDkgAggregation
+import ResharingReconstruction
 #print axioms PolynomialCommitment.eval_commit
-#print PolynomialCommitment.verify_share_iff
-#print axioms PolynomialCommitment.verify_share_iff
+#print axioms LagrangeAtZero.eval_zero_eq_sum
+#print axioms FreshDkgAggregation.aggregate_eval_commit
+#print axioms ResharingReconstruction.combined_eval_zero
 LEAN
 ```
 
+Every theorem below depends on at most `[propext, Classical.choice, Quot.sound]`
+— Lean/Mathlib's three standard foundational axioms, not a project-specific
+escape hatch. `PolynomialCommitment.lean` imports no Mathlib and depends on
+none of them at all. A `sorry` or a new custom `axiom` would show up here and
+should be treated as a build failure, not merely a review comment.
+
 ## What is proved
 
-[PolynomialCommitment.lean](PolynomialCommitment.lean) models the running sum
-and power used by both backends for a nonempty list of coefficients, constant
-coefficient first. Write C(a) = G · a.
+| File | Theorem | Conclusion and hypotheses | Rust correspondence |
+| --- | --- | --- | --- |
+| [PolynomialCommitment.lean](PolynomialCommitment.lean) | `eval_commit` | Committing each coefficient and evaluating gives C(f(x)), assuming C preserves addition and scalar multiplication. | `crates/crypto/src/helpers.rs` function `eval_poly_at` and each backend's `dkg.rs` method `eval_polynomial` |
+| [PolynomialCommitment.lean](PolynomialCommitment.lean) | `verify_share_iff` | A scalar share s satisfies the group equality exactly when s = f(x), additionally assuming C is injective. | Both backends' `common.rs` method `PolynomialCommitment::verify_share` and `test_helpers/test_helper.rs` function `test_polynomial_commitment_verification` under `crates/crypto/src/` |
+| [LagrangeAtZero.lean](LagrangeAtZero.lean) | `coeff_eq_basis_eval_zero` | The Rust Lagrange-at-zero formula (separate numerator/denominator products, divided once) equals Mathlib's `Lagrange.basis` evaluated at 0. | `lagrange_at_zero` in `crates/crypto/src/jubjub/dkg.rs` and the BLS12-381 backend's equivalent |
+| [LagrangeAtZero.lean](LagrangeAtZero.lean) | `eval_zero_eq_sum` | Any valid threshold-sized subset of shares, combined with these Lagrange-at-zero weights, reconstructs the same secret f(0), via Mathlib's `Lagrange.eq_interpolate`. | The reconstruction property `lagrange_at_zero` exists to provide |
+| [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `evalLoop_add` / `evalPolyAt_add` | Evaluating the coefficient-wise sum of two polynomials equals the sum of evaluating them separately. | The shared `evalLoop` behind `eval_poly_at`/`eval_polynomial`, applied to two nodes' coefficient lists |
+| [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `aggregate_eval_commit` | Two nodes' commitments, each already verifying its own share, still verify the pointwise-summed commitment against the summed share. Two-node case only — n-node generalization is a follow-up. | Fresh DKG's non-reshare aggregation, `compute_secret_share`/`compute_public_polynomial` in `crates/crypto/src/jubjub/dkg.rs` |
+| [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_eval_zero` | The Lagrange-weighted combination of selected dealers' new polynomials, `Q`, satisfies `Q(0) = f(0)` — the old secret is preserved. Property 1 of 4 resharing properties; degree bound, new-share agreement and unselected-dealer irrelevance are not yet proved. | The reshare branches of `compute_secret_share`/`compute_aggregate_public_key`, and `DkgMode.Reshare`'s doc comment, in `crates/crypto/src/jubjub/dkg.rs` and `crates/crypto/src/trait/dkg.rs` |
 
-| Theorem | Conclusion and hypotheses | Rust correspondence |
-| --- | --- | --- |
-| `eval_commit` | Committing each coefficient and evaluating gives C(f(x)), assuming C preserves addition and scalar multiplication. | `crates/crypto/src/helpers.rs` function `eval_poly_at` and each backend's `dkg.rs` method `eval_polynomial` |
-| `verify_share_iff` | A scalar share s satisfies the group equality exactly when s = f(x), additionally assuming C is injective. | Both backends' `common.rs` method `PolynomialCommitment::verify_share` and `test_helpers/test_helper.rs` function `test_polynomial_commitment_verification` under `crates/crypto/src/` |
-
-The proofs concern the modeled loops. Connecting these loops to a standard
-polynomial, establishing the hypotheses for each concrete group, and verifying
-Rust execution, encoding, and error handling are separate tasks. The claims
-do not cover timing, secrecy, or malicious protocol participants.
+The proofs concern the modeled loops and algebra. Connecting them to concrete
+groups and fields, establishing the hypotheses for each, and verifying Rust
+execution, encoding, and error handling are separate tasks. The claims do not
+cover timing, secrecy, or malicious protocol participants.
 
 Run the related Rust tests from the repository root.
 

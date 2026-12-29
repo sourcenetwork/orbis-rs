@@ -13,10 +13,10 @@ for an old polynomial `f`. The Lagrange-weighted combination of selected
 dealers' new polynomials, `Q := Σ i ∈ s, C (coeff s v i) * q i`, then
 reconstructs the same secret: `Q.eval 0 = f.eval 0`.
 
-This is property 1 of the 4 resharing-correctness properties from the project
-plan (secret preservation). The other three — `Q.degree` respects the new
-threshold, every receiver's new share matches `Q` at its new ID, and
-contributions from unselected dealers have no effect — are separate
+This covers properties 1 and 2 of the 4 resharing-correctness properties from
+the project plan (secret preservation, and the degree bound the new
+threshold needs). Every receiver's new share matching `Q` at its new ID, and
+contributions from unselected dealers having no effect, are separate
 follow-ups.
 -/
 
@@ -43,5 +43,22 @@ theorem combined_eval_zero (s : Finset ι) (v : ι → F) (f : F[X]) (q : ι →
   refine Finset.sum_congr rfl fun i hi => ?_
   rw [Polynomial.eval_mul, Polynomial.eval_C, hq i hi]
   ring
+
+/-- If every selected dealer's new polynomial has degree below the new
+threshold, so does their Lagrange-weighted combination `Q`: resharing does
+not push a receiver's effective polynomial past the new committee's
+threshold. -/
+theorem combined_degree_lt (s : Finset ι) (v : ι → F) (q : ι → F[X]) (newThreshold : ℕ)
+    (hqdeg : ∀ i ∈ s, (q i).degree < newThreshold) :
+    (combined s v q).degree < newThreshold := by
+  unfold combined
+  refine lt_of_le_of_lt (Polynomial.degree_sum_le s _)
+    ((Finset.sup_lt_iff (WithBot.bot_lt_coe newThreshold)).2 fun i hi => ?_)
+  have hterm : (C (coeff s v i) * q i).degree ≤ (q i).degree := by
+    calc (C (coeff s v i) * q i).degree
+        ≤ (C (coeff s v i)).degree + (q i).degree := Polynomial.degree_mul_le _ _
+      _ ≤ (0 : WithBot ℕ) + (q i).degree := by gcongr; exact Polynomial.degree_C_le
+      _ = (q i).degree := zero_add _
+  exact lt_of_le_of_lt hterm (hqdeg i hi)
 
 end ResharingReconstruction
