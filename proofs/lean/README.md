@@ -28,6 +28,7 @@ import FreshDkgAggregation
 import ResharingReconstruction
 import RefreshPreservesSecret
 import CoordinatorPhase4
+import DkgSingleUseContribution
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
@@ -35,6 +36,8 @@ import CoordinatorPhase4
 #print axioms RefreshPreservesSecret.aggregate_commit_zero
 #print axioms CoordinatorPhase4.reshare_receiver_needs_all_three
 #print axioms CoordinatorPhase4.terminal_never_emits_complete_phase4
+#print axioms DkgSingleUseContribution.first_contribution_wins
+#print axioms DkgSingleUseContribution.honest_retry_is_not_equivocation
 LEAN
 ```
 
@@ -64,6 +67,9 @@ should be treated as a build failure, not merely a review comment.
 | [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `reshare_receiver_needs_all_three` | A reshare receiver or dealer-receiver can only reach `CompletePhase4` once dealer selection, a secret share, and the aggregate public key are all available — a departing dealer's role rules out the other path. | `should_complete_phase4`'s reshare branch, same file |
 | [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `emits_reveal_commitment_needs_own_hash_broadcast` | Commitment-before-reveal: a node can only reveal its actual polynomial commitment once its own commitment-hash broadcast has completed. | `should_reveal_commitment`, same file |
 | [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `terminal_never_emits_complete_phase4` | From a terminal phase, `transition` never emits `CompletePhase4` again, on any event. Originally proved only in a weaker form, `terminal_emits_complete_phase4_only_via_known_gap`, after this formalization found the pure-`Dealer` completion path on `Phase2SharesDistributed` had no phase guard, unlike every other phase-advancing branch — a genuine bug, since fixed on the Rust side, with this proof strengthened to match. | The `Phase2SharesDistributed` branch of `transition`, same file |
+| [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `first_contribution_wins` | No pre-finalization replacement: folding any sequence of per-sender contributions through an accept-once guard, starting empty, leaves it holding exactly the first one — every later contribution is rejected and changes nothing. | `receive_share`/`receive_commitment`'s `contains_key`-then-insert-or-reject guard, identical in `crates/crypto/src/jubjub/dkg.rs` and `crates/crypto/src/bls12_381/dkg.rs` |
+| [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `provesEquivocationWith_symm` / `provesEquivocationWith_irrefl` | Equivocation doesn't depend on comparison order, and a statement is never equivocation evidence against an identical copy of itself. | `DkgCommitmentStatement::proves_equivocation_with`, `crates/reporting/src/dkg.rs` |
+| [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `honest_retry_is_not_equivocation` | Single-use nonce: two statements differing in `attemptId` or `nonce` can never be flagged as equivocation, matching `session_nonce`'s doc comment word for word. | Same file; called from `commitment_audit.rs`'s `handle_commitment_audit_message` via `find_conflicting_commitment_pair_for_attempt` |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -88,10 +94,15 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 1. **Remaining coordinator invariants.** `CoordinatorPhase4.lean` now covers
    `CompletePhase4`-emission (including the terminal-state guard below) and
-   commitment-before-reveal. Still open from the project plan: single-use
-   nonce and no pre-finalization share replacement — these look like they
-   live outside `state_machine.rs` (message validation, session-id/nonce
-   handling), so need locating before modeling.
+   commitment-before-reveal. Single-use nonce and no pre-finalization share
+   replacement — the two remaining items from the project plan — are now
+   covered too, in `DkgSingleUseContribution.lean`: they turned out to live
+   outside `state_machine.rs` as expected, split across `receive_share`/
+   `receive_commitment` (both crypto backends, identical "accept once per
+   sender" guard) and `DkgCommitmentStatement::proves_equivocation_with`
+   (`crates/reporting/src/dkg.rs`, the self-chosen `session_nonce` that
+   makes a dealer's commitment to a value single-use per attempt). Neither
+   guard had an existing Rust test exercising it directly.
    **Gap found while proving `terminal_never_emits_complete_phase4` (fixed):**
    unlike every other phase-advancing branch in `transition`, the pure-`Dealer`
    completion path on `Phase2SharesDistributed` had no phase guard — a
