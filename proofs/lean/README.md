@@ -26,10 +26,12 @@ import PolynomialCommitment
 import LagrangeAtZero
 import FreshDkgAggregation
 import ResharingReconstruction
+import RefreshPreservesSecret
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
 #print axioms ResharingReconstruction.combined_eval_zero
+#print axioms RefreshPreservesSecret.aggregate_commit_zero
 LEAN
 ```
 
@@ -54,6 +56,7 @@ should be treated as a build failure, not merely a review comment.
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_eval` | A receiver's new share — the Lagrange-weighted combination of shares received from each selected dealer at its own new ID — equals `Q` evaluated there, so a receiver never needs to materialize `Q` itself. Property 3 of 4. | Same as above; how a receiver actually aggregates its incoming shares |
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_congr` | `Q` only depends on selected dealers' polynomials; any two assignments agreeing on the selected subset give the same `Q`, however they disagree outside it. Property 4 of 4 — all 4 resharing properties are now proved. | `select_reshare_participants`'s chosen subset, `docs/reshare-participant-selection.md` and `participating_ids` in `crates/crypto/src/trait/dkg.rs` |
 | [RefreshPreservesSecret.lean](RefreshPreservesSecret.lean) | `aggregate_eval_zero` | Summing zero-constant-term delta polynomials gives another zero-constant-term polynomial — the aggregate delta is `0` at `0`, so adding it to the existing secret share leaves the secret unchanged. | `DkgMode.Refresh`'s doc comment in `crates/crypto/src/trait/dkg.rs` |
+| [RefreshPreservesSecret.lean](RefreshPreservesSecret.lean) | `aggregate_commit_zero` | If each node's delta commitment has identity constant term, and committing is additive and maps `0` to the identity, the summed commitment's constant term is the identity too. | `PolynomialCommitment::constant_term_is_identity` in `crates/crypto/src/trait/dkg.rs` |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -76,21 +79,15 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 ## Suggested extensions
 
-1. **Refresh public key.** `RefreshPreservesSecret.lean` covers the secret
-   side only. Prove the companion public-key fact: summing commitments whose
-   constant term commits to the group identity still commits to the
-   identity. Needs `commit` to distribute over an arbitrary `Finset` sum
-   (not just a pairwise one like `aggregate_eval_commit`), e.g. by induction
-   via `Finset.cons_induction`.
-2. **Coordinator.** Model `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs`
+1. **Coordinator.** Model `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs`
    separately, as its own top-level root file. Prove that a reshare receiver
    can emit `CompletePhase4` only after dealer selection, secret share
    availability and aggregate key availability. A departing dealer has its
    own completion rule.
-3. **n-node Fresh DKG.** Generalize `FreshDkgAggregation.lean`'s
+2. **n-node Fresh DKG.** Generalize `FreshDkgAggregation.lean`'s
    `aggregate_eval_commit` from two nodes to n, by repeated pairwise
    combination (`List.foldr`).
-4. **Cross-language test vectors.** All 4 resharing properties in
+3. **Cross-language test vectors.** All 4 resharing properties in
    `ResharingReconstruction.lean` are proved over abstract `F`/`ι`, with no
    concrete worked example yet tying them to a Rust test. A useful
    deterministic example for the existing selected-subset test is a 2-of-3
