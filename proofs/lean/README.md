@@ -29,6 +29,8 @@ import ResharingReconstruction
 import RefreshPreservesSecret
 import CoordinatorPhase4
 import DkgSingleUseContribution
+import ThresholdPointRecovery
+import PetMatchSoundness
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
@@ -38,6 +40,8 @@ import DkgSingleUseContribution
 #print axioms CoordinatorPhase4.terminal_never_emits_complete_phase4
 #print axioms DkgSingleUseContribution.first_contribution_wins
 #print axioms DkgSingleUseContribution.honest_retry_is_not_equivocation
+#print axioms ThresholdPointRecovery.combine_shares_recovers_secret_smul
+#print axioms PetMatchSoundness.verify_pet_match_iff_fingerprint_eq
 LEAN
 ```
 
@@ -70,6 +74,8 @@ should be treated as a build failure, not merely a review comment.
 | [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `first_contribution_wins` | No pre-finalization replacement: folding any sequence of per-sender contributions through an accept-once guard, starting empty, leaves it holding exactly the first one — every later contribution is rejected and changes nothing. | `receive_share`/`receive_commitment`'s `contains_key`-then-insert-or-reject guard, identical in `crates/crypto/src/jubjub/dkg.rs` and `crates/crypto/src/bls12_381/dkg.rs` |
 | [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `provesEquivocationWith_symm` / `provesEquivocationWith_irrefl` | Equivocation doesn't depend on comparison order, and a statement is never equivocation evidence against an identical copy of itself. | `DkgCommitmentStatement::proves_equivocation_with`, `crates/reporting/src/dkg.rs` |
 | [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `honest_retry_is_not_equivocation` | Single-use nonce: two statements differing in `attemptId` or `nonce` can never be flagged as equivocation, matching `session_nonce`'s doc comment word for word. | Same file; called from `commitment_audit.rs`'s `handle_commitment_audit_message` via `find_conflicting_commitment_pair_for_attempt` |
+| [ThresholdPointRecovery.lean](ThresholdPointRecovery.lean) | `combine_shares_recovers_secret_smul` | Lagrange-combining each node's `f.eval i • R` contribution reconstructs `f.eval 0 • R` — the secret applied to `R` — for any valid threshold-sized subset. One proof for three "Lagrange interpolation in the exponent" Rust functions over three different `R`. | PRE's `recover`/`recover_commit`, threshold BLS signature's `recover`/`recover_signature`, and PET's `combine_pet_check_shares`, in `crates/crypto/src/{jubjub,bls12_381}/{pre,sign,pet}.rs` |
+| [PetMatchSoundness.lean](PetMatchSoundness.lean) | `verify_pet_match_iff_fingerprint_eq` | Given the tag's construction equation and a correctly recovered `combined_check`, the PET match check succeeds iff the claimed owner's fingerprint equals the audited target's — never otherwise, since scalar multiplication over a field commutes. | `Pet::verify_pet_match`, `crates/crypto/src/{jubjub,bls12_381}/pet.rs` |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
