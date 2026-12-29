@@ -1,8 +1,0 @@
-name = "orbis-proofs"
-defaultTargets = ["Orbis"]
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-name = "Orbis"

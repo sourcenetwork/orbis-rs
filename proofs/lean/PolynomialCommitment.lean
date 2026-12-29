@@ -1,5 +1,5 @@
 /-!
-# Orbis polynomial commitments
+# Polynomial commitments
 
 A standalone Lean 4 model of the nonempty, ascending coefficient loops in
 `crates/crypto/src/helpers.rs` (eval_poly_at) and both backends' `dkg.rs`
@@ -14,7 +14,7 @@ They assume successful operations and leave decoding, timing, concrete
 group implementations, and correspondence to Rust as separate obligations.
 -/
 
-namespace Orbis.Algebra
+namespace PolynomialCommitment
 
 variable {F A M : Type} [Mul F] [Add A] [HMul A F A]
 
@@ -64,4 +64,4 @@ theorem verify_share_iff
   · intro h
     exact congrArg commit h.symm
 
-end Orbis.Algebra
+end PolynomialCommitment
