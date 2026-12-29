@@ -34,6 +34,7 @@ import CoordinatorPhase4
 #print axioms ResharingReconstruction.combined_eval_zero
 #print axioms RefreshPreservesSecret.aggregate_commit_zero
 #print axioms CoordinatorPhase4.reshare_receiver_needs_all_three
+#print axioms CoordinatorPhase4.terminal_never_emits_complete_phase4
 LEAN
 ```
 
@@ -61,6 +62,8 @@ should be treated as a build failure, not merely a review comment.
 | [RefreshPreservesSecret.lean](RefreshPreservesSecret.lean) | `aggregate_commit_zero` | If each node's delta commitment has identity constant term, and committing is additive and maps `0` to the identity, the summed commitment's constant term is the identity too. | `PolynomialCommitment::constant_term_is_identity` in `crates/crypto/src/trait/dkg.rs` |
 | [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `emits_complete_phase4_imp` | The coordinator emits `CompletePhase4` on some event only through one of two paths: the general one gated by `should_complete_phase4`, or a departing pure `Dealer` completing unconditionally on `Phase2SharesDistributed`. | `transition`/`push_phase4_if_ready` in `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs` |
 | [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `reshare_receiver_needs_all_three` | A reshare receiver or dealer-receiver can only reach `CompletePhase4` once dealer selection, a secret share, and the aggregate public key are all available — a departing dealer's role rules out the other path. | `should_complete_phase4`'s reshare branch, same file |
+| [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `emits_reveal_commitment_needs_own_hash_broadcast` | Commitment-before-reveal: a node can only reveal its actual polynomial commitment once its own commitment-hash broadcast has completed. | `should_reveal_commitment`, same file |
+| [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `terminal_never_emits_complete_phase4` | From a terminal phase, `transition` never emits `CompletePhase4` again, on any event. Originally proved only in a weaker form, `terminal_emits_complete_phase4_only_via_known_gap`, after this formalization found the pure-`Dealer` completion path on `Phase2SharesDistributed` had no phase guard, unlike every other phase-advancing branch — a genuine bug, since fixed on the Rust side, with this proof strengthened to match. | The `Phase2SharesDistributed` branch of `transition`, same file |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -83,13 +86,28 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 ## Suggested extensions
 
-1. **More coordinator invariants.** `CoordinatorPhase4.lean` covers only the
-   `CompletePhase4`-emission question. The project plan lists more:
-   commitment-before-reveal (`RevealCommitment` only after the commitment
-   hash broadcast completes and every peer hash is in), single-use nonce,
-   and no pre-finalization share replacement — these look like they live
-   partly outside `state_machine.rs` (message validation, session-id/nonce
+1. **Remaining coordinator invariants.** `CoordinatorPhase4.lean` now covers
+   `CompletePhase4`-emission (including the terminal-state guard below) and
+   commitment-before-reveal. Still open from the project plan: single-use
+   nonce and no pre-finalization share replacement — these look like they
+   live outside `state_machine.rs` (message validation, session-id/nonce
    handling), so need locating before modeling.
+   **Gap found while proving `terminal_never_emits_complete_phase4` (fixed):**
+   unlike every other phase-advancing branch in `transition`, the pure-`Dealer`
+   completion path on `Phase2SharesDistributed` had no phase guard — a
+   duplicated/replayed event for an already-`Phase4Complete` dealer would
+   re-emit `CompletePhase4` and regress `next_phase` back to
+   `Phase4Completing`. Confirmed reachable in practice via a concurrent repro
+   test (`bin/orbis-node/src/dkg/v0/coordinator/reshare/selection.rs`'s
+   `concurrent_initiate_phase1_commitments_can_double_fire_phase2_for_reshare_dealer`):
+   two unsynchronized call sites into `initiate_phase1_commitments` both reach
+   the reshare-dealer bypass for the same attempt. Fixed on the Rust side by
+   adding the missing phase guard to `transition`'s `Phase2SharesDistributed`/
+   `Dealer` arm, matching every other branch; this file's proof was
+   strengthened to match. The underlying double-entry into
+   `initiate_phase2_shares` (redundant share regeneration/resend) is left
+   unfixed — accepted as low-risk, since the worst case is wasted work in a
+   node that is departing the ring anyway.
 2. **n-node Fresh DKG.** Generalize `FreshDkgAggregation.lean`'s
    `aggregate_eval_commit` from two nodes to n, by repeated pairwise
    combination (`List.foldr`).

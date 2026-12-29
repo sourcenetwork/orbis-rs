@@ -175,7 +175,10 @@ pub fn transition(snapshot: &SessionSnapshot, event: DkgEvent) -> Transition {
                     dealer_id: local_node_id,
                 });
             }
-            if snapshot.role == DkgRole::Dealer {
+            if snapshot.role == DkgRole::Dealer
+                && snapshot.phase != DkgPhase::Phase4Completing
+                && snapshot.phase != DkgPhase::Phase4Complete
+            {
                 transition.next_phase = Some(DkgPhase::Phase4Completing);
                 transition.commands.push(DkgCommand::CompletePhase4);
             }
@@ -319,6 +322,32 @@ mod tests {
 
         assert_eq!(transition.next_phase, Some(DkgPhase::Phase4Completing));
         assert_eq!(transition.commands, vec![DkgCommand::CompletePhase4]);
+    }
+
+    #[test]
+    fn dealer_does_not_recomplete_from_a_terminal_phase() {
+        // A duplicated or replayed Phase2SharesDistributed for an
+        // already-terminal dealer must not re-emit CompletePhase4 or regress
+        // next_phase back to Phase4Completing.
+        for terminal_phase in [DkgPhase::Phase4Completing, DkgPhase::Phase4Complete] {
+            let mut snapshot = snapshot();
+            snapshot.kind = SessionKind::Reshare {
+                ring_pk_hex: "ring".to_string(),
+                new_peer_node_keys: vec!["a".to_string(), "b".to_string()],
+                new_threshold: 2,
+                bulletin_post_id: "post".to_string(),
+            };
+            snapshot.role = DkgRole::Dealer;
+            snapshot.phase = terminal_phase;
+
+            let transition = transition(
+                &snapshot,
+                DkgEvent::Phase2SharesDistributed { local_node_id: 3 },
+            );
+
+            assert_eq!(transition.next_phase, None);
+            assert!(transition.commands.is_empty());
+        }
     }
 
     #[test]
