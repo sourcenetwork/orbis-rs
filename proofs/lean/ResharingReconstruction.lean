@@ -13,11 +13,10 @@ for an old polynomial `f`. The Lagrange-weighted combination of selected
 dealers' new polynomials, `Q := Σ i ∈ s, C (coeff s v i) * q i`, then
 reconstructs the same secret: `Q.eval 0 = f.eval 0`.
 
-This covers properties 1 and 2 of the 4 resharing-correctness properties from
-the project plan (secret preservation, and the degree bound the new
-threshold needs). Every receiver's new share matching `Q` at its new ID, and
-contributions from unselected dealers having no effect, are separate
-follow-ups.
+This covers all 4 resharing-correctness properties from the project plan:
+secret preservation, the degree bound the new threshold needs, every
+receiver's new share matching `Q` at its new ID, and unselected dealers'
+contributions having no effect on the outcome.
 -/
 
 namespace ResharingReconstruction
@@ -60,5 +59,31 @@ theorem combined_degree_lt (s : Finset ι) (v : ι → F) (q : ι → F[X]) (new
       _ ≤ (0 : WithBot ℕ) + (q i).degree := by gcongr; exact Polynomial.degree_C_le
       _ = (q i).degree := zero_add _
   exact lt_of_le_of_lt hterm (hqdeg i hi)
+
+/-- A receiver's new share — the Lagrange-weighted combination of the shares
+it received from each selected dealer at its own new ID `x` — equals `Q`
+evaluated at `x`. This is what lets a receiver aggregate its incoming shares
+directly, the same way Fresh DKG's non-reshare path does (see
+`FreshDkgAggregation.lean`), while still verifying against a commitment to
+the single polynomial `Q` (via `PolynomialCommitment.verify_share_iff`), with
+no need to ever materialize `Q` itself. -/
+theorem combined_eval (s : Finset ι) (v : ι → F) (q : ι → F[X]) (x : F) :
+    (combined s v q).eval x = ∑ i ∈ s, coeff s v i * (q i).eval x := by
+  unfold combined
+  rw [Polynomial.eval_finset_sum]
+  refine Finset.sum_congr rfl fun i _ => ?_
+  rw [Polynomial.eval_mul, Polynomial.eval_C]
+
+/-- Unselected dealers' contributions have no effect: `Q` only reads `q i`
+for `i ∈ s` (`select_reshare_participants`'s chosen subset, see
+`docs/reshare-participant-selection.md` and `participating_ids` in
+`crates/crypto/src/trait/dkg.rs`), so any two dealer-polynomial assignments
+that agree on `s` give the same `Q`, however they might disagree for dealers
+outside `s`. -/
+theorem combined_congr (s : Finset ι) (v : ι → F) (q q' : ι → F[X])
+    (hq : ∀ i ∈ s, q i = q' i) :
+    combined s v q = combined s v q' := by
+  unfold combined
+  exact Finset.sum_congr rfl fun i hi => by rw [hq i hi]
 
 end ResharingReconstruction
