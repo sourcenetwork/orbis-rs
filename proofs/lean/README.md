@@ -27,11 +27,13 @@ import LagrangeAtZero
 import FreshDkgAggregation
 import ResharingReconstruction
 import RefreshPreservesSecret
+import CoordinatorPhase4
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
 #print axioms ResharingReconstruction.combined_eval_zero
 #print axioms RefreshPreservesSecret.aggregate_commit_zero
+#print axioms CoordinatorPhase4.reshare_receiver_needs_all_three
 LEAN
 ```
 
@@ -57,6 +59,8 @@ should be treated as a build failure, not merely a review comment.
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_congr` | `Q` only depends on selected dealers' polynomials; any two assignments agreeing on the selected subset give the same `Q`, however they disagree outside it. Property 4 of 4 — all 4 resharing properties are now proved. | `select_reshare_participants`'s chosen subset, `docs/reshare-participant-selection.md` and `participating_ids` in `crates/crypto/src/trait/dkg.rs` |
 | [RefreshPreservesSecret.lean](RefreshPreservesSecret.lean) | `aggregate_eval_zero` | Summing zero-constant-term delta polynomials gives another zero-constant-term polynomial — the aggregate delta is `0` at `0`, so adding it to the existing secret share leaves the secret unchanged. | `DkgMode.Refresh`'s doc comment in `crates/crypto/src/trait/dkg.rs` |
 | [RefreshPreservesSecret.lean](RefreshPreservesSecret.lean) | `aggregate_commit_zero` | If each node's delta commitment has identity constant term, and committing is additive and maps `0` to the identity, the summed commitment's constant term is the identity too. | `PolynomialCommitment::constant_term_is_identity` in `crates/crypto/src/trait/dkg.rs` |
+| [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `emits_complete_phase4_imp` | The coordinator emits `CompletePhase4` on some event only through one of two paths: the general one gated by `should_complete_phase4`, or a departing pure `Dealer` completing unconditionally on `Phase2SharesDistributed`. | `transition`/`push_phase4_if_ready` in `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs` |
+| [CoordinatorPhase4.lean](CoordinatorPhase4.lean) | `reshare_receiver_needs_all_three` | A reshare receiver or dealer-receiver can only reach `CompletePhase4` once dealer selection, a secret share, and the aggregate public key are all available — a departing dealer's role rules out the other path. | `should_complete_phase4`'s reshare branch, same file |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -79,11 +83,13 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 ## Suggested extensions
 
-1. **Coordinator.** Model `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs`
-   separately, as its own top-level root file. Prove that a reshare receiver
-   can emit `CompletePhase4` only after dealer selection, secret share
-   availability and aggregate key availability. A departing dealer has its
-   own completion rule.
+1. **More coordinator invariants.** `CoordinatorPhase4.lean` covers only the
+   `CompletePhase4`-emission question. The project plan lists more:
+   commitment-before-reveal (`RevealCommitment` only after the commitment
+   hash broadcast completes and every peer hash is in), single-use nonce,
+   and no pre-finalization share replacement — these look like they live
+   partly outside `state_machine.rs` (message validation, session-id/nonce
+   handling), so need locating before modeling.
 2. **n-node Fresh DKG.** Generalize `FreshDkgAggregation.lean`'s
    `aggregate_eval_commit` from two nodes to n, by repeated pairwise
    combination (`List.foldr`).
