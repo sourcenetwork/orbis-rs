@@ -37,11 +37,24 @@ open Polynomial ResharingReconstruction
 /-- The old committee's secret polynomial: old secret `5`, old threshold 2. -/
 noncomputable def f : Polynomial ℚ := C 5 + C 2 * X
 
+/-- Dealer 1's reshare-polynomial coefficients, lowest degree first — shared by
+`q1` below and the JSON contract's `q1_coeffs`, so changing one changes the
+other: a change here changes `q1`, hence changes what every theorem mentioning
+`q1` must prove, and `proofs/conformance`'s Rust test reads this same tuple
+verbatim (never a separately hand-typed copy). -/
+def q1Coeffs : ℕ × ℕ × ℕ := (7, 3, 4)
+
+/-- Dealer 3's reshare-polynomial coefficients, lowest degree first — see
+`q1Coeffs`. -/
+def q3Coeffs : ℕ × ℕ × ℕ := (11, 5, 2)
+
 /-- Dealer 1's reshare polynomial: constant term `7 = f.eval 1`. -/
-noncomputable def q1 : Polynomial ℚ := C 7 + C 3 * X + C 4 * X ^ 2
+noncomputable def q1 : Polynomial ℚ :=
+  C (q1Coeffs.1 : ℚ) + C (q1Coeffs.2.1 : ℚ) * X + C (q1Coeffs.2.2 : ℚ) * X ^ 2
 
 /-- Dealer 3's reshare polynomial: constant term `11 = f.eval 3`. -/
-noncomputable def q3 : Polynomial ℚ := C 11 + C 5 * X + C 2 * X ^ 2
+noncomputable def q3 : Polynomial ℚ :=
+  C (q3Coeffs.1 : ℚ) + C (q3Coeffs.2.1 : ℚ) * X + C (q3Coeffs.2.2 : ℚ) * X ^ 2
 
 /-- The selected dealers' old-committee indices, doubling as their evaluation
 points (an old dealer's id is its own evaluation point in the old sharing). -/
@@ -62,7 +75,7 @@ theorem hdeg : f.degree < ({1, 3} : Finset ℕ).card := by
 
 theorem hq : ∀ i ∈ ({1, 3} : Finset ℕ), (q i).eval 0 = f.eval (v i) := by
   intro i hi
-  fin_cases hi <;> unfold q v f q1 q3 <;> norm_num
+  fin_cases hi <;> unfold q v f q1 q3 q1Coeffs q3Coeffs <;> norm_num
 
 /-- `combined_eval_zero`, specialized: resharing preserves the old secret `5`. -/
 theorem secret_preserved : (combined ({1, 3} : Finset ℕ) v q).eval 0 = 5 := by
@@ -92,33 +105,37 @@ theorem share_at (x : ℚ) :
 
 /-- New receiver 1's share. -/
 theorem share_one : (combined ({1, 3} : Finset ℕ) v q).eval 1 = 12 := by
-  rw [share_at]; unfold q1 q3; norm_num
+  rw [share_at]; unfold q1 q3 q1Coeffs q3Coeffs; norm_num
 
 /-- New receiver 2's share. -/
 theorem share_two : (combined ({1, 3} : Finset ℕ) v q).eval 2 = 29 := by
-  rw [share_at]; unfold q1 q3; norm_num
+  rw [share_at]; unfold q1 q3 q1Coeffs q3Coeffs; norm_num
 
 /-- New receiver 3's share. -/
 theorem share_three : (combined ({1, 3} : Finset ℕ) v q).eval 3 = 56 := by
-  rw [share_at]; unfold q1 q3; norm_num
+  rw [share_at]; unfold q1 q3 q1Coeffs q3Coeffs; norm_num
 
 /-- New receiver 4's share. -/
 theorem share_four : (combined ({1, 3} : Finset ℕ) v q).eval 4 = 93 := by
-  rw [share_at]; unfold q1 q3; norm_num
+  rw [share_at]; unfold q1 q3 q1Coeffs q3Coeffs; norm_num
 
 /-!
 ## Generator
 
 Emits the whole vector as JSON between two sentinel lines, for
 `proofs/conformance`'s `tests/lean_conformance.rs` to extract: the input
-coefficients (read off `q1`/`q3` above by inspection) and the Lagrange
-weights' selected-dealer set, so the Rust side builds its scenario from this
-file alone with no separately hand-copied numbers, plus the proven outputs
+coefficients (`q1Coeffs`/`q3Coeffs` above, the same tuples `q1`/`q3` are built
+from — not a separately hand-typed copy) and the Lagrange weights'
+selected-dealer set, so the Rust side builds its scenario from this file
+alone with no separately hand-copied numbers, plus the proven outputs
 (`old_secret`, `share_1`-`share_4`). The outputs are not computed by this `IO`
 action — `secret_preserved`/`share_one`-`share_four` above are, and this only
 restates their already-checked conclusions as text, so a wrong output literal
 here would first have to survive `lake build -R` as a false theorem.
 -/
+
+def tripleCsv (t : ℕ × ℕ × ℕ) : String :=
+  toString t.1 ++ "," ++ toString t.2.1 ++ "," ++ toString t.2.2
 
 def contract : List String :=
   [ "old_threshold=2"
@@ -126,8 +143,8 @@ def contract : List String :=
   , "new_threshold=3"
   , "new_total=4"
   , "selected_dealers=1,3"
-  , "q1_coeffs=7,3,4"
-  , "q3_coeffs=11,5,2"
+  , "q1_coeffs=" ++ tripleCsv q1Coeffs
+  , "q3_coeffs=" ++ tripleCsv q3Coeffs
   , "old_secret=5"
   , "share_1=12"
   , "share_2=29"

@@ -24,8 +24,12 @@ index set `s`, given a map `v` from indices to their field-element evaluation po
 
 Matches `lagrange_at_zero` in `crates/crypto/src/jubjub/dkg.rs`, which accumulates
 the numerator and denominator as two separate running products before dividing once
-at the end — an equivalent computation strategy, identified with this single-product
-form in `coeff_eq_basis_eval_zero` below. -/
+at the end: the same value as this single running product of per-term quotients,
+by elementary field algebra (dividing a product of quotients term-by-term equals
+dividing the two products), asserted here in prose rather than as a separate
+lemma. `coeff_eq_basis_eval_zero` below proves something else: that this `coeff`
+equals Mathlib's own Lagrange basis polynomial evaluated at zero, letting
+`eval_zero_eq_sum` reuse Mathlib's interpolation theorem instead of reproving it. -/
 noncomputable def coeff (s : Finset ι) (v : ι → F) (i : ι) : F :=
   ∏ j ∈ s.erase i, (0 - v j) / (v i - v j)
 
