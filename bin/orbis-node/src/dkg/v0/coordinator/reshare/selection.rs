@@ -641,6 +641,130 @@ mod tests {
         (DkgCoordinator::with_routes(state, &::network::V0), db_path)
     }
 
+    /// Reproduces the gap found while proving `CoordinatorPhase4.lean`'s
+    /// `terminal_never_emits_complete_phase4` theorem (formerly
+    /// `terminal_emits_complete_phase4_only_via_known_gap`, before
+    /// `transition`'s `Phase2SharesDistributed`/`Dealer` arm was given a
+    /// phase guard matching every other branch — see that fix in
+    /// `state_machine.rs`):
+    /// `initiate_phase1_commitments`'s `already_started` re-entrancy guard
+    /// (phase1.rs:13-31) only blocks `Phase2Shares`/`Phase4Completing`/
+    /// `Phase4Complete`, not `Phase1Commitments` itself, and the reshare
+    /// dealer bypass it guards (`phase1.rs:116-117`, calling
+    /// `initiate_phase2_shares` directly) has no re-entrancy guard of its
+    /// own either. In production this function is reachable from two
+    /// independent, unsynchronized call sites for the same attempt
+    /// (`prepare_participant::begin_cryptographic_attempt` at attempt
+    /// activation, and `message_handlers::commitment`'s first-commitment
+    /// handler) — this test stands in for that by racing two direct calls.
+    ///
+    /// Each trial pre-generates the polynomial directly (bypassing the
+    /// coordinator's own `generate_polynomial`, which needs fully-wired
+    /// `ReshareParams`) so both racing calls skip straight past polynomial
+    /// generation to the bypass. No peer routing is wired up, so a call
+    /// that reaches `initiate_phase2_shares`'s per-recipient send loop
+    /// fails with "Missing peer mapping" — a failure deep enough in the
+    /// function that reaching it twice proves the guard let both calls
+    /// through, as opposed to a correctly-deduped pair where one call's
+    /// early "already started" return is a trivial `Ok(())`.
+    ///
+    /// The `transition` phase guard fix above closes the dangerous
+    /// consequence (duplicate/regressed `CompletePhase4`, duplicate spawned
+    /// cleanup tasks). This test's own race — double entry into
+    /// `initiate_phase2_shares` itself — is left unfixed: worst case is
+    /// redundant share regeneration/resend in a node that is departing the
+    /// ring anyway, accepted as low-risk rather than restructuring this
+    /// function's locking.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_initiate_phase1_commitments_can_double_fire_phase2_for_reshare_dealer() {
+        use crate::dkg::v0::session_state::{DkgPhase, DkgReportEvidenceBinding};
+        use crypto::r#trait::DkgMode;
+
+        let reached_phase2_bypass =
+            |r: &Result<()>| matches!(r, Err(e) if e.to_string().contains("Missing peer mapping"));
+
+        let mut saw_double_fire = false;
+        for i in 0..20u128 {
+            let session_id = 9_500_000 + i;
+            let name = format!("phase2_race_repro_{session_id}");
+            let (coord, db_path) =
+                reshare_role_test_coordinator(&name, session_id, DkgRole::Dealer, vec![1], vec![])
+                    .await;
+            let attempt = AttemptKey::test(session_id);
+            let own_node_key = coord.app_state.node_key.clone();
+
+            coord
+                .app_state
+                .dkg_session_state
+                .with_attempt_state_mut(attempt, |state| {
+                    state.node.generate_polynomial(DkgMode::Fresh).unwrap();
+                    // Pre-cache the evidence binding so `build_and_store_commitment_evidence`
+                    // skips its bulletin-ring lookup entirely (no real ring post is seeded
+                    // in this test) and both racing calls proceed all the way to the
+                    // reshare-dealer bypass this test targets.
+                    state.report_evidence_binding = Some(DkgReportEvidenceBinding {
+                        ring_id: "test-ring".to_string(),
+                        ring_pk: "test-ring".to_string(),
+                        ring_state_sha256: String::new(),
+                        chain_id: "test-chain".to_string(),
+                        protocol_version: 0,
+                        request_id: session_id.to_string(),
+                        origin_protocol: "pss_reshare".to_string(),
+                        current_node_keys: vec![own_node_key.clone()],
+                        receiver_node_keys: vec!["node-a".to_string(), "node-b".to_string()],
+                    });
+                    // Make this node its own leader so submit_public_contribution
+                    // self-dispatches instead of retrying a real network send to
+                    // the placeholder leader_peer_route set up above.
+                    if let TransportLifecycle::Activated { transport, .. } =
+                        &mut state.transport.lifecycle
+                    {
+                        transport.leader_node_key = own_node_key.clone();
+                    }
+                })
+                .await
+                .unwrap();
+
+            let coord = Arc::new(coord);
+            let peer_ids = vec!["dummy-peer".to_string()];
+            let (c1, p1) = (coord.clone(), peer_ids.clone());
+            let (c2, p2) = (coord.clone(), peer_ids.clone());
+            let h1 =
+                tokio::spawn(async move { c1.initiate_phase1_commitments(attempt, &p1).await });
+            let h2 =
+                tokio::spawn(async move { c2.initiate_phase1_commitments(attempt, &p2).await });
+            let (r1, r2) = tokio::join!(h1, h2);
+            let (r1, r2) = (r1.unwrap(), r2.unwrap());
+
+            if reached_phase2_bypass(&r1) && reached_phase2_bypass(&r2) {
+                saw_double_fire = true;
+                coord
+                    .app_state
+                    .dkg_session_state
+                    .with_attempt_state(attempt, |state| {
+                        assert_eq!(
+                            state.phase,
+                            DkgPhase::Phase2Shares,
+                            "both racing calls reached the reshare-dealer bypass, confirming \
+                             the already_started guard did not serialize them"
+                        );
+                    })
+                    .await
+                    .unwrap();
+                crate::helpers::test_helpers::cleanup_db(&db_path);
+                break;
+            }
+            crate::helpers::test_helpers::cleanup_db(&db_path);
+        }
+
+        assert!(
+            saw_double_fire,
+            "expected at least one trial (out of 20) where both concurrent \
+             initiate_phase1_commitments calls raced past the already_started guard and both \
+             reached initiate_phase2_shares's body for the same reshare-dealer attempt"
+        );
+    }
+
     #[tokio::test]
     async fn departing_dealer_observes_main_and_pet_selection_without_accepting_new_shares() {
         for (session_id, pet) in [(1010, false), (1011, true)] {

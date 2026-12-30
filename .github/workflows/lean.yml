@@ -1,0 +1,42 @@
+name: Lean
+
+on:
+  push:
+    branches: [ "main", "develop" ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Lean proofs build
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Build Lean proofs
+      uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+      with:
+        lake-package-directory: proofs/lean
+        auto-config: false
+        build: true
+        # The lakefile lists its proof roots from the directory at
+        # elaboration time, so new `.lean` files need a reconfigure.
+        # --wfail turns build warnings (a `sorry`, in particular) into
+        # build failures.
+        build-args: "-R --wfail"
+        test: false
+        use-mathlib-cache: true
+    - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+    - name: Cache cargo + target
+      uses: Swatinem/rust-cache@v2
+    - name: Cross-language conformance (jubjub)
+      env:
+        ORBIS_REQUIRE_LAKE: "1"
+      run: cargo test --locked -p lean-conformance --no-default-features --features jubjub
+    - name: Cross-language conformance (bls12-381)
+      env:
+        ORBIS_REQUIRE_LAKE: "1"
+      run: cargo test --locked -p lean-conformance --no-default-features --features bls12-381
