@@ -6413,6 +6413,8 @@ dependencies = [
 name = "lean-conformance"
 version = "0.1.0"
 dependencies = [
+ "ark-bls12-381 0.4.0",
+ "ark-ec 0.4.2",
  "crypto 0.0.2",
  "serde",
  "serde_json",

@@ -120,14 +120,15 @@ alone; the Rust test hand-copies nothing. Run it from the repository root:
 
 ```sh
 cargo test -p lean-conformance --no-default-features --features jubjub
+cargo test -p lean-conformance --no-default-features --features bls12-381
 ```
 
 Set `ORBIS_REQUIRE_LAKE=1` to make a missing `lake` a hard failure (for a
 Lean-equipped CI job); otherwise the test skips gracefully when `lake` isn't
-on `PATH`. Currently covers the Jubjub backend only — the BLS12-381 backend's
-equivalent (`crates/crypto/src/bls12_381/dkg.rs`) is structurally identical
-and is a natural follow-up, gated behind this crate's own `bls12-381` feature
-(already forwarded, no test written yet).
+on `PATH`. Both backends are covered, each against the same Lean-proven
+vector (`tests/lean_conformance.rs` for Jubjub, `tests/lean_conformance_bls12_381.rs`
+for BLS12-381) — near-identical files, since both backends' reshare paths
+have the same shape, down to matching `PolynomialCommitment` field names.
 
 ## Mathlib
 
@@ -138,14 +139,14 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 ## Suggested extensions
 
-Three follow-ups flagged earlier are now done: `FreshDkgAggregation.lean`'s
+Four follow-ups flagged earlier are now done: `FreshDkgAggregation.lean`'s
 `aggregate_eval_commit` is generalized from two nodes to an arbitrary
 nonempty list (`aggregate_eval_commit_list`); `PolynomialCommitment.lean`'s
 abstract `mapAdd`/`mapScale`/`injective` hypotheses are discharged generically
 for any prime-order cyclic group in `PrimeOrderCommitment.lean` — one proof
 covers both the Jubjub and BLS12-381 backends, since both use prime-order
 subgroups by construction, no per-curve arithmetic needed; and the
-cross-language test vector below is built (Jubjub only so far).
+cross-language test vector below is built and covers both backends.
 
 1. **Remaining coordinator invariants.** `CoordinatorPhase4.lean` now covers
    `CompletePhase4`-emission (including the terminal-state guard below) and
@@ -174,16 +175,6 @@ cross-language test vector below is built (Jubjub only so far).
    `initiate_phase2_shares` (redundant share regeneration/resend) is left
    unfixed — accepted as low-risk, since the worst case is wasted work in a
    node that is departing the ring anyway.
-2. **BLS12-381 cross-language conformance.** `proofs/conformance` currently
-   only drives the Jubjub backend against `ResharingTestVector.lean`'s
-   vector. The BLS12-381 backend's reshare path
-   (`crates/crypto/src/bls12_381/dkg.rs`) is structurally identical
-   (same `lagrange_at_zero`, same `compute_secret_share`/
-   `compute_aggregate_public_key` shape, matching `PolynomialCommitment`
-   field names) — a second test gated behind this crate's `bls12-381`
-   feature (already forwarded in `Cargo.toml`, unused) should need no new
-   Lean work, just a second `#[test]` function against `crypto::bls12_381`'s
-   types.
 
 Each new concept gets its own top-level file (or a hub file plus a matching
 subdirectory for detail files). Keep the theorem table current, and review any

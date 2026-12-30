@@ -16,6 +16,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 crypto = { path = "../../crates/crypto", default-features = false }
+ark-bls12-381 = "0.4"
+ark-ec = "0.4"
 
 [features]
 bls12-381 = ["crypto/bls12-381"]
