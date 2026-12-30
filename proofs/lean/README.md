@@ -32,6 +32,7 @@ import DkgSingleUseContribution
 import ThresholdPointRecovery
 import PetMatchSoundness
 import PrimeOrderCommitment
+import ResharingTestVector
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
@@ -46,6 +47,8 @@ import PrimeOrderCommitment
 #print axioms PetMatchSoundness.verify_pet_match_iff_fingerprint_eq
 #print axioms PrimeOrderCommitment.commit_mapAdd
 #print axioms PrimeOrderCommitment.commit_injective
+#print axioms ResharingTestVector.secret_preserved
+#print axioms ResharingTestVector.share_one
 LEAN
 ```
 
@@ -83,6 +86,7 @@ should be treated as a build failure, not merely a review comment.
 | [PetMatchSoundness.lean](PetMatchSoundness.lean) | `verify_pet_match_iff_fingerprint_eq` | Given the tag's construction equation and a correctly recovered `combined_check`, the PET match check succeeds iff the claimed owner's fingerprint equals the audited target's — never otherwise, since scalar multiplication over a field commutes. | `Pet::verify_pet_match`, `crates/crypto/src/{jubjub,bls12_381}/pet.rs` |
 | [PrimeOrderCommitment.lean](PrimeOrderCommitment.lean) | `commit_mapAdd` / `commit_mapScale` | `PolynomialCommitment.lean`'s abstract `mapAdd`/`mapScale` hypotheses, discharged generically: for `commit G a := a.val • G` with `G` of additive order `p` in any `AddCommGroup`, `commit` is additive and `commit G (a * r) = r.val • commit G a`. Holds for any prime-order cyclic group, so one proof covers both backends — no per-curve work needed. | Both backends' `dkg.rs` evaluate polynomials over `G : M` with scalars in `ZMod p`, `p` the curve's (prime) group order |
 | [PrimeOrderCommitment.lean](PrimeOrderCommitment.lean) | `commit_injective` | `PolynomialCommitment.lean`'s abstract `injective` hypothesis for `verify_share_iff`, discharged generically: if `G` has prime order `p`, `commit G` is injective on `ZMod p`, via Mathlib's `nsmul_injOn_Iio_addOrderOf`. | Both backends' `common.rs::verify_share`'s soundness — a forged share can't collide with the honest one |
+| [ResharingTestVector.lean](ResharingTestVector.lean) | `secret_preserved` / `share_one`-`share_four` | A concrete 2-of-3 → 3-of-4 reshare (`f = 5 + 2X`, dealers `{1, 3}` with `q1 = 7 + 3X + 4X²`, `q3 = 11 + 5X + 2X²`), specializing `combined_eval_zero`/`combined_eval`: the old secret `5` is preserved, and the four new shares are `12, 29, 56, 93`. Emitted as JSON for `proofs/conformance` to check against the real reshare code. | `crates/crypto/src/jubjub/dkg.rs`'s `compute_secret_share`/`compute_aggregate_public_key`, reshare branches — see "Cross-language conformance" below |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -96,6 +100,35 @@ cargo test --locked -p crypto --no-default-features --features bls12-381 --lib t
 cargo test --locked -p crypto --no-default-features --features jubjub --lib test_all_dkg_tests
 ```
 
+## Cross-language conformance
+
+`ResharingTestVector.lean` computes one concrete resharing example from
+`ResharingReconstruction.lean`'s own proven theorems (not a parallel
+reimplementation) and emits it as JSON between sentinel markers:
+
+```sh
+lake env lean --run ResharingTestVector.lean
+```
+
+`proofs/conformance` (a separate Cargo crate, workspace member) shells out to
+that generator, parses the JSON, and drives the *real* `crates/crypto`
+reshare code — `DKGNode::receive_commitment`/`receive_share`/
+`compute_secret_share`/`compute_aggregate_public_key` — on the exact same
+input coefficients, asserting its output matches the Lean-proven values. The
+input coefficients and the expected outputs both come from the Lean file
+alone; the Rust test hand-copies nothing. Run it from the repository root:
+
+```sh
+cargo test -p lean-conformance --no-default-features --features jubjub
+```
+
+Set `ORBIS_REQUIRE_LAKE=1` to make a missing `lake` a hard failure (for a
+Lean-equipped CI job); otherwise the test skips gracefully when `lake` isn't
+on `PATH`. Currently covers the Jubjub backend only — the BLS12-381 backend's
+equivalent (`crates/crypto/src/bls12_381/dkg.rs`) is structurally identical
+and is a natural follow-up, gated behind this crate's own `bls12-381` feature
+(already forwarded, no test written yet).
+
 ## Mathlib
 
 Pinned to the `v4.18.0` tag (matching `lean-toolchain`) via the `require` line
@@ -105,13 +138,14 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
 
 ## Suggested extensions
 
-Two follow-ups flagged earlier are now done: `FreshDkgAggregation.lean`'s
+Three follow-ups flagged earlier are now done: `FreshDkgAggregation.lean`'s
 `aggregate_eval_commit` is generalized from two nodes to an arbitrary
-nonempty list (`aggregate_eval_commit_list`), and `PolynomialCommitment.lean`'s
+nonempty list (`aggregate_eval_commit_list`); `PolynomialCommitment.lean`'s
 abstract `mapAdd`/`mapScale`/`injective` hypotheses are discharged generically
 for any prime-order cyclic group in `PrimeOrderCommitment.lean` — one proof
 covers both the Jubjub and BLS12-381 backends, since both use prime-order
-subgroups by construction; no per-curve arithmetic needed.
+subgroups by construction, no per-curve arithmetic needed; and the
+cross-language test vector below is built (Jubjub only so far).
 
 1. **Remaining coordinator invariants.** `CoordinatorPhase4.lean` now covers
    `CompletePhase4`-emission (including the terminal-state guard below) and
@@ -140,18 +174,16 @@ subgroups by construction; no per-curve arithmetic needed.
    `initiate_phase2_shares` (redundant share regeneration/resend) is left
    unfixed — accepted as low-risk, since the worst case is wasted work in a
    node that is departing the ring anyway.
-2. **Cross-language test vectors.** All 4 resharing properties in
-   `ResharingReconstruction.lean` are proved over abstract `F`/`ι`, with no
-   concrete worked example yet tying them to a Rust test. A useful
-   deterministic example for the existing selected-subset test is a 2-of-3
-   to 3-of-4 change with S = {1, 3}, f = 5 + 2X, q₁ = 7 + 3X + 4X² and
-   q₃ = 11 + 5X + 2X². Weights 3/2 and −1/2 give Q = 5 + 2X + 5X². The new
-   shares are 12, 29, 56 and 93. Include a valid contribution from dealer 2
-   and check that varying it leaves these outputs unchanged. The existing
-   Rust test uses randomness instead. Building this out is the
-   executable-oracle/contract-snapshot bridge pattern (see `defradb.rs`'s
-   `proofs/Cargo.toml`), via a future `proofs/Cargo.toml` crate here —
-   not scaffolded yet.
+2. **BLS12-381 cross-language conformance.** `proofs/conformance` currently
+   only drives the Jubjub backend against `ResharingTestVector.lean`'s
+   vector. The BLS12-381 backend's reshare path
+   (`crates/crypto/src/bls12_381/dkg.rs`) is structurally identical
+   (same `lagrange_at_zero`, same `compute_secret_share`/
+   `compute_aggregate_public_key` shape, matching `PolynomialCommitment`
+   field names) — a second test gated behind this crate's `bls12-381`
+   feature (already forwarded in `Cargo.toml`, unused) should need no new
+   Lean work, just a second `#[test]` function against `crypto::bls12_381`'s
+   types.
 
 Each new concept gets its own top-level file (or a hub file plus a matching
 subdirectory for detail files). Keep the theorem table current, and review any
