@@ -31,9 +31,11 @@ import CoordinatorPhase4
 import DkgSingleUseContribution
 import ThresholdPointRecovery
 import PetMatchSoundness
+import PrimeOrderCommitment
 #print axioms PolynomialCommitment.eval_commit
 #print axioms LagrangeAtZero.eval_zero_eq_sum
 #print axioms FreshDkgAggregation.aggregate_eval_commit
+#print axioms FreshDkgAggregation.aggregate_eval_commit_list
 #print axioms ResharingReconstruction.combined_eval_zero
 #print axioms RefreshPreservesSecret.aggregate_commit_zero
 #print axioms CoordinatorPhase4.reshare_receiver_needs_all_three
@@ -42,6 +44,8 @@ import PetMatchSoundness
 #print axioms DkgSingleUseContribution.honest_retry_is_not_equivocation
 #print axioms ThresholdPointRecovery.combine_shares_recovers_secret_smul
 #print axioms PetMatchSoundness.verify_pet_match_iff_fingerprint_eq
+#print axioms PrimeOrderCommitment.commit_mapAdd
+#print axioms PrimeOrderCommitment.commit_injective
 LEAN
 ```
 
@@ -60,7 +64,8 @@ should be treated as a build failure, not merely a review comment.
 | [LagrangeAtZero.lean](LagrangeAtZero.lean) | `coeff_eq_basis_eval_zero` | The Rust Lagrange-at-zero formula (separate numerator/denominator products, divided once) equals Mathlib's `Lagrange.basis` evaluated at 0. | `lagrange_at_zero` in `crates/crypto/src/jubjub/dkg.rs` and the BLS12-381 backend's equivalent |
 | [LagrangeAtZero.lean](LagrangeAtZero.lean) | `eval_zero_eq_sum` | Any valid threshold-sized subset of shares, combined with these Lagrange-at-zero weights, reconstructs the same secret f(0), via Mathlib's `Lagrange.eq_interpolate`. | The reconstruction property `lagrange_at_zero` exists to provide |
 | [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `evalLoop_add` / `evalPolyAt_add` | Evaluating the coefficient-wise sum of two polynomials equals the sum of evaluating them separately. | The shared `evalLoop` behind `eval_poly_at`/`eval_polynomial`, applied to two nodes' coefficient lists |
-| [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `aggregate_eval_commit` | Two nodes' commitments, each already verifying its own share, still verify the pointwise-summed commitment against the summed share. Two-node case only — n-node generalization is a follow-up. | Fresh DKG's non-reshare aggregation, `compute_secret_share`/`compute_public_polynomial` in `crates/crypto/src/jubjub/dkg.rs` |
+| [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `aggregate_eval_commit` | Two nodes' commitments, each already verifying its own share, still verify the pointwise-summed commitment against the summed share. | Fresh DKG's non-reshare aggregation, `compute_secret_share`/`compute_public_polynomial` in `crates/crypto/src/jubjub/dkg.rs` |
+| [FreshDkgAggregation.lean](FreshDkgAggregation.lean) | `aggregate_eval_commit_list` | Generalizes `aggregate_eval_commit` to an arbitrary nonempty list of nodes, by folding the pairwise combination: committing each node's own constant term and coefficients first, then summing the resulting points, agrees with summing the raw polynomials and committing once at the end (`sumCommittedPolys_eq`), which reduces the whole statement to one application of `eval_commit` at the already-aggregated polynomial. | Same as above, for n ≥ 1 nodes |
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_eval_zero` | The Lagrange-weighted combination of selected dealers' new polynomials, `Q`, satisfies `Q(0) = f(0)` — the old secret is preserved. Property 1 of 4 resharing properties. | The reshare branches of `compute_secret_share`/`compute_aggregate_public_key`, and `DkgMode.Reshare`'s doc comment, in `crates/crypto/src/jubjub/dkg.rs` and `crates/crypto/src/trait/dkg.rs` |
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_degree_lt` | If every selected dealer's new polynomial has degree below the new threshold, so does `Q`. Property 2 of 4. | Same as above; the new committee's threshold bound |
 | [ResharingReconstruction.lean](ResharingReconstruction.lean) | `combined_eval` | A receiver's new share — the Lagrange-weighted combination of shares received from each selected dealer at its own new ID — equals `Q` evaluated there, so a receiver never needs to materialize `Q` itself. Property 3 of 4. | Same as above; how a receiver actually aggregates its incoming shares |
@@ -76,6 +81,8 @@ should be treated as a build failure, not merely a review comment.
 | [DkgSingleUseContribution.lean](DkgSingleUseContribution.lean) | `honest_retry_is_not_equivocation` | Single-use nonce: two statements differing in `attemptId` or `nonce` can never be flagged as equivocation, matching `session_nonce`'s doc comment word for word. | Same file; called from `commitment_audit.rs`'s `handle_commitment_audit_message` via `find_conflicting_commitment_pair_for_attempt` |
 | [ThresholdPointRecovery.lean](ThresholdPointRecovery.lean) | `combine_shares_recovers_secret_smul` | Lagrange-combining each node's `f.eval i • R` contribution reconstructs `f.eval 0 • R` — the secret applied to `R` — for any valid threshold-sized subset. One proof for three "Lagrange interpolation in the exponent" Rust functions over three different `R`. | PRE's `recover`/`recover_commit`, threshold BLS signature's `recover`/`recover_signature`, and PET's `combine_pet_check_shares`, in `crates/crypto/src/{jubjub,bls12_381}/{pre,sign,pet}.rs` |
 | [PetMatchSoundness.lean](PetMatchSoundness.lean) | `verify_pet_match_iff_fingerprint_eq` | Given the tag's construction equation and a correctly recovered `combined_check`, the PET match check succeeds iff the claimed owner's fingerprint equals the audited target's — never otherwise, since scalar multiplication over a field commutes. | `Pet::verify_pet_match`, `crates/crypto/src/{jubjub,bls12_381}/pet.rs` |
+| [PrimeOrderCommitment.lean](PrimeOrderCommitment.lean) | `commit_mapAdd` / `commit_mapScale` | `PolynomialCommitment.lean`'s abstract `mapAdd`/`mapScale` hypotheses, discharged generically: for `commit G a := a.val • G` with `G` of additive order `p` in any `AddCommGroup`, `commit` is additive and `commit G (a * r) = r.val • commit G a`. Holds for any prime-order cyclic group, so one proof covers both backends — no per-curve work needed. | Both backends' `dkg.rs` evaluate polynomials over `G : M` with scalars in `ZMod p`, `p` the curve's (prime) group order |
+| [PrimeOrderCommitment.lean](PrimeOrderCommitment.lean) | `commit_injective` | `PolynomialCommitment.lean`'s abstract `injective` hypothesis for `verify_share_iff`, discharged generically: if `G` has prime order `p`, `commit G` is injective on `ZMod p`, via Mathlib's `nsmul_injOn_Iio_addOrderOf`. | Both backends' `common.rs::verify_share`'s soundness — a forged share can't collide with the honest one |
 
 The proofs concern the modeled loops and algebra. Connecting them to concrete
 groups and fields, establishing the hypotheses for each, and verifying Rust
@@ -97,6 +104,14 @@ compiling it (`use-mathlib-cache: true` on the `leanprover/lean-action` step);
 locally, run `lake exe cache get` after `lake update mathlib` for the same effect.
 
 ## Suggested extensions
+
+Two follow-ups flagged earlier are now done: `FreshDkgAggregation.lean`'s
+`aggregate_eval_commit` is generalized from two nodes to an arbitrary
+nonempty list (`aggregate_eval_commit_list`), and `PolynomialCommitment.lean`'s
+abstract `mapAdd`/`mapScale`/`injective` hypotheses are discharged generically
+for any prime-order cyclic group in `PrimeOrderCommitment.lean` — one proof
+covers both the Jubjub and BLS12-381 backends, since both use prime-order
+subgroups by construction; no per-curve arithmetic needed.
 
 1. **Remaining coordinator invariants.** `CoordinatorPhase4.lean` now covers
    `CompletePhase4`-emission (including the terminal-state guard below) and
@@ -125,10 +140,7 @@ locally, run `lake exe cache get` after `lake update mathlib` for the same effec
    `initiate_phase2_shares` (redundant share regeneration/resend) is left
    unfixed — accepted as low-risk, since the worst case is wasted work in a
    node that is departing the ring anyway.
-2. **n-node Fresh DKG.** Generalize `FreshDkgAggregation.lean`'s
-   `aggregate_eval_commit` from two nodes to n, by repeated pairwise
-   combination (`List.foldr`).
-3. **Cross-language test vectors.** All 4 resharing properties in
+2. **Cross-language test vectors.** All 4 resharing properties in
    `ResharingReconstruction.lean` are proved over abstract `F`/`ι`, with no
    concrete worked example yet tying them to a Rust test. A useful
    deterministic example for the existing selected-subset test is a 2-of-3
