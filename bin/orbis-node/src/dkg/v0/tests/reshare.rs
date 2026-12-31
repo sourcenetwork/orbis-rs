@@ -3494,3 +3494,192 @@ async fn test_reshare_main_completes_promptly_when_pet_already_staged() {
         cleanup_db(path);
     }
 }
+
+/// Races the real `start_reshare_pet` entry point against the real
+/// ceremony's own completion for the same round, attempting to reproduce --
+/// without any fault-injection hook in production code -- the unsafe
+/// restart `proofs/tla/ReshareRestartAfterCompletion.tla` checks for: a
+/// second attempt starting (`ReshareStartOutcome::Started` with a NEW
+/// attempt id) because the leader's live-attempt check went false before
+/// (or without) `PendingReshareBundle::save_pet` having staged this exact
+/// round.
+///
+/// NOT A CONFORMANCE TEST, confirmed by a deliberate sensitivity check: with
+/// `complete_reshare_pet_phase4`'s detach temporarily moved to *before*
+/// `save_pet` (the exact unsafe order the model's Red config checks), this
+/// test still passed cleanly 3/3 runs, ~10,000-11,000 racing calls each,
+/// change reverted immediately after. A tight natural-scheduler race can
+/// only land between two operations if the executor actually has a chance
+/// to run something else there -- i.e. one of them hits a genuine `Pending`
+/// and yields. That `save_pet` and the detach call apparently never do (both
+/// most likely resolve within a single uninterrupted poll) means this isn't
+/// a case of the window being narrow and unlucky: no amount of racing from
+/// outside the function can land in a gap that the executor never actually
+/// opens. The same limitation would block a deterministic single-threaded
+/// interleaving test too, since manual polling can only pause where a
+/// future truly yields -- so short of a hook inside
+/// `complete_reshare_pet_phase4` itself (which this project's standing rule
+/// keeps out of production code), this claim has no viable conformance
+/// test. This test is kept anyway because it still exercises something
+/// real and legitimate -- the entry point never starts a duplicate attempt
+/// under load from the real production path -- just not the one specific
+/// claim it was originally built to check. `proofs/tla/README.md`'s
+/// `ReshareRestartAfterCompletion` row records this as design exploration,
+/// not conformance-checked.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_reshare_pet_restart_during_completion_never_starts_a_second_attempt() {
+    let db_name = "test_reshare_pet_restart_during_completion_never_starts_a_second_attempt";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let dummy_bulletin = network.dummy_bulletin.as_ref().unwrap().clone();
+    let old_peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    require_pet_on_fresh_dkg_ring(&dummy_bulletin, old_peer_node_keys.clone());
+
+    let alice_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let test_keys = TestKeyPair::new();
+    let token = test_keys
+        .create_dkg_jwt(TEST_FRESH_DKG_RING_ID)
+        .expect("JWT");
+    alice_service
+        .start_dkg(
+            create_authenticated_request(
+                StartDkgRequest {
+                    ring_id: TEST_FRESH_DKG_RING_ID.to_string(),
+                },
+                &token,
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("DKG should start");
+    let (_key_string, ring_pk_hex, _pk_bytes) =
+        wait_for_dkg_complete_on_bulletin(&dummy_bulletin).await;
+    let old_states = [
+        &network.alice.app_state,
+        &network.bob.app_state,
+        &network.charlie.app_state,
+    ];
+    let (pet_pk_hex, _original_pet_pk_bytes) =
+        wait_for_pet_dkg_complete(&dummy_bulletin, &old_states).await;
+
+    // Same-committee, threshold-lowered reshare PET: the simplest round that
+    // still exercises a real completion (not just a Dealer's early return).
+    let mut sorted_new = old_peer_node_keys.clone();
+    sorted_new.sort();
+    post_reshare_pet_announcement(
+        &old_peer_node_keys,
+        2,
+        &ring_pk_hex,
+        &pet_pk_hex,
+        &sorted_new,
+        1,
+        &dummy_bulletin,
+    );
+
+    let leader_key = canonical_leader(&sorted_new).expect("canonical leader");
+    let leader_state = old_states
+        .iter()
+        .copied()
+        .find(|state| state.node_key == leader_key)
+        .expect("leader is one of the three nodes")
+        .clone();
+
+    // The first call wins the real ceremony; its attempt id is the only one
+    // ever allowed to reach `Started` for this round.
+    let first_outcome = start_reshare_pet(
+        Arc::new(leader_state.clone()),
+        &::network::V0,
+        TEST_FRESH_DKG_RING_ID.to_string(),
+    )
+    .await
+    .expect("leader starts reshare PET");
+    let first_attempt = match first_outcome {
+        ReshareStartOutcome::Started(_, attempt) => attempt,
+        other => panic!("expected Started on the first call, got {other:?}"),
+    };
+
+    // Race: call the same real entry point, from the same leader node (no
+    // network hop, so this hits `coordinate_reshare_pet` as fast as
+    // possible), in a tight loop while the ceremony above runs to
+    // completion on its own via the real network handlers -- nothing in
+    // this loop drives it forward.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let found_unsafe_restart = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racer_leader_state = leader_state.clone();
+    let ring_for_racer = TEST_FRESH_DKG_RING_ID.to_string();
+    let stop_racer = stop.clone();
+    let found_racer = found_unsafe_restart.clone();
+    let racer = tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        let mut attempts: u64 = 0;
+        while !stop_racer.load(Ordering::Relaxed) {
+            attempts += 1;
+            if let Ok(ReshareStartOutcome::Started(_, attempt)) = start_reshare_pet(
+                Arc::new(racer_leader_state.clone()),
+                &::network::V0,
+                ring_for_racer.clone(),
+            )
+            .await
+            {
+                if attempt != first_attempt {
+                    found_racer.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+        attempts
+    });
+
+    let start = Instant::now();
+    let max_wait = Duration::from_secs(60);
+    loop {
+        let all_done = old_states.iter().all(|state| {
+            PendingReshareBundle::load_pet(&state.local_storage, TEST_FRESH_DKG_RING_ID)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        if all_done {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "Reshare PET ceremony did not stage every node's bundle within 60s"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let racer_attempts = racer.await.expect("racer task did not panic");
+
+    println!(
+        "test_reshare_pet_restart_during_completion_never_starts_a_second_attempt: \
+         racer made {racer_attempts} start_reshare_pet calls while the real ceremony completed"
+    );
+    assert!(
+        !found_unsafe_restart.load(std::sync::atomic::Ordering::Relaxed),
+        "a second reshare-PET attempt started with a different attempt id while the first \
+         was still completing -- the exact unsafe restart ReshareRestartAfterCompletion.tla \
+         checks for"
+    );
+
+    network.shutdown_routers().await.expect("shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+}

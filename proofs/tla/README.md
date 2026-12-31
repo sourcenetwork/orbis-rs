@@ -75,7 +75,7 @@ pinned version). It auto-detects Java; if `java -version` fails on macOS
 |---|---|---|---|---|---|
 | [Phase1ReentrancyGuard.tla](Phase1ReentrancyGuard.tla) | `INV_AtMostOneFire` | The reshare-dealer Phase 2 bypass fires at most once per attempt | RED (`_Red_SplitCheck`): check and claim as two separate steps, as shipped — TLC finds both callers firing. GREEN (`_Green_AtomicClaim`): check-and-claim as one atomic step — holds. | RED: **conformance-checked** — `reshare/selection.rs`'s `concurrent_initiate_phase1_commitments_can_double_fire_phase2_for_reshare_dealer` races the real function 20 trials and asserts the double-fire. GREEN: **design exploration** — no atomic-claim fix exists in the codebase; nothing to check it against. | `bin/orbis-node/src/dkg/v0/coordinator/phases/phase1.rs` `initiate_phase1_commitments` (13-23 check, 96-117 write+bypass) |
 | [Phase1ReentrancyGuard.tla](Phase1ReentrancyGuard.tla) | `INV_AtMostOneCompletePhase4` | Even though the bypass above can fire twice, `CompletePhase4` is still only ever emitted once | GREEN (`_Green_RaceSurvivedByPhaseGuard`, `Atomic = FALSE`, the real race): holds anyway. | **Consequence-bounded** — the race from the row above is present in this same run; what's checked here is that `transition`'s own, never-split guard still catches the duplicate downstream. That guard's logic has Rust unit test coverage in `state_machine.rs`; this model's contribution is confirming it's sufficient *even under* the real race, which those unit tests don't exercise together. | `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs` `transition`'s `Phase2SharesDistributed`/`Dealer` arm (phase guard before pushing `DkgCommand::CompletePhase4`) |
-| [ReshareRestartAfterCompletion.tla](ReshareRestartAfterCompletion.tla) | `INV_NoUnsafeRestart` | A new reshare-PET attempt never starts for a round whose bundle is already staged (or still in flight) | GREEN (`_Green_SaveBeforeDetach`): the real, as-shipped step order — holds. RED (`_Red_DetachBeforeSave`): a hypothetical reordering nobody shipped — TLC finds the unsafe restart in 3 steps. | GREEN: **not conformance-checked** — no Rust test forces this exact interleaving, and forcing it would need a fault-injection hook inside production code, which this project doesn't add. This model is the only evidence for the claim right now. RED: **design exploration / guard-rail** — nothing shipped does this; it exists to confirm the model would actually notice if a future refactor swapped the two steps. | `bin/orbis-node/src/dkg/v0/network/ceremony_start.rs` `coordinate_reshare_pet` (894-938, the live-attempt and staged-bundle checks under `lock_ceremony_start`); `bin/orbis-node/src/dkg/v0/coordinator/phases/phase4.rs` `complete_reshare_pet_phase4` (834-853, `save_pet` then detach, unlocked) |
+| [ReshareRestartAfterCompletion.tla](ReshareRestartAfterCompletion.tla) | `INV_NoUnsafeRestart` | A new reshare-PET attempt never starts for a round whose bundle is already staged (or still in flight) | GREEN (`_Green_SaveBeforeDetach`): the real, as-shipped step order — holds. RED (`_Red_DetachBeforeSave`): a hypothetical reordering nobody shipped — TLC finds the unsafe restart in 3 steps. | GREEN: **not conformance-checked** — tried via natural-scheduler racing (`reshare.rs`'s `test_reshare_pet_restart_during_completion_never_starts_a_second_attempt`), ruled out by a sensitivity check (see Findings): the two steps apparently never yield to the scheduler between each other, so no amount of outside racing or manual interleaving can land in the gap without a hook inside production code, which this project doesn't add. This model is the only evidence for the claim right now. RED: **design exploration / guard-rail** — nothing shipped does this; it exists to confirm the model would actually notice if a future refactor swapped the two steps. | `bin/orbis-node/src/dkg/v0/network/ceremony_start.rs` `coordinate_reshare_pet` (894-938, the live-attempt and staged-bundle checks under `lock_ceremony_start`); `bin/orbis-node/src/dkg/v0/coordinator/phases/phase4.rs` `complete_reshare_pet_phase4` (834-853, `save_pet` then detach, unlocked) |
 
 ## Findings
 
@@ -133,3 +133,21 @@ which means a fault-injection hook inside production code — the kind this
 project's own standing rule keeps out. For now, the TLA+ model is the only
 evidence for this specific claim, which is a real, not a comment-level, gap:
 re-read it by hand after touching either side.
+
+One attempt was actually tried and ruled out, not just reasoned about:
+`reshare.rs`'s
+`test_reshare_pet_restart_during_completion_never_starts_a_second_attempt`
+races the real `start_reshare_pet` entry point against the real ceremony's
+own completion, as fast and often as the Tokio scheduler allows, hoping
+natural interleaving lands in the gap on its own — no hook, same idea as
+`selection.rs`'s race test. A sensitivity check (temporarily reordering
+`complete_reshare_pet_phase4` to the unsafe order, reverted immediately)
+showed this doesn't work: 3/3 runs, ~10,000+ racing calls each, never
+caught the deliberately-broken code. That's a stronger result than "the
+window is narrow" — it means `save_pet` and the detach call apparently
+never actually yield to the scheduler between each other, so there's no
+gap for *any* external racing or manual interleaving to land in, only an
+actual pause inside the function would do it. The test is kept (it still
+exercises a real, legitimate property of the entry point under load) but
+its doc comment is explicit that it does not conformance-check this
+specific ordering claim — don't be misled by a clean run from it.
