@@ -189,14 +189,24 @@ where
             )
             .await
             {
-                tracing::warn!(
-                    session_id = session_id,
-                    ring_id = %prepared.ring_id,
-                    %error,
-                    "Reshare: failed to trigger the ring's PET checking-key reshare; \
-                     not posting the main bulletin update this tick"
-                );
-                return Ok(readiness_info);
+                // `AlreadyCompleted` means the precheck above raced the real
+                // completion and lost -- by the time `coordinate_reshare_pet`
+                // took its own, later look, the bundle was already staged
+                // for this exact round (see `ceremony_start.rs`'s own
+                // matching check). That's not a failure to recover from:
+                // fall through to `wait_for_reshare_pet_staged` below, which
+                // will find it immediately, instead of deferring this whole
+                // tick over a race the gate itself already lost safely.
+                if !matches!(error, DkgError::AlreadyCompleted(_)) {
+                    tracing::warn!(
+                        session_id = session_id,
+                        ring_id = %prepared.ring_id,
+                        %error,
+                        "Reshare: failed to trigger the ring's PET checking-key reshare; \
+                         not posting the main bulletin update this tick"
+                    );
+                    return Ok(readiness_info);
+                }
             }
         }
         let pet_session_id = derive_reshare_pet_session_id(

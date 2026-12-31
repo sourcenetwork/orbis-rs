@@ -675,6 +675,15 @@ mod tests {
     /// redundant share regeneration/resend in a node that is departing the
     /// ring anyway, accepted as low-risk rather than restructuring this
     /// function's locking.
+    ///
+    /// This test is the conformance check for
+    /// `proofs/tla/Phase1ReentrancyGuard.tla`'s RED run
+    /// (`Phase1ReentrancyGuard_Red_SplitCheck.cfg`): that model finds the
+    /// same double-fire by exhaustive search over an abstraction of the
+    /// check/write split above, instead of by racing real threads. If this
+    /// test's assertion or the guard it exercises ever changes, the model's
+    /// `Rust:` pointer comment should be re-checked by hand — nothing ties
+    /// the two together automatically.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_initiate_phase1_commitments_can_double_fire_phase2_for_reshare_dealer() {
         use crate::dkg::v0::session_state::{DkgPhase, DkgReportEvidenceBinding};
