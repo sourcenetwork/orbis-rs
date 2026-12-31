@@ -77,6 +77,7 @@ pinned version). It auto-detects Java; if `java -version` fails on macOS
 | [Phase1ReentrancyGuard.tla](Phase1ReentrancyGuard.tla) | `INV_AtMostOneCompletePhase4` | Even though the bypass above can fire twice, `CompletePhase4` is still only ever emitted once | GREEN (`_Green_RaceSurvivedByPhaseGuard`, `Atomic = FALSE`, the real race): holds anyway. | **Consequence-bounded** — the race from the row above is present in this same run; what's checked here is that `transition`'s own, never-split guard still catches the duplicate downstream. That guard's logic has Rust unit test coverage in `state_machine.rs`; this model's contribution is confirming it's sufficient *even under* the real race, which those unit tests don't exercise together. | `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs` `transition`'s `Phase2SharesDistributed`/`Dealer` arm (phase guard before pushing `DkgCommand::CompletePhase4`) |
 | [ReshareRestartAfterCompletion.tla](ReshareRestartAfterCompletion.tla) | `INV_NoUnsafeRestart` | A new reshare-PET attempt never starts for a round whose bundle is already staged (or still in flight) | GREEN (`_Green_SaveBeforeDetach`): the real, as-shipped step order — holds. RED (`_Red_DetachBeforeSave`): a hypothetical reordering nobody shipped — TLC finds the unsafe restart in 3 steps. | GREEN: **not conformance-checked** — tried via natural-scheduler racing (`reshare.rs`'s `test_reshare_pet_restart_during_completion_never_starts_a_second_attempt`), ruled out by a sensitivity check (see Findings): the two steps apparently never yield to the scheduler between each other, so no amount of outside racing or manual interleaving can land in the gap without a hook inside production code, which this project doesn't add. This model is the only evidence for the claim right now. RED: **design exploration / guard-rail** — nothing shipped does this; it exists to confirm the model would actually notice if a future refactor swapped the two steps. | `bin/orbis-node/src/dkg/v0/network/ceremony_start.rs` `coordinate_reshare_pet` (894-938, the live-attempt and staged-bundle checks under `lock_ceremony_start`); `bin/orbis-node/src/dkg/v0/coordinator/phases/phase4.rs` `complete_reshare_pet_phase4` (834-853, `save_pet` then detach, unlocked) |
 | [ReshareGateSpuriousDefer.tla](ReshareGateSpuriousDefer.tla) | `INV_NoSpuriousDefer` | Once the PET round has genuinely completed, the main-key bulletin-update gate never spuriously defers the whole tick | RED (`_Red_GenericErrorHandling`, the behavior *before* the fix below): TLC finds the defer in 4 steps; kept as a regression guard-rail. GREEN (`_Green_SpecialCaseAlreadyCompleted`, now shipped): special-cases `AlreadyCompleted` — holds. | FIXED (`bulletin_update.rs:191-201`, special-cases `DkgError::AlreadyCompleted` to fall through instead of deferring). Not one direct test, but composed from three real pieces: (1) the race reaching `AlreadyCompleted` is conformance-checked by `reshare.rs`'s `test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged` (14/14 with a test-side timing widening, no hook); (2) `wait_for_reshare_pet_staged` returning true on exactly that state is already covered by `bulletin_update.rs`'s own `wait_for_reshare_pet_staged_returns_true_when_matching_bundle_already_present` unit test; (3) this model's GREEN run. See Findings. | `bin/orbis-node/src/dkg/v0/coordinator/reshare/bulletin_update.rs` `update_bulletin_if_selector`'s `requires_pet` branch (144-227: `already_staged` precheck at 174, the `coordinate_reshare_pet` call and its fixed error handling at 185-201) |
+| [ReshareStartupReconcileClobber.tla](ReshareStartupReconcileClobber.tla) | `INV_NoClobberingLiveStage` | A live reshare attempt's freshly-staged restart-insurance copy is never destroyed by a startup reconciliation pass that read stale data | RED (`_Red_UnconditionalClear`, as shipped): TLC finds the clobber in 4 steps. GREEN (`_Green_CompareAndDelete`, a hypothetical fix): holds. | RED: **design exploration** — not conformance-checked; no test races `reconcile_pending_reshares` against a concurrently-completing live attempt for the same ring (existing `reconcile_pending_reshares_*` tests, `pss/v0/tests.rs`, are all single-threaded). GREEN: **design exploration** — no such fix exists in the codebase. See Findings. | `bin/orbis-node/src/pss/v0/mod.rs` `reconcile_pending_reshares` (728-911: the stale `load` at 743, the async bulletin read at 771-785, the unconditional `clear` at 849); write site `bin/orbis-node/src/dkg/v0/coordinator/reshare/bulletin_update.rs:525` |
 
 ## Findings
 
@@ -221,3 +222,62 @@ unit test. Reachability (conformance-checked) + destination correctness
 (already unit-tested) + the fix's own abstract soundness (this model's
 GREEN run) together cover the real claim, without needing the expensive
 full-wrapper test to exercise all of it in one shot.
+
+### `ReshareStartupReconcileClobber`: a different race in the same neighborhood, worse outcome, narrower trigger
+
+Found by asking the same question `ReshareGateSpuriousDefer` came from —
+"what else reads a staged-reshare fact without a lock, then acts on it
+later?" — but pointed at a different function:
+`reconcile_pending_reshares`, the startup-only pass that resolves a
+reshare bundle a node staged to disk before a crash and never saw
+confirmed. Its own neighboring comment (`runtime/mod.rs:467-470`) argues
+it's safe to run unlocked because it's "awaited directly, before the PSS
+scheduler starts touching the same rings" — true, but that only rules out
+racing the *scheduler*. The P2P router is spawned and already accepting
+live messages earlier still, during node init, well before
+`reconcile_pending_reshares` gets its turn in `run_server` — confirmed by
+reading the actual startup sequence, not assumed. A currently-live,
+independently-running reshare attempt for the same ring can reach its own
+Phase 4 completion during this function's one async bulletin read (its
+only real yield point) and stage a brand-new restart-insurance copy
+(`bulletin_update.rs:525`) — which the function's own later `clear()`
+call then deletes, because that call removes the storage key
+unconditionally rather than checking it still holds what the function's
+earlier `load()` actually examined.
+
+The consequence is different in shape from `ReshareGateSpuriousDefer`'s:
+nothing about the *current* process breaks, since the live attempt's own
+promotion reads from an in-memory map untouched by this race. What's lost
+is purely the on-disk safety net — so the real damage needs a *second*
+crash, before that live attempt's own bulletin-confirmation wait promotes
+it, with nothing left on disk to recover from at that point. Narrower to
+trigger than the other bug (two crashes in a tight window, not one
+ordinary PSS tick) but worse if it lands (a permanently unrecoverable
+share for that committee generation, not one delayed tick).
+
+Even then, the system isn't stuck: a node that lost this share can't
+correctly participate in that ring going forward, which is exactly the
+condition the existing offline/unreachable-member handling already
+watches for — the rest of the committee reshares it out and a backup node
+is promoted in its place, same self-healing path an ordinarily-offline
+node already goes through. So the actual blast radius of this bug, even
+in its worst case, is "one node gets kicked and replaced slightly sooner
+than it otherwise would have," not a stuck or corrupted ring. That's a
+real mitigating factor, not a reason to skip documenting the race: it
+lowers how urgent a fix is without making the race itself not worth
+knowing about.
+
+Not yet fixed, and not conformance-tested in either direction: the RED
+run is design-exploration-only, same as `ReshareRestartAfterCompletion`'s
+GREEN run, and for a similar reason — reproducing it for real would mean
+restarting a node with a live router while a separate, independent
+reshare attempt for the same ring completes its Phase 4 in the handful of
+milliseconds that node's own bulletin read is in flight, which is a timing
+needle this project's "no test-only hooks in production code" rule
+doesn't offer an easy way to widen. The GREEN run checks a specific fix
+(compare-and-delete instead of unconditional delete) closes it, but
+doesn't attempt the follow-on question a real fix would also need to
+answer: what should reconcile actually *do* when it finds the key no
+longer matches what it read — leave the ring for a later startup pass, or
+retry within the same pass? Left as an open question, not a design choice
+this model makes for free.
