@@ -74,8 +74,13 @@ fails=0
 for row in "${RUNS[@]}"; do
   read -r cfg mod want <<<"$row"
   out=$(./tools/tlc -config "$cfg" "$mod" 2>&1)
+  # A deadlock is a different failure mode from an invariant violation and
+  # is deliberately not folded into RED here: every cfg today sets
+  # CHECK_DEADLOCK FALSE, so TLC never reports one, and if a future cfg
+  # ever did, it should surface as ERROR (a human looks at it) rather than
+  # silently passing as "the expected RED" just because its header says so.
   if grep -q "No error has been found" <<<"$out"; then got=GREEN
-  elif grep -qE "is violated|was violated|properties were violated|Deadlock reached" <<<"$out"; then got=RED
+  elif grep -qE "is violated|was violated|properties were violated" <<<"$out"; then got=RED
   else got=ERROR; fi
   if [ "$got" = "$want" ]; then
     printf "  ok   %-6s %-42s %s\n" "$got" "$cfg" "$mod"

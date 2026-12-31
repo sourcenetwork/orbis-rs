@@ -145,14 +145,18 @@ natural interleaving lands in the gap on its own — no hook, same idea as
 `selection.rs`'s race test. A sensitivity check (temporarily reordering
 `complete_reshare_pet_phase4` to the unsafe order, reverted immediately)
 showed this doesn't work: 3/3 runs, ~10,000+ racing calls each, never
-caught the deliberately-broken code. That's a stronger result than "the
-window is narrow" — it means `save_pet` and the detach call apparently
-never actually yield to the scheduler between each other, so there's no
-gap for *any* external racing or manual interleaving to land in, only an
-actual pause inside the function would do it. The test is kept (it still
-exercises a real, legitimate property of the entry point under load) but
-its doc comment is explicit that it does not conformance-check this
-specific ordering claim — don't be misled by a clean run from it.
+caught the deliberately-broken code. That result is narrower than it
+might sound, though: `save_pet` (sync) is actually followed by *two*
+real `.await` points before the detach
+(`update_phase_for_attempt`, `unmark_ring_pss_for_attempt` —
+phase4.rs:843,849), so a gap does exist in the code; these 3 trials just
+didn't land in it. Why racing doesn't land there in practice is still an
+open question (uncontended locks resolving without a true scheduler
+yield is one plausible mechanism, not independently confirmed) — not
+something this result settles. The test is kept (it still exercises a
+real, legitimate property of the entry point under load) but its doc
+comment is explicit that it does not conformance-check this specific
+ordering claim — don't be misled by a clean run from it.
 
 ### `ReshareGateSpuriousDefer`: a race the team already flagged but never pinned down
 
@@ -192,21 +196,25 @@ threshold-signing round — too expensive to race many times.
 
 `reshare.rs`'s `test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged`
 takes a narrower but still real path instead: it reproduces the exact
-`requires_pet` precheck-then-fallthrough sequence verbatim, using the same
-real sub-calls (`PendingReshareBundle::load_pet`,
-`pending_reshare_bundle_matches_round`, `coordinate_reshare_pet`), racing
-it against a real PET ceremony's own completion. A bare tight loop found
-this 0 times in ~50,000 combined attempts — the same kind of result
-`ReshareRestartAfterCompletion`'s sensitivity check got, and for a related
-reason: the real completer's own save+detach sequence is fast enough that
-it essentially never lands in the gap by chance. Unlike that case,
-though, this gap genuinely has real async work in it (a bulletin read, a
-lock acquisition), so a deliberate test-side `sleep` between the precheck
-and the real call — the same category of trick `selection.rs`'s own race
-test already uses, nothing added to production code — gave the real
-completer room to land: 0/6 at no delay, ~50% at 5ms, ~83% at 30ms, 14/14
-while tuning at 100ms. That's real, repeatable, positive evidence the race
-is reachable against real code, not just the model's abstraction.
+`requires_pet` precheck-then-fallthrough sequence, using the same real
+sub-calls (`PendingReshareBundle::load_pet`,
+`pending_reshare_bundle_matches_round`, `coordinate_reshare_pet`) — but
+deterministically rather than by racing. The bug's precondition is about
+*order*, not about landing in a narrow timing window: "the precheck ran
+before the round completed, and `coordinate_reshare_pet` ran after"
+produces the identical real-code behavior whether that gap is a few
+milliseconds (production) or fully separated in time. So the test calls
+the precheck once before the ceremony even exists (trivially nothing
+staged), waits deterministically for the real ceremony to finish on the
+leader — bundle staged *and* transport attempt gone, since
+`coordinate_reshare_pet` checks for a live attempt before it checks for a
+staged bundle — then makes the one call under test exactly once and
+asserts `AlreadyCompleted`. No sleep tuning, no flakiness, no probabilistic
+hit rate to report. (An earlier version of this test raced a tight loop
+against the real ceremony with a tuned `sleep` to widen the window, the
+same category of trick `selection.rs`'s own race test uses — it worked,
+but was strictly more complex than necessary for what this test actually
+needs to show.)
 
 The conformance test only covers the precheck missing a bundle that
 `coordinate_reshare_pet` then finds staged (real code, real race), not
@@ -255,17 +263,27 @@ trigger than the other bug (two crashes in a tight window, not one
 ordinary PSS tick) but worse if it lands (a permanently unrecoverable
 share for that committee generation, not one delayed tick).
 
-Even then, the system isn't stuck: a node that lost this share can't
-correctly participate in that ring going forward, which is exactly the
-condition the existing offline/unreachable-member handling already
-watches for — the rest of the committee reshares it out and a backup node
-is promoted in its place, same self-healing path an ordinarily-offline
-node already goes through. So the actual blast radius of this bug, even
-in its worst case, is "one node gets kicked and replaced slightly sooner
-than it otherwise would have," not a stuck or corrupted ring. That's a
-real mitigating factor, not a reason to skip documenting the race: it
-lowers how urgent a fix is without making the race itself not worth
-knowing about.
+Even then, the system isn't necessarily stuck. The existing offline
+handling (`coordinator/reporting.rs:615-617`) is specifically gated on a
+co-signer reachability probe — it demerits a dealer only if it's
+*genuinely unreachable* at probe time, exonerating one that's merely slow
+or reachable-but-withholding. The scenario here needs a *second* crash to
+cause real damage, and while that node is actually down, it is genuinely
+unreachable — the same condition this mechanism already watches for — so
+if the rest of the committee is trying to reach it as a co-signer during
+that window, the existing reshare-out-and-backup-promotion path should
+catch it before it ever comes back. What this README has *not* traced is
+the case where that second crash is short enough that the node is back
+and reachable again before anyone's probe catches it — at that point it's
+a responsive node silently missing a share it never persisted, not an
+unreachable one, and whether some other mechanism (as opposed to the
+reachability probe specifically) would notice and reshare it out is an
+open question, not a confirmed one. So the honest claim is: the window
+where this bug causes lasting damage is narrower than "any second crash"
+— it's specifically bounded by whatever's needed for the committee to
+observe that node as unreachable during that crash. Still a real
+mitigating factor worth documenting, just not a blanket "the system
+always heals itself" claim.
 
 Not yet fixed, and not conformance-tested in either direction: the RED
 run is design-exploration-only, same as `ReshareRestartAfterCompletion`'s

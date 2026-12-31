@@ -49,32 +49,55 @@ EXTENDS Naturals
    `snapshot` freezes what `reconcile`'s step 1 saw. `LiveStage` -- the
    live attempt's write -- is free to interleave at any point, exactly
    like `OriginalCompletes` in `ReshareGateSpuriousDefer.tla`; nothing
-   locks reconcile's three steps against it. *)
+   locks reconcile's three steps against it.
+
+   `bulletinResolved` models a real precondition step 3 actually has
+   (mod.rs:798-808): reconcile only proceeds to promote-or-discard-then-
+   clear when the *same* bulletin read from step 2 shows this round has
+   already finalized (`new_peer_node_keys`/`new_threshold` both absent on
+   the ring payload) -- otherwise it leaves the ring untouched for a later
+   startup. This does NOT make `LiveStage` any less real: the live attempt
+   clobbered here is necessarily a *different*, later round than the one
+   `snapshot` examined (the one reconcile is resolving must already be
+   finalized for `ReconcileClear` to run at all; `LiveStage` is some
+   subsequent reshare for the same ring, already under way on this node,
+   independent of that fact) -- but it does mean the race needs that
+   additional real-world condition, which the comment understated before.
+
+   Also corrected: `PendingReshareBundle::clear`'s own retry loop
+   (`delete_with_retries`, ring_state.rs:20-39) suspends via
+   `tokio::time::sleep` on a transient storage error, not just the one
+   bulletin read -- more opportunity for `LiveStage` to land, not less, so
+   this doesn't weaken the finding, but the prior "nothing else suspends"
+   claim was inaccurate. *)
 
 CONSTANT ClearIsCompareAndDelete
 
-VARIABLES storage, reconcilePhase, snapshot, clobbered
+VARIABLES storage, reconcilePhase, snapshot, clobbered, bulletinResolved
 
-vars == <<storage, reconcilePhase, snapshot, clobbered>>
+vars == <<storage, reconcilePhase, snapshot, clobbered, bulletinResolved>>
 
 Init ==
   /\ storage = "Old"
   /\ reconcilePhase = "Start"
   /\ snapshot = "None"
   /\ clobbered = FALSE
+  /\ bulletinResolved = FALSE
 
 \* mod.rs:743 -- PendingReshareBundle::load, synchronous, un-locked.
 ReconcileLoad ==
   /\ reconcilePhase = "Start"
   /\ reconcilePhase' = "Loaded"
   /\ snapshot' = storage
-  /\ UNCHANGED <<storage, clobbered>>
+  /\ UNCHANGED <<storage, clobbered, bulletinResolved>>
 
 \* mod.rs:771-785 -- the async bulletin read: the real yield point this
-\* race needs. Nothing else in `reconcile_pending_reshares` suspends.
+\* race needs. Also decides, from that same read, whether this round has
+\* already finalized on-chain (mod.rs:798) -- TLC explores both.
 ReconcileBulletinRead ==
   /\ reconcilePhase = "Loaded"
   /\ reconcilePhase' = "Read"
+  /\ bulletinResolved' \in {TRUE, FALSE}
   /\ UNCHANGED <<storage, snapshot, clobbered>>
 
 \* bulletin_update.rs:525 -- a live, independently-running reshare attempt
@@ -82,27 +105,42 @@ ReconcileBulletinRead ==
 \* fresh restart-insurance copy. Can happen before reconcile starts,
 \* during its await, or after it finishes -- only the middle case is the
 \* race, and the model doesn't need to be told which: the invariant below
-\* only fires on the outcome that actually matters.
+\* only fires on the outcome that actually matters. Not gated on
+\* `bulletinResolved`: this write is for whatever round is currently live
+\* on this node, independent of what the earlier round reconcile is
+\* examining resolved to.
 LiveStage ==
   /\ storage # "New"
   /\ storage' = "New"
-  /\ UNCHANGED <<reconcilePhase, snapshot, clobbered>>
+  /\ UNCHANGED <<reconcilePhase, snapshot, clobbered, bulletinResolved>>
+
+\* mod.rs:798-808 -- the round reconcile examined hasn't finalized on the
+\* bulletin yet: leave it for a later startup, untouched. No clear, no
+\* clobber possible down this branch.
+ReconcileSkipUnresolved ==
+  /\ reconcilePhase = "Read"
+  /\ snapshot = "Old"
+  /\ ~bulletinResolved
+  /\ reconcilePhase' = "Done"
+  /\ UNCHANGED <<storage, snapshot, clobbered, bulletinResolved>>
 
 \* mod.rs:849 -- PendingReshareBundle::clear, as shipped: deletes the key
 \* outright. ClearIsCompareAndDelete models the fix: only clear if the key
-\* still holds what step 1 actually examined.
+\* still holds what step 1 actually examined. Only reachable once this
+\* round's own finalization has actually been observed.
 ReconcileClear ==
   /\ reconcilePhase = "Read"
   /\ snapshot = "Old"
+  /\ bulletinResolved
   /\ reconcilePhase' = "Done"
   /\ IF ClearIsCompareAndDelete
      THEN /\ clobbered' = FALSE
           /\ storage' = IF storage = "Old" THEN "Empty" ELSE storage
      ELSE /\ clobbered' = (storage = "New")
           /\ storage' = "Empty"
-  /\ UNCHANGED snapshot
+  /\ UNCHANGED <<snapshot, bulletinResolved>>
 
-Next == ReconcileLoad \/ ReconcileBulletinRead \/ LiveStage \/ ReconcileClear
+Next == ReconcileLoad \/ ReconcileBulletinRead \/ LiveStage \/ ReconcileSkipUnresolved \/ ReconcileClear
 
 Spec == Init /\ [][Next]_vars
 

@@ -3509,24 +3509,23 @@ async fn test_reshare_main_completes_promptly_when_pet_already_staged() {
 /// `complete_reshare_pet_phase4`'s detach temporarily moved to *before*
 /// `save_pet` (the exact unsafe order the model's Red config checks), this
 /// test still passed cleanly 3/3 runs, ~10,000-11,000 racing calls each,
-/// change reverted immediately after. A tight natural-scheduler race can
-/// only land between two operations if the executor actually has a chance
-/// to run something else there -- i.e. one of them hits a genuine `Pending`
-/// and yields. That `save_pet` and the detach call apparently never do (both
-/// most likely resolve within a single uninterrupted poll) means this isn't
-/// a case of the window being narrow and unlucky: no amount of racing from
-/// outside the function can land in a gap that the executor never actually
-/// opens. The same limitation would block a deterministic single-threaded
-/// interleaving test too, since manual polling can only pause where a
-/// future truly yields -- so short of a hook inside
+/// change reverted immediately after. That's narrower than it might sound:
+/// `save_pet` (sync) is followed by *two* real `.await` points before the
+/// detach (`update_phase_for_attempt`, `unmark_ring_pss_for_attempt` --
+/// phase4.rs:843,849), so a gap does exist in the code; these 3 trials just
+/// didn't land in it. Why natural racing doesn't land there in practice is
+/// still an open question (uncontended locks resolving without a true
+/// scheduler yield is one plausible mechanism, not independently confirmed)
+/// -- this result doesn't prove no gap exists, only that these trials didn't
+/// find one. Confirming that one way or the other would need a hook inside
 /// `complete_reshare_pet_phase4` itself (which this project's standing rule
-/// keeps out of production code), this claim has no viable conformance
-/// test. This test is kept anyway because it still exercises something
-/// real and legitimate -- the entry point never starts a duplicate attempt
-/// under load from the real production path -- just not the one specific
-/// claim it was originally built to check. `proofs/tla/README.md`'s
-/// `ReshareRestartAfterCompletion` row records this as design exploration,
-/// not conformance-checked.
+/// keeps out of production code), so short of that, this claim has no
+/// viable conformance test today. This test is kept anyway because it still
+/// exercises something real and legitimate -- the entry point never starts
+/// a duplicate attempt under load from the real production path -- just not
+/// the one specific claim it was originally built to check.
+/// `proofs/tla/README.md`'s `ReshareRestartAfterCompletion` row records this
+/// as design exploration, not conformance-checked.
 #[tokio::test]
 #[serial_test::serial]
 async fn test_reshare_pet_restart_during_completion_never_starts_a_second_attempt() {
@@ -3673,6 +3672,11 @@ async fn test_reshare_pet_restart_during_completion_never_starts_a_second_attemp
          racer made {racer_attempts} start_reshare_pet calls while the real ceremony completed"
     );
     assert!(
+        racer_attempts > 0,
+        "racer made zero start_reshare_pet calls before the ceremony finished -- the duplicate-\
+         start check below would pass vacuously without ever exercising the race"
+    );
+    assert!(
         !found_unsafe_restart.load(std::sync::atomic::Ordering::Relaxed),
         "a second reshare-PET attempt started with a different attempt id while the first \
          was still completing -- the exact unsafe restart ReshareRestartAfterCompletion.tla \
@@ -3685,45 +3689,43 @@ async fn test_reshare_pet_restart_during_completion_never_starts_a_second_attemp
     }
 }
 
-/// Reproduces the TOCTOU race `proofs/tla/ReshareGateSpuriousDefer.tla`
-/// models: `update_bulletin_if_selector`'s `already_staged` precheck
-/// (`bulletin_update.rs:174-183`, un-locked) racing against the real PET
-/// ceremony's own completion, with the real `coordinate_reshare_pet` call
-/// (`bulletin_update.rs:185-200`) landing in between.
+/// Reproduces, deterministically, the precondition behind the TOCTOU
+/// `proofs/tla/ReshareGateSpuriousDefer.tla` models: `update_bulletin_if_selector`'s
+/// `already_staged` precheck (`bulletin_update.rs:174-183`, un-locked) can
+/// see "not staged" at one point in time, with the real
+/// `coordinate_reshare_pet` call (`bulletin_update.rs:185-200`) later
+/// finding the same round already staged.
 ///
 /// SCOPE: this does *not* call `update_bulletin_if_selector` itself --
 /// doing so needs a fully realistic main-Reshare attempt registered in
 /// `dkg_session_state` just to construct one valid call (no existing test
 /// does this, confirmed by grep), and even then each non-deferred call
-/// would run a real threshold-signing round, too expensive to race many
-/// times. Instead this reproduces its exact `requires_pet`
-/// precheck-then-fallthrough sequence verbatim -- same two lines of
-/// control flow, same real sub-calls (`PendingReshareBundle::load_pet`,
-/// `pending_reshare_bundle_matches_round`, `coordinate_reshare_pet`). That
-/// means it conformance-checks the race's *reachability against real
-/// code* (can the precheck miss a bundle that `coordinate_reshare_pet`
-/// then finds already staged), not the full caller including its
-/// error-handling choice -- that part is simple enough
-/// (`if let Err(_) = ... { defer }`, bulletin_update.rs:191-200) to read by
-/// hand with confidence once this is confirmed reachable. If
+/// would run a real threshold-signing round, too expensive to exercise
+/// just for this. Instead this reproduces its exact `requires_pet`
+/// precheck-then-fallthrough sequence using the same real sub-calls
+/// (`PendingReshareBundle::load_pet`, `pending_reshare_bundle_matches_round`,
+/// `coordinate_reshare_pet`). That means it conformance-checks the race's
+/// *reachability against real code* (can the precheck miss a bundle that
+/// `coordinate_reshare_pet` then finds already staged), not the full
+/// caller including its error-handling choice -- that part is simple
+/// enough (`if let Err(_) = ... { defer }`, bulletin_update.rs:191-200) to
+/// read by hand with confidence once this is confirmed reachable. If
 /// `update_bulletin_if_selector`'s real precheck sequence ever changes,
 /// this reproduction can silently drift from it -- re-check by hand
 /// against the real lines above.
 ///
-/// WIDENED ON PURPOSE, test-side only, same category of trick
-/// `selection.rs`'s own race test uses (pre-generating the polynomial to
-/// widen *that* window): a bare tight loop with no delay found this 0
-/// times in ~50,000 combined attempts across several runs, because the
-/// real completer's own save+detach sequence is apparently fast enough
-/// that it essentially never lands inside this precheck-to-call gap by
-/// pure luck. A deliberate `sleep` between the precheck and the real call
-/// -- still only in this test's own code, nothing added to
-/// `coordinate_reshare_pet` or `complete_reshare_pet_phase4` -- gives the
-/// real completer a real window to land in. At 100ms it reproduced 14/14
-/// runs tried while tuning this; kept at that width for reliability over
-/// speed. This is positive evidence the race is reachable against real
-/// code, not just the model's abstraction -- not evidence about how often
-/// it fires in production, where nothing deliberately waits like this.
+/// DETERMINISTIC ON PURPOSE: the bug's precondition is about *order*, not
+/// about landing in a narrow timing window -- "the precheck ran before the
+/// round completed, and `coordinate_reshare_pet` ran after" produces the
+/// exact same real-code behavior whether that gap is a few milliseconds
+/// (production) or fully separated in time (here). So instead of racing a
+/// tight loop against the real ceremony and tuning a sleep to land in the
+/// gap, this calls the precheck once before the ceremony starts (nothing
+/// staged yet, trivially), waits for the real ceremony to genuinely finish
+/// -- its bundle staged *and* its transport attempt gone, so
+/// `coordinate_reshare_pet`'s own live-attempt check can't short-circuit to
+/// `AlreadyActive` -- then makes the one call under test exactly once.
+/// No sleep tuning, no flakiness.
 #[tokio::test]
 #[serial_test::serial]
 async fn test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged() {
@@ -3795,8 +3797,20 @@ async fn test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_stag
         .expect("leader is one of the three nodes")
         .clone();
 
-    // Start the real PET ceremony for real -- this is the "original
-    // ceremony" whose completion the racer below is trying to land inside.
+    // bulletin_update.rs:174-183, called before the ceremony exists at all:
+    // trivially nothing staged yet. Establishes the "precheck saw not
+    // staged" half of the precondition without needing to race anything.
+    let already_staged_before_start = matches!(
+        PendingReshareBundle::load_pet(&leader_state.local_storage, TEST_FRESH_DKG_RING_ID),
+        Ok(Some(ref pending))
+            if pending_reshare_bundle_matches_round(pending, &old_peer_node_keys, &sorted_new, 1)
+    );
+    assert!(
+        !already_staged_before_start,
+        "expected nothing staged before the ceremony starts"
+    );
+
+    // Start the real PET ceremony for real.
     start_reshare_pet(
         Arc::new(leader_state.clone()),
         &::network::V0,
@@ -3805,87 +3819,53 @@ async fn test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_stag
     .await
     .expect("leader starts reshare PET");
 
-    // Race: bulletin_update.rs:174-200's exact sequence, verbatim, against
-    // the ceremony above running to completion on its own.
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let found_spurious_defer_precondition = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let racer_leader_state = leader_state.clone();
-    let racer_old_peer_node_keys = old_peer_node_keys.clone();
-    let racer_sorted_new = sorted_new.clone();
-    let stop_racer = stop.clone();
-    let found_racer = found_spurious_defer_precondition.clone();
-    let racer = tokio::spawn(async move {
-        use std::sync::atomic::Ordering;
-        let mut attempts: u64 = 0;
-        while !stop_racer.load(Ordering::Relaxed) {
-            attempts += 1;
-            // bulletin_update.rs:174-183
-            let already_staged = matches!(
-                PendingReshareBundle::load_pet(
-                    &racer_leader_state.local_storage,
-                    TEST_FRESH_DKG_RING_ID,
-                ),
-                Ok(Some(ref pending))
-                    if pending_reshare_bundle_matches_round(
-                        pending,
-                        &racer_old_peer_node_keys,
-                        &racer_sorted_new,
-                        1,
-                    )
-            );
-            // bulletin_update.rs:185-200. The sleep is the deliberate,
-            // test-side widening described above -- it gives the real
-            // completer, running concurrently, a real window to land in
-            // between this precheck and the real call below.
-            if !already_staged {
-                sleep(Duration::from_millis(100)).await;
-                if let Err(error) = coordinate_reshare_pet(
-                    Arc::new(racer_leader_state.clone()),
-                    &::network::V0,
-                    TEST_FRESH_DKG_RING_ID.to_string(),
-                )
-                .await
-                {
-                    if matches!(error, DkgError::AlreadyCompleted(_)) {
-                        found_racer.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-        attempts
-    });
+    let session_id = derive_reshare_pet_session_id(TEST_FRESH_DKG_RING_ID, &old_peer_node_keys, &sorted_new, 1)
+        .expect("derive reshare-PET session id");
 
+    // Wait for the ceremony to genuinely finish on the leader: its bundle
+    // staged *and* its transport attempt gone. The latter matters --
+    // `coordinate_reshare_pet` checks for a live attempt before it checks
+    // for a staged bundle, so calling it while the attempt is still
+    // detaching would return `AlreadyActive`, not the `AlreadyCompleted`
+    // this test is after.
     let start = Instant::now();
     let max_wait = Duration::from_secs(60);
     loop {
-        let all_done = old_states.iter().all(|state| {
-            PendingReshareBundle::load_pet(&state.local_storage, TEST_FRESH_DKG_RING_ID)
-                .ok()
-                .flatten()
-                .is_some()
-        });
-        if all_done {
+        let staged = matches!(
+            PendingReshareBundle::load_pet(&leader_state.local_storage, TEST_FRESH_DKG_RING_ID),
+            Ok(Some(ref pending))
+                if pending_reshare_bundle_matches_round(pending, &old_peer_node_keys, &sorted_new, 1)
+        );
+        let attempt_gone = leader_state
+            .dkg_session_state
+            .transport_attempt(&session_id)
+            .await
+            .is_none();
+        if staged && attempt_gone {
             break;
         }
         assert!(
             start.elapsed() < max_wait,
-            "Reshare PET ceremony did not stage every node's bundle within 60s"
+            "Reshare PET ceremony did not finish on the leader within 60s"
         );
         sleep(Duration::from_millis(20)).await;
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let racer_attempts = racer.await.expect("racer task did not panic");
 
-    // Reproduced 14/14 while tuning the widening above; if this ever flakes,
-    // the fix is a wider sleep, not a rewrite -- the race itself is real,
-    // this is only about landing in it reliably under test.
+    // bulletin_update.rs:185-200, called exactly once, now that the round
+    // genuinely completed after the precheck above ran. Same real-code
+    // behavior as the production race -- the precheck ran before
+    // completion, this call runs after -- reproduced deterministically by
+    // ordering rather than by landing in a narrow timing window.
+    let result = coordinate_reshare_pet(
+        Arc::new(leader_state.clone()),
+        &::network::V0,
+        TEST_FRESH_DKG_RING_ID.to_string(),
+    )
+    .await;
     assert!(
-        found_spurious_defer_precondition.load(std::sync::atomic::Ordering::Relaxed),
-        "expected the precheck (racer_attempts={racer_attempts}) to miss a bundle that \
-         coordinate_reshare_pet then found already staged -- the exact TOCTOU \
-         ReshareGateSpuriousDefer.tla's RED config predicts"
+        matches!(result, Err(DkgError::AlreadyCompleted(_))),
+        "expected coordinate_reshare_pet to find the round already staged -- the exact TOCTOU \
+         ReshareGateSpuriousDefer.tla's RED config predicts; got {result:?}"
     );
 
     network.shutdown_routers().await.expect("shutdown routers");

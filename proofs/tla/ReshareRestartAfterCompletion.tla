@@ -56,9 +56,11 @@ CONSTANT SaveBeforeDetach
 \* cpc: the completer's progress through its two relevant steps, in
 \* whichever order SaveBeforeDetach puts them: "NotDone" (neither done) ->
 \* "Step1Done" (first of the two done) -> "Done" (both done).
-\* startOutcome: the single modeled starter's conclusion. "Started" is the
-\* one value INV_NoUnsafeRestart cares about: reaching it here always means
-\* a second attempt began for a round this model treats as already in play.
+\* startOutcome: the single modeled starter's progress and conclusion.
+\* "Pending" -> "CheckingStaged" (passed the live-attempt check) ->
+\* "AlreadyActive" / "AlreadyCompleted" / "Started". "Started" is the one
+\* value INV_NoUnsafeRestart cares about: reaching it here always means a
+\* second attempt began for a round this model treats as already in play.
 VARIABLES transportLive, stagedRound, cpc, startOutcome
 
 vars == <<transportLive, stagedRound, cpc, startOutcome>>
@@ -93,20 +95,29 @@ CompleterStep2 ==
           /\ UNCHANGED transportLive
   /\ UNCHANGED startOutcome
 
-\* The starter's two checks, taken together as one atomic step: both run
-\* under lock_ceremony_start, held continuously across them (898-924), so
-\* nothing the completer does can land in the gap between this check and
-\* that one -- only in the gap before or after both, which is what the
-\* completer's own two separate, unlocked steps above can still exploit.
-StarterAttempt ==
+\* The starter's two checks, as two separate steps -- `lock_ceremony_start`
+\* (898-924) does hold across both in the real code, but that lock
+\* serializes concurrent *starters* against each other (ceremony_start.rs's
+\* own comment at 903-922 says so); the completer takes no such lock, so it
+\* was never what makes this safe. Splitting these into separate TLA+ steps
+\* lets the completer's two unlocked steps land in the gap between them, so
+\* TLC checks the real reason this is safe directly: by the time
+\* `transportLive` can ever be FALSE here, `SaveBeforeDetach`'s step order
+\* already forces `stagedRound` to be TRUE first (see CompleterStep1/2 --
+\* whichever of the two sets transportLive' = FALSE, the other already set
+\* stagedRound' = TRUE one step earlier) -- an ordering guarantee, not a
+\* locking one.
+StarterCheckLive ==
   /\ startOutcome = "Pending"
   /\ UNCHANGED <<transportLive, stagedRound, cpc>>
-  /\ startOutcome' =
-       IF transportLive THEN "AlreadyActive"
-       ELSE IF stagedRound THEN "AlreadyCompleted"
-       ELSE "Started"
+  /\ startOutcome' = IF transportLive THEN "AlreadyActive" ELSE "CheckingStaged"
 
-Next == CompleterStep1 \/ CompleterStep2 \/ StarterAttempt
+StarterCheckStaged ==
+  /\ startOutcome = "CheckingStaged"
+  /\ UNCHANGED <<transportLive, stagedRound, cpc>>
+  /\ startOutcome' = IF stagedRound THEN "AlreadyCompleted" ELSE "Started"
+
+Next == CompleterStep1 \/ CompleterStep2 \/ StarterCheckLive \/ StarterCheckStaged
 
 Spec == Init /\ [][Next]_vars
 
