@@ -5,9 +5,10 @@ use crate::dkg::v0::{
     error::DkgError,
     helpers::{
         derive_fresh_pet_dkg_session_id, derive_reshare_pet_session_id, derive_reshare_session_id,
+        pending_reshare_bundle_matches_round,
     },
     messages::SessionKind,
-    network::{start_reshare, start_reshare_pet, ReshareStartOutcome},
+    network::{coordinate_reshare_pet, start_reshare, start_reshare_pet, ReshareStartOutcome},
     session_state::{RingPssClaimOutcome, SessionStateManager},
     transport::{canonical_leader, AttemptKey},
 };
@@ -3676,6 +3677,215 @@ async fn test_reshare_pet_restart_during_completion_never_starts_a_second_attemp
         "a second reshare-PET attempt started with a different attempt id while the first \
          was still completing -- the exact unsafe restart ReshareRestartAfterCompletion.tla \
          checks for"
+    );
+
+    network.shutdown_routers().await.expect("shutdown routers");
+    for path in &db_paths {
+        cleanup_db(path);
+    }
+}
+
+/// Reproduces the TOCTOU race `proofs/tla/ReshareGateSpuriousDefer.tla`
+/// models: `update_bulletin_if_selector`'s `already_staged` precheck
+/// (`bulletin_update.rs:174-183`, un-locked) racing against the real PET
+/// ceremony's own completion, with the real `coordinate_reshare_pet` call
+/// (`bulletin_update.rs:185-200`) landing in between.
+///
+/// SCOPE: this does *not* call `update_bulletin_if_selector` itself --
+/// doing so needs a fully realistic main-Reshare attempt registered in
+/// `dkg_session_state` just to construct one valid call (no existing test
+/// does this, confirmed by grep), and even then each non-deferred call
+/// would run a real threshold-signing round, too expensive to race many
+/// times. Instead this reproduces its exact `requires_pet`
+/// precheck-then-fallthrough sequence verbatim -- same two lines of
+/// control flow, same real sub-calls (`PendingReshareBundle::load_pet`,
+/// `pending_reshare_bundle_matches_round`, `coordinate_reshare_pet`). That
+/// means it conformance-checks the race's *reachability against real
+/// code* (can the precheck miss a bundle that `coordinate_reshare_pet`
+/// then finds already staged), not the full caller including its
+/// error-handling choice -- that part is simple enough
+/// (`if let Err(_) = ... { defer }`, bulletin_update.rs:191-200) to read by
+/// hand with confidence once this is confirmed reachable. If
+/// `update_bulletin_if_selector`'s real precheck sequence ever changes,
+/// this reproduction can silently drift from it -- re-check by hand
+/// against the real lines above.
+///
+/// WIDENED ON PURPOSE, test-side only, same category of trick
+/// `selection.rs`'s own race test uses (pre-generating the polynomial to
+/// widen *that* window): a bare tight loop with no delay found this 0
+/// times in ~50,000 combined attempts across several runs, because the
+/// real completer's own save+detach sequence is apparently fast enough
+/// that it essentially never lands inside this precheck-to-call gap by
+/// pure luck. A deliberate `sleep` between the precheck and the real call
+/// -- still only in this test's own code, nothing added to
+/// `coordinate_reshare_pet` or `complete_reshare_pet_phase4` -- gives the
+/// real completer a real window to land in. At 100ms it reproduced 14/14
+/// runs tried while tuning this; kept at that width for reliability over
+/// speed. This is positive evidence the race is reachable against real
+/// code, not just the model's abstraction -- not evidence about how often
+/// it fires in production, where nothing deliberately waits like this.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged() {
+    let db_name = "test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged";
+    let db_paths = [
+        test_db_path(&format!("{}_1", db_name)),
+        test_db_path(&format!("{}_2", db_name)),
+        test_db_path(&format!("{}_3", db_name)),
+    ];
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+
+    let mut network = setup_three_node_network(true, db_name).await;
+    let dummy_bulletin = network.dummy_bulletin.as_ref().unwrap().clone();
+    let old_peer_node_keys = vec![
+        network.alice.app_state.node_key.clone(),
+        network.bob.app_state.node_key.clone(),
+        network.charlie.app_state.node_key.clone(),
+    ];
+    require_pet_on_fresh_dkg_ring(&dummy_bulletin, old_peer_node_keys.clone());
+
+    let alice_service =
+        DkgServiceImpl::<DkgImpl>::with_routes(network.alice.app_state.clone(), &network::V0);
+    let test_keys = TestKeyPair::new();
+    let token = test_keys
+        .create_dkg_jwt(TEST_FRESH_DKG_RING_ID)
+        .expect("JWT");
+    alice_service
+        .start_dkg(
+            create_authenticated_request(
+                StartDkgRequest {
+                    ring_id: TEST_FRESH_DKG_RING_ID.to_string(),
+                },
+                &token,
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("DKG should start");
+    let (_key_string, ring_pk_hex, _pk_bytes) =
+        wait_for_dkg_complete_on_bulletin(&dummy_bulletin).await;
+    let old_states = [
+        &network.alice.app_state,
+        &network.bob.app_state,
+        &network.charlie.app_state,
+    ];
+    let (pet_pk_hex, _original_pet_pk_bytes) =
+        wait_for_pet_dkg_complete(&dummy_bulletin, &old_states).await;
+
+    let mut sorted_new = old_peer_node_keys.clone();
+    sorted_new.sort();
+    post_reshare_pet_announcement(
+        &old_peer_node_keys,
+        2,
+        &ring_pk_hex,
+        &pet_pk_hex,
+        &sorted_new,
+        1,
+        &dummy_bulletin,
+    );
+
+    let leader_key = canonical_leader(&sorted_new).expect("canonical leader");
+    let leader_state = old_states
+        .iter()
+        .copied()
+        .find(|state| state.node_key == leader_key)
+        .expect("leader is one of the three nodes")
+        .clone();
+
+    // Start the real PET ceremony for real -- this is the "original
+    // ceremony" whose completion the racer below is trying to land inside.
+    start_reshare_pet(
+        Arc::new(leader_state.clone()),
+        &::network::V0,
+        TEST_FRESH_DKG_RING_ID.to_string(),
+    )
+    .await
+    .expect("leader starts reshare PET");
+
+    // Race: bulletin_update.rs:174-200's exact sequence, verbatim, against
+    // the ceremony above running to completion on its own.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let found_spurious_defer_precondition = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racer_leader_state = leader_state.clone();
+    let racer_old_peer_node_keys = old_peer_node_keys.clone();
+    let racer_sorted_new = sorted_new.clone();
+    let stop_racer = stop.clone();
+    let found_racer = found_spurious_defer_precondition.clone();
+    let racer = tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        let mut attempts: u64 = 0;
+        while !stop_racer.load(Ordering::Relaxed) {
+            attempts += 1;
+            // bulletin_update.rs:174-183
+            let already_staged = matches!(
+                PendingReshareBundle::load_pet(
+                    &racer_leader_state.local_storage,
+                    TEST_FRESH_DKG_RING_ID,
+                ),
+                Ok(Some(ref pending))
+                    if pending_reshare_bundle_matches_round(
+                        pending,
+                        &racer_old_peer_node_keys,
+                        &racer_sorted_new,
+                        1,
+                    )
+            );
+            // bulletin_update.rs:185-200. The sleep is the deliberate,
+            // test-side widening described above -- it gives the real
+            // completer, running concurrently, a real window to land in
+            // between this precheck and the real call below.
+            if !already_staged {
+                sleep(Duration::from_millis(100)).await;
+                if let Err(error) = coordinate_reshare_pet(
+                    Arc::new(racer_leader_state.clone()),
+                    &::network::V0,
+                    TEST_FRESH_DKG_RING_ID.to_string(),
+                )
+                .await
+                {
+                    if matches!(error, DkgError::AlreadyCompleted(_)) {
+                        found_racer.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+        attempts
+    });
+
+    let start = Instant::now();
+    let max_wait = Duration::from_secs(60);
+    loop {
+        let all_done = old_states.iter().all(|state| {
+            PendingReshareBundle::load_pet(&state.local_storage, TEST_FRESH_DKG_RING_ID)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        if all_done {
+            break;
+        }
+        assert!(
+            start.elapsed() < max_wait,
+            "Reshare PET ceremony did not stage every node's bundle within 60s"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let racer_attempts = racer.await.expect("racer task did not panic");
+
+    // Reproduced 14/14 while tuning the widening above; if this ever flakes,
+    // the fix is a wider sleep, not a rewrite -- the race itself is real,
+    // this is only about landing in it reliably under test.
+    assert!(
+        found_spurious_defer_precondition.load(std::sync::atomic::Ordering::Relaxed),
+        "expected the precheck (racer_attempts={racer_attempts}) to miss a bundle that \
+         coordinate_reshare_pet then found already staged -- the exact TOCTOU \
+         ReshareGateSpuriousDefer.tla's RED config predicts"
     );
 
     network.shutdown_routers().await.expect("shutdown routers");

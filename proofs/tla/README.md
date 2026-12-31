@@ -76,6 +76,7 @@ pinned version). It auto-detects Java; if `java -version` fails on macOS
 | [Phase1ReentrancyGuard.tla](Phase1ReentrancyGuard.tla) | `INV_AtMostOneFire` | The reshare-dealer Phase 2 bypass fires at most once per attempt | RED (`_Red_SplitCheck`): check and claim as two separate steps, as shipped — TLC finds both callers firing. GREEN (`_Green_AtomicClaim`): check-and-claim as one atomic step — holds. | RED: **conformance-checked** — `reshare/selection.rs`'s `concurrent_initiate_phase1_commitments_can_double_fire_phase2_for_reshare_dealer` races the real function 20 trials and asserts the double-fire. GREEN: **design exploration** — no atomic-claim fix exists in the codebase; nothing to check it against. | `bin/orbis-node/src/dkg/v0/coordinator/phases/phase1.rs` `initiate_phase1_commitments` (13-23 check, 96-117 write+bypass) |
 | [Phase1ReentrancyGuard.tla](Phase1ReentrancyGuard.tla) | `INV_AtMostOneCompletePhase4` | Even though the bypass above can fire twice, `CompletePhase4` is still only ever emitted once | GREEN (`_Green_RaceSurvivedByPhaseGuard`, `Atomic = FALSE`, the real race): holds anyway. | **Consequence-bounded** — the race from the row above is present in this same run; what's checked here is that `transition`'s own, never-split guard still catches the duplicate downstream. That guard's logic has Rust unit test coverage in `state_machine.rs`; this model's contribution is confirming it's sufficient *even under* the real race, which those unit tests don't exercise together. | `bin/orbis-node/src/dkg/v0/coordinator/state_machine.rs` `transition`'s `Phase2SharesDistributed`/`Dealer` arm (phase guard before pushing `DkgCommand::CompletePhase4`) |
 | [ReshareRestartAfterCompletion.tla](ReshareRestartAfterCompletion.tla) | `INV_NoUnsafeRestart` | A new reshare-PET attempt never starts for a round whose bundle is already staged (or still in flight) | GREEN (`_Green_SaveBeforeDetach`): the real, as-shipped step order — holds. RED (`_Red_DetachBeforeSave`): a hypothetical reordering nobody shipped — TLC finds the unsafe restart in 3 steps. | GREEN: **not conformance-checked** — tried via natural-scheduler racing (`reshare.rs`'s `test_reshare_pet_restart_during_completion_never_starts_a_second_attempt`), ruled out by a sensitivity check (see Findings): the two steps apparently never yield to the scheduler between each other, so no amount of outside racing or manual interleaving can land in the gap without a hook inside production code, which this project doesn't add. This model is the only evidence for the claim right now. RED: **design exploration / guard-rail** — nothing shipped does this; it exists to confirm the model would actually notice if a future refactor swapped the two steps. | `bin/orbis-node/src/dkg/v0/network/ceremony_start.rs` `coordinate_reshare_pet` (894-938, the live-attempt and staged-bundle checks under `lock_ceremony_start`); `bin/orbis-node/src/dkg/v0/coordinator/phases/phase4.rs` `complete_reshare_pet_phase4` (834-853, `save_pet` then detach, unlocked) |
+| [ReshareGateSpuriousDefer.tla](ReshareGateSpuriousDefer.tla) | `INV_NoSpuriousDefer` | Once the PET round has genuinely completed, the main-key bulletin-update gate never spuriously defers the whole tick | RED (`_Red_GenericErrorHandling`, the behavior *before* the fix below): TLC finds the defer in 4 steps; kept as a regression guard-rail. GREEN (`_Green_SpecialCaseAlreadyCompleted`, now shipped): special-cases `AlreadyCompleted` — holds. | FIXED (`bulletin_update.rs:191-201`, special-cases `DkgError::AlreadyCompleted` to fall through instead of deferring). Not one direct test, but composed from three real pieces: (1) the race reaching `AlreadyCompleted` is conformance-checked by `reshare.rs`'s `test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged` (14/14 with a test-side timing widening, no hook); (2) `wait_for_reshare_pet_staged` returning true on exactly that state is already covered by `bulletin_update.rs`'s own `wait_for_reshare_pet_staged_returns_true_when_matching_bundle_already_present` unit test; (3) this model's GREEN run. See Findings. | `bin/orbis-node/src/dkg/v0/coordinator/reshare/bulletin_update.rs` `update_bulletin_if_selector`'s `requires_pet` branch (144-227: `already_staged` precheck at 174, the `coordinate_reshare_pet` call and its fixed error handling at 185-201) |
 
 ## Findings
 
@@ -151,3 +152,72 @@ actual pause inside the function would do it. The test is kept (it still
 exercises a real, legitimate property of the entry point under load) but
 its doc comment is explicit that it does not conformance-check this
 specific ordering claim — don't be misled by a clean run from it.
+
+### `ReshareGateSpuriousDefer`: a race the team already flagged but never pinned down
+
+This one didn't come from reading code cold — `reshare.rs`'s
+`test_reshare_main_completes_promptly_when_pet_already_staged` already has
+a doc comment admitting "the actual failure CodeRabbit flagged — the
+redundant second round failing and withholding the update even though the
+correct bundle is staged — needs old dealers to be genuinely
+slower/unavailable for that second round specifically, which isn't
+reproducible here." Tracing the actual call path
+(`update_bulletin_if_selector`'s `already_staged` precheck at
+`bulletin_update.rs:174`, falling through to the real
+`coordinate_reshare_pet` at line 185) pins the mechanism down precisely:
+the precheck and `coordinate_reshare_pet`'s own internal staged-bundle
+check (`ceremony_start.rs:924-938`) are two separate, un-synchronized
+reads of the same fact, taken at two different times with real async work
+(a bulletin read, a lock acquisition) in between. If the PET round
+completes in that gap, `coordinate_reshare_pet` correctly returns
+`Err(DkgError::AlreadyCompleted(..))` — `ReshareRestartAfterCompletion.tla`
+already proves that outcome itself is safe. The bug was what the *caller*
+used to do with it: the generic `if let Err(error) = ... { defer; }` had
+no special case for `AlreadyCompleted`, so it deferred the whole tick —
+skipping `wait_for_reshare_pet_staged`, which would have found the bundle
+immediately — instead of just proceeding. The RED run finds this in 4
+steps; GREEN shows the fix (special-case `AlreadyCompleted` to fall
+through instead of deferring) closes it without needing to eliminate the
+race itself. **This fix is now shipped** (`bulletin_update.rs:191-201`).
+
+Unlike the other two models, RED here described the *real, shipped*
+behavior, not a hypothetical — so conformance-checking it was worth the
+extra effort. Calling `update_bulletin_if_selector` itself turned out not
+to be the way to do it cheaply: building a valid call means constructing a
+fully realistic main-Reshare attempt state (a real `AttemptKey`, a staged
+main-key `RingShareBundle`, `SessionKind::Reshare`, etc.) with no existing
+test to crib from, and every call that *doesn't* defer runs a full
+threshold-signing round — too expensive to race many times.
+
+`reshare.rs`'s `test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_staged`
+takes a narrower but still real path instead: it reproduces the exact
+`requires_pet` precheck-then-fallthrough sequence verbatim, using the same
+real sub-calls (`PendingReshareBundle::load_pet`,
+`pending_reshare_bundle_matches_round`, `coordinate_reshare_pet`), racing
+it against a real PET ceremony's own completion. A bare tight loop found
+this 0 times in ~50,000 combined attempts — the same kind of result
+`ReshareRestartAfterCompletion`'s sensitivity check got, and for a related
+reason: the real completer's own save+detach sequence is fast enough that
+it essentially never lands in the gap by chance. Unlike that case,
+though, this gap genuinely has real async work in it (a bulletin read, a
+lock acquisition), so a deliberate test-side `sleep` between the precheck
+and the real call — the same category of trick `selection.rs`'s own race
+test already uses, nothing added to production code — gave the real
+completer room to land: 0/6 at no delay, ~50% at 5ms, ~83% at 30ms, 14/14
+while tuning at 100ms. That's real, repeatable, positive evidence the race
+is reachable against real code, not just the model's abstraction.
+
+The conformance test only covers the precheck missing a bundle that
+`coordinate_reshare_pet` then finds staged (real code, real race), not
+the caller's specific error-handling choice — that part is now simple
+enough (`if !matches!(error, DkgError::AlreadyCompleted(_)) { defer; }`,
+`bulletin_update.rs:191-201`) to trust by composition instead of by one
+end-to-end test: the fixed branch falls through to
+`wait_for_reshare_pet_staged`, and that function returning `true` on
+exactly this state (a matching staged bundle) is already covered by
+`bulletin_update.rs`'s own
+`wait_for_reshare_pet_staged_returns_true_when_matching_bundle_already_present`
+unit test. Reachability (conformance-checked) + destination correctness
+(already unit-tested) + the fix's own abstract soundness (this model's
+GREEN run) together cover the real claim, without needing the expensive
+full-wrapper test to exercise all of it in one shot.
