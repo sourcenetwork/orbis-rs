@@ -3819,8 +3819,9 @@ async fn test_reshare_gate_precheck_can_miss_a_bundle_coordinate_then_finds_stag
     .await
     .expect("leader starts reshare PET");
 
-    let session_id = derive_reshare_pet_session_id(TEST_FRESH_DKG_RING_ID, &old_peer_node_keys, &sorted_new, 1)
-        .expect("derive reshare-PET session id");
+    let session_id =
+        derive_reshare_pet_session_id(TEST_FRESH_DKG_RING_ID, &old_peer_node_keys, &sorted_new, 1)
+            .expect("derive reshare-PET session id");
 
     // Wait for the ceremony to genuinely finish on the leader: its bundle
     // staged *and* its transport attempt gone. The latter matters --
